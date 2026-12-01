@@ -1,0 +1,34 @@
+# Dependabot version updates. Dependabot alerts and security updates are
+# repository settings, not part of this file.
+#
+# GitHub Actions: minor and patch updates arrive as one grouped PR; a major
+# update arrives as its own PR, so its reviewer can read the action's release
+# notes. A Dependabot PR that touches deploy.yml waits for the owner's OK
+# (umbrella docs/ai/CONVENTIONS.md, "Dependency updates").
+#
+# composer is left out on purpose. vendor/ is committed and is what deploys,
+# so a Dependabot composer PR would change composer.lock only and the shipped
+# code would stay the same. Until a workflow rebuilds vendor/ on the PR,
+# composer updates are made by hand, committing composer.lock and vendor/
+# together. A Dependabot composer PR is never merged lock-only.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+      time: "06:00"
+      timezone: America/Chicago
+    open-pull-requests-limit: 2
+    cooldown:
+      default-days: 7
+    commit-message:
+      prefix: chore(deps)
+    groups:
+      github-actions:
+        patterns:
+          - "*"
+        update-types:
+          - minor
+          - patch
