@@ -29,6 +29,13 @@ final class Logger
     private static bool $initialised = false;
 
     /**
+     * @var bool Whether a log-directory protection failure has already been
+     *           reported this request (F-606). One report per request, not
+     *           one per file and not one per log line.
+     */
+    private static bool $protectionReported = false;
+
+    /**
      * Log an informational message.
      *
      * @param array<string, mixed> $context
@@ -102,35 +109,44 @@ final class Logger
         // The .htaccess covers Apache; the <Files> directive with a wildcard
         // also blocks direct file access. Nginx ignores .htaccess, so we
         // additionally use a randomized filename to prevent URL guessing.
-        $htaccess = $log_dir . '/.htaccess';
-        if (!file_exists($htaccess)) {
-            @file_put_contents($htaccess, implode("\n", [
-                '# Deny all access to this directory',
-                '<IfModule mod_authz_core.c>',
-                'Require all denied',
-                '</IfModule>',
-                '<IfModule !mod_authz_core.c>',
-                'Order deny,allow',
-                'Deny from all',
-                '</IfModule>',
-                '# Block direct file access as well',
-                '<Files "*">',
-                '<IfModule mod_authz_core.c>',
-                'Require all denied',
-                '</IfModule>',
-                '<IfModule !mod_authz_core.c>',
-                'Order deny,allow',
-                'Deny from all',
-                '</IfModule>',
-                '</Files>',
-                '',
-            ]));
-        }
+        //
+        // F-606: the results are CHECKED. These files were written with an
+        // unchecked @file_put_contents, so a read-only or full disk left the
+        // directory unprotected and said nothing -- and the only report of
+        // that would have been a log line written INTO the directory in
+        // question.
+        if (!self::writeProtection($log_dir)) {
+            // The fail-safe is scoped by LOCATION, because an unwritable
+            // .htaccess does not always mean exposure:
+            //
+            //   - inside the web root the deny rules ARE the protection (on
+            //     Apache), so without them the log file is reachable over
+            //     HTTP. Refuse: leave self::$log_file null and every write()
+            //     degrades to error_log(), which it already does when the
+            //     primary write fails. No new code path.
+            //   - outside the web root the directory is not served at all,
+            //     so the files are belt-and-braces. Report and keep logging.
+            //
+            // Deliberately NOT "never log when .htaccess fails": the
+            // randomized filename above exists precisely because Nginx
+            // IGNORES .htaccess, so on every Nginx host that write is already
+            // decorative. Refusing there would disable logging for a whole
+            // class of servers and buy nothing.
+            if (self::isInsideWebRoot($log_dir)) {
+                self::reportProtectionFailure(
+                    'Log directory is inside the web root and its access-deny files could not be'
+                    . ' written: ' . $log_dir . ' — NOT writing logs there; falling back to'
+                    . ' error_log(). Check permissions and free space.'
+                );
 
-        // Prevent directory listing and direct access on non-Apache servers.
-        $index = $log_dir . '/index.php';
-        if (!file_exists($index)) {
-            @file_put_contents($index, "<?php\n// Silence is golden.\n");
+                return;
+            }
+
+            self::reportProtectionFailure(
+                'Could not write the access-deny files in the log directory: ' . $log_dir
+                . ' — it is outside the web root, so logging continues. Check permissions'
+                . ' and free space.'
+            );
         }
 
         // Use a randomized log filename so the file cannot be guessed on
@@ -145,6 +161,140 @@ final class Logger
         }
 
         self::$log_file = $log_dir . '/bcc-' . $logSecret . '.log';
+    }
+
+    /**
+     * Write both access-deny files, and say whether the directory ended up
+     * protected (F-606).
+     *
+     * A file that is ALREADY there counts as protected: this runs on every
+     * request and must not rewrite them.
+     *
+     * @return bool true when both files are present and complete
+     */
+    private static function writeProtection(string $log_dir): bool
+    {
+        $htaccess = self::putProtectionFile($log_dir . '/.htaccess', implode("\n", [
+            '# Deny all access to this directory',
+            '<IfModule mod_authz_core.c>',
+            'Require all denied',
+            '</IfModule>',
+            '<IfModule !mod_authz_core.c>',
+            'Order deny,allow',
+            'Deny from all',
+            '</IfModule>',
+            '# Block direct file access as well',
+            '<Files "*">',
+            '<IfModule mod_authz_core.c>',
+            'Require all denied',
+            '</IfModule>',
+            '<IfModule !mod_authz_core.c>',
+            'Order deny,allow',
+            'Deny from all',
+            '</IfModule>',
+            '</Files>',
+            '',
+        ]));
+
+        // Prevents directory listing and direct access on non-Apache servers.
+        $index = self::putProtectionFile(
+            $log_dir . '/index.php',
+            "<?php\n// Silence is golden.\n"
+        );
+
+        return $htaccess && $index;
+    }
+
+    /**
+     * Write one protective file, and report whether it is now complete.
+     *
+     * ⚠ A SHORT WRITE IS A FAILURE. `file_put_contents()` returns the number
+     * of BYTES written, so a disk that fills mid-write returns a positive
+     * integer — truthy, and not `false`. A truncated `<IfModule>` block denies
+     * nothing, so "wrote something" is not good enough here; the byte count
+     * has to match.
+     */
+    private static function putProtectionFile(string $path, string $body): bool
+    {
+        if (file_exists($path)) {
+            return true;
+        }
+
+        $written = @file_put_contents($path, $body);
+
+        return $written === strlen($body);
+    }
+
+    /**
+     * Is this directory inside the web root, where the deny files are the
+     * only thing keeping the log off the open internet?
+     *
+     * ⚠ Fails SAFE: when ABSPATH is unavailable we cannot tell, and the
+     * answer that protects the member is "assume it is exposed".
+     *
+     * The test is against ABSPATH rather than an assumption about
+     * `WP_CONTENT_DIR`, because wp-content can itself be relocated outside
+     * the web root, and `BCC_LOG_DIR` can point anywhere at all.
+     */
+    private static function isInsideWebRoot(string $log_dir): bool
+    {
+        $root = defined('ABSPATH') ? (string) ABSPATH : '';
+        if ($root === '') {
+            return true;
+        }
+
+        $dir  = self::normalisePath($log_dir);
+        $root = self::normalisePath($root);
+        if ($dir === '' || $root === '') {
+            return true;
+        }
+
+        return $dir === $root || strpos($dir, $root . '/') === 0;
+    }
+
+    /**
+     * Comparable form of a filesystem path: resolved where possible, forward
+     * slashes, no trailing separator.
+     *
+     * `realpath()` is attempted first so `/a/b/../logs` and a symlinked root
+     * compare correctly, and it is only a hint — an unresolvable path (the
+     * directory may not exist yet) keeps its literal form.
+     */
+    private static function normalisePath(string $path): string
+    {
+        // realpath() answers string|false, and never the empty string, so
+        // `!== false` is the whole test.
+        $real = @realpath($path);
+        if ($real !== false) {
+            $path = $real;
+        }
+
+        return rtrim(str_replace('\\', '/', $path), '/');
+    }
+
+    /**
+     * Report a protection failure ONCE per request, through a channel that
+     * cannot recurse.
+     *
+     * ⚠⚠ This must not go through this class. The failure being reported is
+     * "the log directory may be readable over HTTP", so writing it to the log
+     * FILE would put the report inside the directory it is warning about —
+     * and if the directory is unwritable the report vanishes too.
+     *
+     * `trigger_error()` + `error_log()` is the pair {@see write()} already
+     * falls back to when the primary write fails, so this adds no new channel.
+     */
+    private static function reportProtectionFailure(string $message): void
+    {
+        if (self::$protectionReported) {
+            return;
+        }
+        self::$protectionReported = true;
+
+        // phpcs:ignore WordPress.PHP.DevelopmentFunctions.error_log_trigger_error
+        trigger_error('[BCC Logger] ' . $message, E_USER_WARNING);
+        // phpcs:ignore WordPress.PHP.DevelopmentFunctions.error_log_error_log
+        error_log('[BCC Logger] ' . $message);
     }
 
     /**
@@ -329,6 +479,11 @@ final class Logger
      * address.
      *
      * See docs/wallet-privacy-policy.md.
+     *
+     * The HMAC itself lives in {@see fingerprintValue()} so another kind of
+     * identifier can reuse it without a second implementation of the same
+     * idea (F-607). The wallet LABEL stays here, because a log reader must be
+     * able to tell what kind of thing a fingerprint stands for.
      */
     private static function fingerprintAddress(string $value): string
     {
@@ -336,11 +491,55 @@ final class Logger
             return '';
         }
 
-        $salt = function_exists('wp_salt') ? (string) wp_salt('auth') : '';
-        if ($salt === '') {
-            return '***WALLET_REDACTED***';
+        return self::fingerprintValue($value, 'wallet_fp', '***WALLET_REDACTED***');
+    }
+
+    /**
+     * A keyed, non-reversible fingerprint of ONE diagnostic IP address
+     * (F-607).
+     *
+     * ⚠⚠ THIS IS NOT A GENERAL IP POLICY, AND MUST NOT BECOME ONE. Core
+     * deliberately logs `ip` and `ip_address` INTACT — {@see
+     * isWalletAddressKey()} excludes both, because abuse investigation needs
+     * the real address. This exists for the trusted-proxy DIAGNOSTICS, where
+     * the operator needs to know whether `REMOTE_ADDR` is allowlisted and
+     * never which address it was, so there is nothing for the raw value to
+     * do. Nothing else should call it without that argument holding.
+     *
+     * An absent address answers 'unknown', the same string those call sites
+     * used before, so a missing `REMOTE_ADDR` still reads as missing rather
+     * than as a fingerprint of the empty string.
+     */
+    public static function fingerprintIp(string $ip): string
+    {
+        if ($ip === '') {
+            return 'unknown';
         }
 
-        return 'wallet_fp:' . substr(hash_hmac('sha256', strtolower($value), $salt), 0, 12);
+        return self::fingerprintValue($ip, 'ip_fp', '***IP_REDACTED***');
+    }
+
+    /**
+     * The shared keyed fingerprint: HMAC-SHA256 over the lowercased value,
+     * salted with the site auth salt, truncated to 12 hex characters.
+     *
+     * Keeps the one property a log actually needs — "these two lines refer to
+     * the same thing" — while disclosing nothing about which thing it is.
+     *
+     * ⚠ Fails CLOSED: with no salt available it returns $redacted, never the
+     * value. An unkeyed hash of an IPv4 address is reversible by brute force
+     * in seconds, so emitting one would be worse than useless.
+     *
+     * The $prefix is what makes a fingerprint legible, so every caller passes
+     * one rather than sharing an anonymous namespace.
+     */
+    private static function fingerprintValue(string $value, string $prefix, string $redacted): string
+    {
+        $salt = function_exists('wp_salt') ? (string) wp_salt('auth') : '';
+        if ($salt === '') {
+            return $redacted;
+        }
+
+        return $prefix . ':' . substr(hash_hmac('sha256', strtolower($value), $salt), 0, 12);
     }
 }

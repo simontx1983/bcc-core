@@ -1001,9 +1001,14 @@ final class Throttle
         $warned = true;
 
         if (class_exists('\\BCC\\Core\\Log\\Logger')) {
+            // F-607: a keyed fingerprint, not the address. This line answers
+            // "is REMOTE_ADDR allowlisted?", and that question never needs
+            // the address itself. ⚠ The key stays `remote_addr`: renaming it
+            // to `remote_address` would make the Logger's substring match
+            // treat it as a WALLET and fingerprint it as one.
             \BCC\Core\Log\Logger::warning('[Throttle] BCC_TRUSTED_PROXY_IPS not configured — ' . $reason
                 . '. Rate limiting may be less effective. Define BCC_TRUSTED_PROXY_IPS in wp-config.php.', [
-                'remote_addr' => $_SERVER['REMOTE_ADDR'] ?? 'unknown',
+                'remote_addr' => \BCC\Core\Log\Logger::fingerprintIp((string) ($_SERVER['REMOTE_ADDR'] ?? '')),
             ]);
         }
     }
@@ -1025,8 +1030,10 @@ final class Throttle
         $errored = true;
 
         if (class_exists('\\BCC\\Core\\Log\\Logger')) {
+            // F-607: fingerprinted, for the same reason as
+            // warnMissingProxyConfig() above.
             \BCC\Core\Log\Logger::error('[Throttle] Trusted-proxy config missing in production — ' . $reason, [
-                'remote_addr' => $_SERVER['REMOTE_ADDR'] ?? 'unknown',
+                'remote_addr' => \BCC\Core\Log\Logger::fingerprintIp((string) ($_SERVER['REMOTE_ADDR'] ?? '')),
             ]);
         }
     }
