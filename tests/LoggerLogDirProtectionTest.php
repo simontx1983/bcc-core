@@ -216,4 +216,81 @@ final class LoggerLogDirProtectionTest extends TestCase
         }
         @rmdir($dir);
     }
+
+    /**
+     * ⚠⚠ AN EMPTY FILE IS NOT PROTECTION, so it is rewritten.
+     *
+     * `file_exists()` alone answered "protected" for a zero-byte
+     * `.htaccess` — including one the writer itself could leave behind after
+     * a failed write, since the failure is reported once per request and
+     * would then be forgotten. An empty deny file denies nothing.
+     *
+     * This is the portable half of the rule. The other half — removing a
+     * file that could not be written in full — needs a disk that fills
+     * mid-write, which cannot be produced here; this case pins the
+     * behaviour that makes the removal matter.
+     */
+    public function testAnEmptyProtectionFileIsTreatedAsMissingAndRewritten(): void
+    {
+        $dir = rtrim(str_replace('\\', '/', (string) sys_get_temp_dir()), '/')
+            . '/f606-empty-' . bin2hex(random_bytes(4));
+        @mkdir($dir, 0775, true);
+        file_put_contents($dir . '/.htaccess', '');
+        self::assertSame(0, (int) filesize($dir . '/.htaccess'), 'precondition: empty');
+
+        $GLOBALS['__f606_mkdir'] = true;
+        define('WP_CONTENT_DIR', ABSPATH . 'wp-content');
+        define('BCC_LOG_DIR', $dir);
+
+        $this->initCapturing();
+
+        self::assertSame([], $this->captured, 'a rewritten directory reports nothing');
+        self::assertNotNull(self::logFile(), 'and the directory is used');
+
+        $htaccess = (string) file_get_contents($dir . '/.htaccess');
+        self::assertGreaterThan(0, strlen($htaccess), 'the empty file was rewritten');
+        self::assertStringContainsString('Require all denied', $htaccess);
+        self::assertStringEndsWith("\n", $htaccess);
+
+        foreach (['/.htaccess', '/index.php'] as $f) {
+            @unlink($dir . $f);
+        }
+        @rmdir($dir);
+    }
+
+    /**
+     * ⭐ CONTROL for the case above: an operator's OWN non-empty
+     * `.htaccess` is left exactly as it is.
+     *
+     * Without this, a writer that rewrote unconditionally would satisfy the
+     * empty-file test while silently overwriting hand-written rules — a
+     * worse outcome than the bug being fixed, and the reason "present" is
+     * defined as non-empty rather than as "matches what we would write".
+     */
+    public function testAnOperatorsOwnProtectionFileIsNotOverwritten(): void
+    {
+        $dir = rtrim(str_replace('\\', '/', (string) sys_get_temp_dir()), '/')
+            . '/f606-own-' . bin2hex(random_bytes(4));
+        @mkdir($dir, 0775, true);
+        $mine = "# operator rules\nRequire all denied\n";
+        file_put_contents($dir . '/.htaccess', $mine);
+
+        $GLOBALS['__f606_mkdir'] = true;
+        define('WP_CONTENT_DIR', ABSPATH . 'wp-content');
+        define('BCC_LOG_DIR', $dir);
+
+        $this->initCapturing();
+
+        self::assertSame([], $this->captured);
+        self::assertSame(
+            $mine,
+            (string) file_get_contents($dir . '/.htaccess'),
+            "an existing non-empty file is never rewritten"
+        );
+
+        foreach (['/.htaccess', '/index.php'] as $f) {
+            @unlink($dir . $f);
+        }
+        @rmdir($dir);
+    }
 }

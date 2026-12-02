@@ -213,16 +213,38 @@ final class Logger
      * integer — truthy, and not `false`. A truncated `<IfModule>` block denies
      * nothing, so "wrote something" is not good enough here; the byte count
      * has to match.
+     *
+     * ⚠⚠ AND THE RULE HAS TO HOLD BEYOND THE REQUEST THAT WROTE. Two ways it
+     * did not, both fixed here:
+     *
+     *   - a short write left the partial file on disk, and the old
+     *     `file_exists()` guard then read it as protection from the next
+     *     request on. Since the failure is reported once per request, it
+     *     would have been reported once and then forgotten, with a truncated
+     *     deny block standing in for a real one. So a file this method
+     *     cannot finish is REMOVED, and the next request retries.
+     *   - a ZERO-BYTE file was accepted as present, whoever left it. An
+     *     empty `.htaccess` denies nothing, so "present" now means
+     *     non-empty.
+     *
+     * An operator's own non-empty file is still respected and never
+     * rewritten. The unlink below can only remove a file that was absent or
+     * empty when this method started, so it cannot delete operator rules.
      */
     private static function putProtectionFile(string $path, string $body): bool
     {
-        if (file_exists($path)) {
+        if (file_exists($path) && (int) @filesize($path) > 0) {
             return true;
         }
 
         $written = @file_put_contents($path, $body);
+        if ($written === strlen($body)) {
+            return true;
+        }
 
-        return $written === strlen($body);
+        @unlink($path);
+
+        return false;
     }
 
     /**
