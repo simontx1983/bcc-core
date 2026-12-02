@@ -11,7 +11,7 @@
  *
  * Builds on the shared in-memory object cache (object-cache-stubs.php).
  * Key shape mirrors PeepSoGroupRepository::nonOpenCacheKey() at the
- * default limit (500) and generation 0, plus the strict suffix.
+ * default limit (500) and generation 0, plus the `:strict:halls` suffix.
  */
 
 declare(strict_types=1);
@@ -23,6 +23,6 @@ if (!function_exists('bcc_test_seed_nonopen_groups')) {
     function bcc_test_seed_nonopen_groups(array $ids): void
     {
         \BccTestPersistentCache::$store['bcc_core:groups:non_open_gen'] = 0;
-        \BccTestPersistentCache::$store['bcc_core:groups:non_open_group_ids:500:0:strict'] = $ids;
+        \BccTestPersistentCache::$store['bcc_core:groups:non_open_group_ids:500:0:strict:halls'] = $ids;
     }
 }

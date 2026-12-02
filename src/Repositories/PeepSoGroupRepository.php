@@ -1405,8 +1405,20 @@ final class PeepSoGroupRepository
      * An empty return is therefore trustworthy: it means the query ran
      * and no group is non-open.
      *
-     * ⚠ It IGNORES `post_status`: a trashed or draft secret group is
-     * still secret, so it stays on the deny list.
+     * ⚠ It IGNORES `post_status` for privacy: a trashed or draft secret
+     * group is still secret, so it stays on the deny list.
+     *
+     * ⚠ It ALSO lists every Hall (a `_bcc_group_kind` row of 'hall') that
+     * is not published, whatever its privacy (topic Halls 3b, F-597). An
+     * archived Hall is unpublished, and Halls are open, so the privacy
+     * half alone would leave its posts in every feed. The same list keeps
+     * them out of the global, hot and tag feeds, the permalink, trending,
+     * and bcc-trust's report and blog gates.
+     *
+     * The one exception: a `public_all` post made while its Hall was
+     * closed passes the gate's "made while non-open" rule, as it does for
+     * any group (GroupSyndicationGate). Halls are created open and BCC
+     * never closes one, so only PeepSo's own admin could make such a post.
      *
      * ⚠⚠ CONSEQUENCE FOR THE CAP: trashed and draft non-open groups now
      * count toward `$limit`. A site that has accumulated many trashed
@@ -1437,9 +1449,10 @@ final class PeepSoGroupRepository
             $limit = self::NONOPEN_DEFAULT_LIMIT;
         }
 
-        // Only a PROVEN-complete list is ever stored. (The `:strict` suffix
-        // keeps the key the deployed cache already uses.)
-        $genKey = self::nonOpenCacheKey($limit) . ':strict';
+        // Only a PROVEN-complete list is ever stored. The `:halls` segment
+        // retires every list cached before unpublished Halls joined the
+        // set, so none of those is served after this deploys.
+        $genKey = self::nonOpenCacheKey($limit) . ':strict:halls';
         $cached = wp_cache_get($genKey, self::NONOPEN_CACHE_GROUP);
         if (is_array($cached)) {
             /** @var list<int> $cached */
@@ -1448,7 +1461,7 @@ final class PeepSoGroupRepository
 
         global $wpdb;
 
-        // ⚠ NO post_status FILTER HERE.
+        // ⚠ NO post_status FILTER ON THE PRIVACY HALF.
         //
         // A deny list must be OVER-inclusive to be safe, and filtering to
         // `publish` made it under-inclusive: a TRASHED or draft secret
@@ -1466,8 +1479,15 @@ final class PeepSoGroupRepository
         // privacy rows it carries, so the `$limit + 1` truncation detector
         // counts groups, not privacy rows. The EXISTS probe uses the
         // postmeta (post_id, meta_key) index per group.
+        //
+        // The Hall half asks for status, but only as "NOT published", which
+        // only ever ADDS groups. It is an EXISTS too, so a group is still
+        // returned once, and it reads the kind exactly as listHalls() does.
         $params = [
             self::POST_TYPE,
+            self::POST_STATUS,
+            self::META_KIND,
+            self::KIND_HALL,
             // limit + 1: the extra row is the truncation detector.
             $limit + 1,
         ];
@@ -1475,7 +1495,12 @@ final class PeepSoGroupRepository
         $sql = "SELECT p.ID
                   FROM {$wpdb->posts} p
                  WHERE p.post_type   = %s
-                   AND " . PeepSoGroupPrivacy::nonOpenSql('p.ID') . "
+                   AND (" . PeepSoGroupPrivacy::nonOpenSql('p.ID') . "
+                        OR (p.post_status <> %s
+                            AND EXISTS (SELECT 1 FROM {$wpdb->postmeta} bcc_hall_kind
+                                         WHERE bcc_hall_kind.post_id    = p.ID
+                                           AND bcc_hall_kind.meta_key   = %s
+                                           AND bcc_hall_kind.meta_value = %s)))
                  ORDER BY p.ID DESC
                  LIMIT %d";
 
@@ -1517,7 +1542,9 @@ final class PeepSoGroupRepository
 
     /**
      * Bust the {@see getNonOpenGroupIdsStrict} cache. Wired in bcc-core.php
-     * to the post-meta write hooks for `peepso_group_privacy`. Public
+     * to the post-meta write hooks for `peepso_group_privacy` and
+     * `_bcc_group_kind`, and to a group entering or leaving `publish`
+     * (`transition_post_status`). Public
      * because the hook callbacks register against this class
      * statically — no service-locator wiring needed for cache busts.
      */
@@ -1533,6 +1560,31 @@ final class PeepSoGroupRepository
             wp_cache_set(self::NONOPEN_CACHE_KEY_GEN, 0, self::NONOPEN_CACHE_GROUP);
         }
         wp_cache_incr(self::NONOPEN_CACHE_KEY_GEN, 1, self::NONOPEN_CACHE_GROUP);
+    }
+
+    /**
+     * `transition_post_status` listener, bound in bcc-core.php: a group
+     * entering or leaving `publish` drops the deny list (which lists every
+     * unpublished Hall) and the public trending ranking (which counts only
+     * posts the deny list lets through). Archiving a Hall and bringing it
+     * back are both such moves, so neither waits out a cache TTL.
+     *
+     * Any group, not only a Hall: telling them apart costs a meta read on
+     * every save, and a group changes status rarely enough that one extra
+     * recompute is free. A move that keeps the group as published or as
+     * unpublished (draft → trash, publish → publish) changes nothing.
+     */
+    public static function bustOnGroupStatusChange(string $newStatus, string $oldStatus, mixed $post): void
+    {
+        if (!($post instanceof \WP_Post) || $post->post_type !== self::POST_TYPE) {
+            return;
+        }
+        if (($newStatus === self::POST_STATUS) === ($oldStatus === self::POST_STATUS)) {
+            return;
+        }
+
+        self::bustNonOpenGroupIdsCache();
+        PeepSoHashtagRepository::bustPublicTrendingCache();
     }
 
     private static function nonOpenCacheKey(int $limit): string

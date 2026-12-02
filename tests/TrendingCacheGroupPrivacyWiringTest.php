@@ -26,7 +26,7 @@ final class TrendingCacheGroupPrivacyWiringTest extends TestCase
         self::assertIsString($src);
         $flat = (string) preg_replace('/\s+/', ' ', $src);
 
-        $listener = "if (is_string(\$metaKey) && \$metaKey === 'peepso_group_privacy') { "
+        $listener = "if (is_string(\$metaKey) && (\$metaKey === 'peepso_group_privacy' || \$metaKey === '_bcc_group_kind')) { "
             . '\BCC\Core\Repositories\PeepSoGroupRepository::bustNonOpenGroupIdsCache(); '
             . '\BCC\Core\Repositories\PeepSoHashtagRepository::bustPublicTrendingCache(); }';
         self::assertStringContainsString($listener, $flat, 'the privacy-meta listener drops the trending ranking too');
@@ -40,5 +40,13 @@ final class TrendingCacheGroupPrivacyWiringTest extends TestCase
         }
 
         self::assertTrue(method_exists(PeepSoHashtagRepository::class, 'bustPublicTrendingCache'));
+
+        // Topic Halls 3b: the deny list also holds every unpublished Hall,
+        // so a group entering or leaving publish drops it (the listener's
+        // behaviour is driven in GroupStatusChangeCacheBustTest).
+        self::assertStringContainsString(
+            "add_action('transition_post_status', [\\BCC\\Core\\Repositories\\PeepSoGroupRepository::class, 'bustOnGroupStatusChange'], 10, 3);",
+            $flat
+        );
     }
 }
