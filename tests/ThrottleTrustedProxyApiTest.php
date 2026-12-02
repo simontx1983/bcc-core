@@ -36,11 +36,17 @@ final class ThrottleTrustedProxyApiTest extends TestCase
         // The no-config path logs "proxy headers present without config" —
         // a no-op Logger (declared before anything autoloads the real one)
         // keeps this a pure resolver test with no WordPress filesystem.
+        //
+        // ⚠ It must carry every Logger member those diagnostics touch, not
+        // just the log levels: since F-607 they also call fingerprintIp(), and
+        // a double missing it fails the whole resolver suite with "undefined
+        // method" — a stubbed collaborator going stale, not a resolver bug.
         if (!class_exists('BCC\\Core\\Log\\Logger', false)) {
             eval('namespace BCC\\Core\\Log; final class Logger {
                 public static function warning(string $m, array $c = []): void {}
                 public static function error(string $m, array $c = []): void {}
                 public static function info(string $m, array $c = []): void {}
+                public static function fingerprintIp(string $ip): string { return $ip === "" ? "unknown" : "ip_fp:stub"; }
             }');
         }
         $GLOBALS['__bcc_proxy_filter'] = null;
