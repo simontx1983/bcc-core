@@ -379,7 +379,9 @@ final class OrphanedPostRepair
      * is the only durable record that this post needs looking at.
      *
      * ⇒ Ops runbook: re-check every `post_id` in these lines whose post is
-     * not actually gone or trashed. See docs/GOLDEN_PATHS.md.
+     * not actually settled for its `target` (gone or trashed; for `draft`,
+     * also a draft, or published in its group). See docs/GOLDEN_PATHS.md
+     * §12.3.
      */
     private static function reportUnconfirmed(int $postId, int $attempt, bool $record, string $target): void
     {
