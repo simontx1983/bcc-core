@@ -222,26 +222,76 @@ final class Logger
      *     request on. Since the failure is reported once per request, it
      *     would have been reported once and then forgotten, with a truncated
      *     deny block standing in for a real one. So a file this method
-     *     cannot finish is REMOVED, and the next request retries.
+     *     cannot finish is never left PARTIAL: one it created is removed,
+     *     one that was already there is put back to empty, and either way
+     *     the next request retries. See the paragraph below for why those
+     *     two are not the same thing.
      *   - a ZERO-BYTE file was accepted as present, whoever left it. An
      *     empty `.htaccess` denies nothing, so "present" now means
      *     non-empty.
      *
      * An operator's own non-empty file is still respected and never
-     * rewritten. The unlink below can only remove a file that was absent or
-     * empty when this method started, so it cannot delete operator rules.
+     * rewritten.
+     *
+     * ⚠⚠ AND IT UNDOES ONLY WHAT THIS CALL DID. An earlier version removed
+     * any file it could not finish, on the reasoning that such a file was
+     * absent or empty to begin with and so could not be an operator's. That
+     * is true of `.htaccess`, where empty denies nothing — and FALSE of
+     * `index.php`, where an EMPTY file is working protection: it is what
+     * stops directory listing on a server that ignores `.htaccess`, which
+     * is the whole job this method gives it. An empty index file is a
+     * common hardening pattern, so it is likely to be there already.
+     *
+     * Removing it made the directory worse than before the call, and
+     * deleting needs write access to the DIRECTORY, not to the file — so a
+     * protection file that PHP cannot write, in a directory PHP can write,
+     * was removed rather than left alone. Each branch now reverses only its
+     * own effect:
+     *
+     *   - a file that was already there (and empty) is put BACK TO EMPTY,
+     *     never removed. Truncating to zero needs no free space, so this
+     *     also works for the disk-full case, and on a file PHP cannot write
+     *     the truncation fails too and the file is left untouched;
+     *   - a file this call CREATED is removed, and `fopen($path, 'xb')`
+     *     makes that provable: the create fails outright if anything
+     *     appeared in the gap after the check, so this branch can only ever
+     *     remove a file it made itself.
+     *
+     * Rationale: the #199 security review's L1 (private tracker).
      */
     private static function putProtectionFile(string $path, string $body): bool
     {
-        if (file_exists($path) && (int) @filesize($path) > 0) {
+        $existed = file_exists($path);
+        if ($existed && (int) @filesize($path) > 0) {
             return true;
         }
 
-        $written = @file_put_contents($path, $body);
+        if ($existed) {
+            $written = @file_put_contents($path, $body);
+            if ($written === strlen($body)) {
+                return true;
+            }
+
+            // Back to the empty file we found, not to no file at all.
+            @file_put_contents($path, '');
+
+            return false;
+        }
+
+        // 'xb' — create or fail. Never truncate something that appeared in
+        // the gap between the check above and this line.
+        $handle = @fopen($path, 'xb');
+        if ($handle === false) {
+            return false;
+        }
+
+        $written = @fwrite($handle, $body);
+        @fclose($handle);
         if ($written === strlen($body)) {
             return true;
         }
 
+        // Safe to remove: 'xb' proves this call created it.
         @unlink($path);
 
         return false;

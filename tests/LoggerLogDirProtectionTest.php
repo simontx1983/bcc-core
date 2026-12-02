@@ -293,4 +293,66 @@ final class LoggerLogDirProtectionTest extends TestCase
         }
         @rmdir($dir);
     }
+
+    /**
+     * ⭐ An EMPTY `index.php` THAT PHP CANNOT WRITE IS LEFT ALONE.
+     *
+     * An empty `index.php` is not a leftover — it is working protection,
+     * the thing that stops directory listing where `.htaccess` is ignored,
+     * and an empty index file is a common hardening pattern. Removing one
+     * leaves the directory worse off than before the call, and removal only
+     * needs write access to the DIRECTORY, so a read-only protection file
+     * in a writable directory was exactly the case that lost it.
+     *
+     * ⚠ This test FAILS at the previous head, where the file is deleted.
+     * That is the point of it: every other case in this file passes both
+     * before and after, because they turn on whether a file is rewritten
+     * rather than on whether one is destroyed.
+     *
+     * Skipped where the premise cannot hold: root ignores permission bits,
+     * and Windows does not implement them this way.
+     */
+    public function testAnUnwritableEmptyIndexFileIsPutBackNotDeleted(): void
+    {
+        if (DIRECTORY_SEPARATOR === '\\') {
+            self::markTestSkipped('POSIX mode bits are not honoured on Windows');
+        }
+        if (function_exists('posix_geteuid') && posix_geteuid() === 0) {
+            self::markTestSkipped('root ignores the read-only bit this case depends on');
+        }
+
+        $dir = rtrim(str_replace('\\', '/', (string) sys_get_temp_dir()), '/')
+            . '/f606-ro-' . bin2hex(random_bytes(4));
+        @mkdir($dir, 0775, true);
+
+        $index = $dir . '/index.php';
+        file_put_contents($index, '');
+        @chmod($index, 0444);
+
+        // Preconditions, asserted rather than assumed: the file is empty,
+        // PHP cannot write it, and the DIRECTORY is writable — which is
+        // what makes a delete possible while a write is not.
+        self::assertSame(0, (int) filesize($index), 'precondition: empty');
+        self::assertFalse(is_writable($index), 'precondition: the file is read-only to PHP');
+        self::assertTrue(is_writable($dir), 'precondition: the directory is writable');
+
+        $GLOBALS['__f606_mkdir'] = true;
+        define('WP_CONTENT_DIR', ABSPATH . 'wp-content');
+        define('BCC_LOG_DIR', $dir);
+
+        $this->initCapturing();
+
+        self::assertFileExists($index, 'the listing protection must survive a write it could not make');
+        self::assertSame(0, (int) filesize($index), 'and must still be the empty file it was');
+
+        // The failure is still reported — the directory is not silently
+        // treated as protected.
+        self::assertNotSame([], $this->captured, 'an unprotectable directory still reports');
+
+        @chmod($index, 0644);
+        foreach (['/.htaccess', '/index.php'] as $f) {
+            @unlink($dir . $f);
+        }
+        @rmdir($dir);
+    }
 }
