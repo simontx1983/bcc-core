@@ -12,6 +12,7 @@ use BCC\Core\Cron\AsyncDispatcher;
 use BCC\Core\Log\Logger;
 use BCC\Core\Observability\DegradationMetrics;
 use BCC\Core\Repositories\PeepSoActivityRepository;
+use BCC\Core\Repositories\PostMetaRepository;
 
 /**
  * F-542 — the post {@see PeepSoAddPostGuard::failClosedIfHijacked()} tried to
@@ -58,12 +59,53 @@ use BCC\Core\Repositories\PeepSoActivityRepository;
  * Every other listener on `save_post` / `transition_post_status` was read and
  * returns early for this post type; the inventory is with the security review.
  *
+ * ── TWO TARGETS: TRASH, AND DRAFT (F-615 follow-up, private tracker) ─
+ *
+ * {@see afterDestroy()} contains a post BCC tried to destroy: target TRASH,
+ * exactly as before.
+ *
+ * {@see afterFailedRevert()} contains a group post that was published, could
+ * not be attached to its group, and could not be put back to draft either
+ * (bcc-trust's blog publish path). It is published with no group marker, so
+ * it reads as an ordinary post outside its group. Target DRAFT, so the
+ * author's work is kept (owner decision, 2026-12-02).
+ *
+ * ⚠⚠ What "settled" means differs, and the difference is the hazard. A
+ * queued retry fires minutes later. A post can legitimately be PUBLISHED
+ * again in that window: the author is told to try again, and the next
+ * publish can attach it properly. A retry that wrote draft over every
+ * `publish` would then unpublish a good group post. So for the draft target
+ * a post that is `publish` AND carries a group marker, read through the
+ * trusted read, is settled: it is in its group now. A marker that cannot be
+ * read is NOT settled, so the cost of a read outage is a draft, never a post
+ * outside its group.
+ *
+ * ⛔ A post in the trash is settled for BOTH targets. Writing draft over it
+ * would bring back a post someone deleted.
+ *
+ * ⛔ The target is never a free-form status. The two public entry points
+ * fix it, and {@see retry()} folds anything it does not recognise to TRASH,
+ * the most restrictive. A public "set this post's status" would be a
+ * publishing primitive.
+ *
  * @package BCC\Core\PeepSo
  */
 final class OrphanedPostRepair
 {
-    /** The retry hook. Args are a zero-indexed list: [$postId, $attempt]. */
+    /**
+     * The retry hook. Args are a zero-indexed list: [$postId, $attempt] for
+     * the trash target, [$postId, $attempt, 'draft'] for the draft target.
+     */
     public const RETRY_HOOK = 'bcc_core_orphaned_post_repair';
+
+    /** Contain by trashing. The default, and the meaning of a 2-arg job. */
+    public const TARGET_TRASH = 'trash';
+
+    /** Contain by putting back to draft. Only through {@see afterFailedRevert()}. */
+    public const TARGET_DRAFT = 'draft';
+
+    /** PeepSo's group marker, which bcc-core's attachToGroup() writes. */
+    private const GROUP_KEY = 'peepso_group_id';
 
     /** Action Scheduler group label. */
     private const GROUP = 'bcc-core';
@@ -111,66 +153,111 @@ final class OrphanedPostRepair
      */
     public static function afterDestroy(int $postId): void
     {
+        self::contain($postId, self::TARGET_TRASH);
+    }
+
+    /**
+     * Called by bcc-trust when a published group post could not be attached
+     * to its group AND could not be put back to draft. Puts it back to draft,
+     * with the same probe and bounded retry as {@see afterDestroy()}.
+     *
+     * Unlike the destroy, the first write is preceded by a read: a draft
+     * write must never land on a post in the trash, nor on one published
+     * properly in the meantime (see the class docblock). In the outage that
+     * brings us here that read usually cannot be trusted, and an unknown
+     * answer writes, so the read costs no containment.
+     *
+     * ⚠ Returns void and throws nothing, for the same reason as
+     * {@see afterDestroy()}: the caller is already answering a failure.
+     */
+    public static function afterFailedRevert(int $postId): void
+    {
+        self::contain($postId, self::TARGET_DRAFT);
+    }
+
+    /**
+     * The shared body of both entry points.
+     *
+     * @param self::TARGET_* $target
+     */
+    private static function contain(int $postId, string $target): void
+    {
         if ($postId <= 0) {
+            return;
+        }
+
+        // The destroy writes unconditionally: it has already decided. The
+        // draft target reads first, so it can never revive a trashed post.
+        if ($target === self::TARGET_DRAFT
+            && self::isSettled($postId, self::tryProbe($postId), $target)
+        ) {
             return;
         }
 
         // ⛔ EVERY STEP IS INDIVIDUALLY CONTAINED, and the order below is the
         // point: a step that throws must not stop the ones after it. A failed
-        // TRASH still gets probed and still gets queued — losing the retry
+        // WRITE still gets probed and still gets queued — losing the retry
         // because the write blew up would turn a recoverable orphan into a
         // permanent one, which is the exact failure this class exists to
         // close.
-        self::tryTrash($postId);
+        self::tryWrite($postId, $target);
 
         // The probed read decides only whether to REPORT and queue — never
         // whether to act. Acting already happened, unconditionally, above.
         $status = self::tryProbe($postId);
 
-        if (self::isSettled($status)) {
+        if (self::isSettled($postId, $status, $target)) {
             return;
         }
 
         // Either the post is still live, or the read could not be trusted.
         // ⛔ UNKNOWN queues too: the one thing worse than a needless retry is
         // an orphan nobody is looking for.
-        self::reportUnconfirmed($postId, 1, true);
+        self::reportUnconfirmed($postId, 1, true, $target);
 
-        self::trySchedule($postId, 1);
+        self::trySchedule($postId, 1, $target);
     }
 
     /**
-     * The retry. Re-checks, re-trashes, and reschedules until the post is gone
-     * or confirmed trashed — or until {@see MAX_ATTEMPTS} is reached, which
-     * records `orphan_repair_abandoned`.
+     * The retry. Re-checks, re-writes the target status, and reschedules until
+     * the post is settled ({@see isSettled()}) — or until {@see MAX_ATTEMPTS}
+     * is reached, which records `orphan_repair_abandoned`.
      *
      * ⚠ Bound to a hook, so the signature is positional: Action Scheduler and
-     * `wp_schedule_single_event` both bind `$args` BY INDEX.
+     * `wp_schedule_single_event` both bind `$args` BY INDEX. `$target` is
+     * third and defaults to TRASH, so a job queued before the draft target
+     * existed (two args) runs exactly as it always did.
      *
      * ⛔ Contained step by step for the same reason as {@see afterDestroy()},
      * and it matters more here: this runs under a scheduler, and a throw
      * escaping into Action Scheduler marks the action failed, which can stop
      * the chain that is the actual guarantee.
      */
-    public static function retry(int $postId = 0, int $attempt = 1): void
+    public static function retry(int $postId = 0, int $attempt = 1, string $target = self::TARGET_TRASH): void
     {
         if ($postId <= 0) {
             return;
         }
 
-        if (self::isSettled(self::tryProbe($postId))) {
+        // A queued arg is data, not a decision: anything but the draft
+        // target is the trash target, the most restrictive.
+        $target = $target === self::TARGET_DRAFT ? self::TARGET_DRAFT : self::TARGET_TRASH;
+
+        // ⭐ Read FIRST. For the draft target this is what stops a retry from
+        // unpublishing a post that has been published properly since.
+        if (self::isSettled($postId, self::tryProbe($postId), $target)) {
             return;
         }
 
         // Still live, or still unreadable. Try again before deciding.
-        self::tryTrash($postId);
+        self::tryWrite($postId, $target);
 
-        if (self::isSettled(self::tryProbe($postId))) {
+        if (self::isSettled($postId, self::tryProbe($postId), $target)) {
             return;
         }
 
         if ($attempt >= self::MAX_ATTEMPTS) {
-            self::reportAbandoned($postId, $attempt);
+            self::reportAbandoned($postId, $attempt, $target);
 
             return;
         }
@@ -181,18 +268,67 @@ final class OrphanedPostRepair
         // would multiply a single orphan into up to MAX_ATTEMPTS activations
         // on /system/health. The log is what carries the per-attempt detail,
         // and it is the thing ops reads post_ids out of.
-        self::reportUnconfirmed($postId, $attempt, false);
+        self::reportUnconfirmed($postId, $attempt, false, $target);
 
-        self::trySchedule($postId, $attempt + 1);
+        self::trySchedule($postId, $attempt + 1, $target);
     }
 
     /**
-     * Gone, or confirmed in the trash. NULL is NOT settled — an unreadable
-     * answer is the whole reason this class exists.
+     * Is the post no longer readable as a post outside its group? NULL is
+     * NOT settled — an unreadable answer is the whole reason this class
+     * exists.
+     *
+     *   both targets   gone, or in the trash (never revived)
+     *   draft target   also a draft, or published WITH a group marker the
+     *                  trusted read can vouch for (attached since)
      */
-    private static function isSettled(?string $status): bool
+    private static function isSettled(int $postId, ?string $status, string $target): bool
     {
-        return $status === PeepSoActivityRepository::POST_GONE || $status === 'trash';
+        if ($status === PeepSoActivityRepository::POST_GONE || $status === 'trash') {
+            return true;
+        }
+        if ($target !== self::TARGET_DRAFT) {
+            return false;
+        }
+        if ($status === self::TARGET_DRAFT) {
+            return true;
+        }
+
+        return $status === 'publish' && self::tryGroupMarked($postId);
+    }
+
+    /**
+     * Does the post carry a group marker, by the trusted read?
+     *
+     * ⛔ Only a positive whole-number group id counts. A value the read
+     * cannot vouch for, a read that throws, and a value that is not a group
+     * id are all "no", and "no" keeps the retry containing the post: this
+     * answer can only ever make the repair stand DOWN, so it must be sure.
+     */
+    private static function tryGroupMarked(int $postId): bool
+    {
+        try {
+            $read = PostMetaRepository::valuesOrUnknown([$postId], [self::GROUP_KEY]);
+        } catch (\Throwable $e) {
+            self::tryLog('[bcc-core] orphaned post repair: the group marker read threw', [
+                'post_id' => $postId,
+                'error'   => $e->getMessage(),
+            ]);
+
+            return false;
+        }
+
+        if ($read === null) {
+            return false;
+        }
+
+        foreach ($read[$postId][self::GROUP_KEY] ?? [] as $value) {
+            if (ctype_digit($value) && (int) $value > 0) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     /**
@@ -213,17 +349,18 @@ final class OrphanedPostRepair
         }
     }
 
-    /** The trash write, contained. Its result is not read; see the class docblock. */
-    private static function tryTrash(int $postId): void
+    /** The write, contained. Its result is not read; see the class docblock. */
+    private static function tryWrite(int $postId, string $target): void
     {
         try {
-            self::attemptTrash($postId);
+            self::attemptWrite($postId, $target);
         } catch (\Throwable $e) {
             // A listener woken by the write threw, or the write itself did.
             // Nothing to decide here: the probe below answers, and an
             // unconfirmed answer queues.
-            self::tryLog('[bcc-core] orphaned post repair: the trash write threw', [
+            self::tryLog('[bcc-core] orphaned post repair: the ' . $target . ' write threw', [
                 'post_id' => $postId,
+                'target'  => $target,
                 'error'   => $e->getMessage(),
             ]);
         }
@@ -240,11 +377,12 @@ final class OrphanedPostRepair
      * ⇒ Ops runbook: re-check every `post_id` in these lines whose post is
      * not actually gone or trashed. See docs/GOLDEN_PATHS.md.
      */
-    private static function reportUnconfirmed(int $postId, int $attempt, bool $record): void
+    private static function reportUnconfirmed(int $postId, int $attempt, bool $record, string $target): void
     {
         self::tryLog('[bcc-core] orphaned post repair could not be confirmed', [
             'post_id' => $postId,
             'attempt' => $attempt,
+            'target'  => $target,
         ]);
 
         if ($record) {
@@ -253,11 +391,12 @@ final class OrphanedPostRepair
     }
 
     /** The give-up, which must be visible rather than silent. */
-    private static function reportAbandoned(int $postId, int $attempt): void
+    private static function reportAbandoned(int $postId, int $attempt, string $target): void
     {
         self::tryLog('[bcc-core] orphaned post repair gave up with the post unconfirmed', [
             'post_id'  => $postId,
             'attempts' => $attempt,
+            'target'   => $target,
         ]);
 
         self::recordAbandoned();
@@ -310,13 +449,21 @@ final class OrphanedPostRepair
         }
     }
 
-    private static function trySchedule(int $postId, int $nextAttempt): void
+    private static function trySchedule(int $postId, int $nextAttempt, string $target): void
     {
+        // ⚠ A trash job keeps the 2-arg shape it always had. Only a draft job
+        // carries a third arg. If core were rolled back to a release that
+        // binds two args, a draft job would run as TRASH, which is stricter
+        // containment, never looser.
+        $args = $target === self::TARGET_DRAFT
+            ? [$postId, $nextAttempt, self::TARGET_DRAFT]
+            : [$postId, $nextAttempt];
+
         try {
             AsyncDispatcher::scheduleSingle(
                 time() + self::RETRY_DELAY,
                 self::RETRY_HOOK,
-                [$postId, $nextAttempt],
+                $args,
                 self::GROUP
             );
         } catch (\Throwable $e) {
@@ -324,6 +471,7 @@ final class OrphanedPostRepair
             self::tryLog('[bcc-core] orphaned post repair: the retry could not be queued', [
                 'post_id' => $postId,
                 'attempt' => $nextAttempt,
+                'target'  => $target,
                 'error'   => $e->getMessage(),
             ]);
         }
@@ -337,14 +485,18 @@ final class OrphanedPostRepair
      * such post" and for "its own get_post() could not be trusted", so the
      * value cannot tell success from an unreadable table. The probed read in
      * the callers is what decides anything.
+     *
+     * ⛔ Only the two targets reach here; anything else is written as trash.
      */
-    private static function attemptTrash(int $postId): void
+    private static function attemptWrite(int $postId, string $target): void
     {
+        $status = $target === self::TARGET_DRAFT ? self::TARGET_DRAFT : self::TARGET_TRASH;
+
         PeepSoAddPostGuard::pinOnly(
             [], // a repair drives nothing through the request
             static fn (): bool => (bool) wp_update_post([
                 'ID'          => $postId,
-                'post_status' => 'trash',
+                'post_status' => $status,
             ])
         );
     }

@@ -41,6 +41,12 @@ namespace {
             'trash_throws'    => false,  // a listener woken by the write
             'log_throws'      => false,  // the file log is unwritable
             'schedule_throws' => false,  // the scheduler is down
+            // post id => list of stored peepso_group_id values (the draft
+            // target's "attached since" read). Absent = no marker rows.
+            'meta'            => [],
+            // 'ok' | 'error' | 'throw', consumed one per postmeta query.
+            'meta_modes'      => [],
+            'meta_queries'    => 0,
         ];
     }
 }
@@ -176,6 +182,7 @@ namespace {
     {
         public string $prefix     = 'wp_';
         public string $posts      = 'wp_posts';
+        public string $postmeta   = 'wp_postmeta';
         public string $last_error = '';
         /** @var list<object> */
         public array $last_result = [];
@@ -203,6 +210,12 @@ namespace {
 
             $this->last_error  = '';
             $this->last_result = [];
+
+            // The draft target's marker read, through the REAL
+            // PostMetaRepository::valuesOrUnknown() and ReadsMetaRows.
+            if (stripos($sql, 'wp_postmeta') !== false) {
+                return $this->metaQuery($sql);
+            }
 
             if (stripos($sql, 'wp_posts') === false) {
                 return 0;
@@ -251,6 +264,38 @@ namespace {
             $this->last_result = [(object) ['ID' => $id, 'post_status' => (string) $state['posts'][$id]]];
 
             return 1;
+        }
+
+        /** @return int|false */
+        private function metaQuery(string $sql)
+        {
+            $state = &$GLOBALS['__bcc_orp'];
+            $state['meta_queries']++;
+            $mode = array_shift($state['meta_modes']) ?: 'ok';
+
+            if ($mode === 'throw') {
+                throw new \RuntimeException('mysqli threw on postmeta');
+            }
+            if ($mode === 'error') {
+                $this->last_error = 'postmeta read failed';
+
+                return false;
+            }
+
+            if (preg_match('/post_id IN \((\d+)\)/', $sql, $m) !== 1) {
+                return 0;
+            }
+            $id = (int) $m[1];
+
+            foreach ($state['meta'][$id] ?? [] as $value) {
+                $this->last_result[] = (object) [
+                    'post_id'    => $id,
+                    'meta_key'   => 'peepso_group_id',
+                    'meta_value' => (string) $value,
+                ];
+            }
+
+            return count($this->last_result);
         }
     }
 }

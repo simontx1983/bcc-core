@@ -64,6 +64,9 @@ final class OrphanedPostRepairTest extends TestCase
             'trash_throws'    => false,
             'log_throws'      => false,
             'schedule_throws' => false,
+            'meta'            => [],
+            'meta_modes'      => [],
+            'meta_queries'    => 0,
         ];
         $GLOBALS['wpdb'] = new \BccOrpWpdb();
 
@@ -606,6 +609,279 @@ final class OrphanedPostRepairTest extends TestCase
             $this->state()['logs'],
             'precondition: the log really was unwritable'
         );
+        self::assertTrue(true, 'reaching here at all is the assertion');
+    }
+
+    // ── the draft target (F-615 follow-up) ─────────────────────────────
+    //
+    // A group post that was published, could not be attached to its group,
+    // and could not be put back to draft either. Owner decision 2026-12-02:
+    // contain it as a DRAFT, so the author's work is kept.
+
+    /** @return list<string> every status the repair wrote, in order */
+    private function writtenStatuses(): array
+    {
+        return array_map(
+            static fn (array $update): string => (string) ($update['post_status'] ?? ''),
+            $this->state()['updates']
+        );
+    }
+
+    public function testAFailedRevertIsPutBackToDraftAndNeedsNoRetry(): void
+    {
+        $GLOBALS['__bcc_orp']['posts'][self::POST_ID] = 'publish';
+
+        OrphanedPostRepair::afterFailedRevert(self::POST_ID);
+
+        $s = $this->state();
+        self::assertSame('draft', $s['posts'][self::POST_ID], 'the post is a draft, never trashed');
+        self::assertSame(['draft'], $this->writtenStatuses());
+        self::assertSame([], $s['metrics']);
+        self::assertSame([], $s['scheduled']);
+    }
+
+    public function testTheDraftWriteIsPinned(): void
+    {
+        $GLOBALS['__bcc_orp']['posts'][self::POST_ID] = 'publish';
+
+        OrphanedPostRepair::afterFailedRevert(self::POST_ID);
+
+        $s = $this->state();
+        self::assertNotSame([], $s['pins'], 'the write must have happened at all');
+        foreach ($s['pins'] as $i => $seen) {
+            self::assertSame([], $seen, "write #{$i} saw the caller's request");
+        }
+    }
+
+    /**
+     * The write silently does nothing, so the draft target is reported and
+     * queued like the trash one, and its job carries its target.
+     */
+    public function testAnUnconfirmedDraftIsReportedAndQueuedWithItsTarget(): void
+    {
+        $GLOBALS['__bcc_orp']['posts'][self::POST_ID] = 'publish';
+        $GLOBALS['__bcc_orp']['post_read_fails']      = true;
+
+        OrphanedPostRepair::afterFailedRevert(self::POST_ID);
+
+        $s = $this->state();
+        self::assertSame('publish', $s['posts'][self::POST_ID], 'precondition: the write did not land');
+        self::assertSame([['peepso_absence', 'orphan_repair_unconfirmed']], $s['metrics']);
+        self::assertCount(1, $s['scheduled']);
+        self::assertSame(OrphanedPostRepair::RETRY_HOOK, $s['scheduled'][0][1]);
+        self::assertSame([self::POST_ID, 1, 'draft'], $s['scheduled'][0][2], 'the third arg is the target');
+
+        $unconfirmed = array_values(array_filter(
+            $s['logs'],
+            static fn (array $line): bool => str_contains($line[0], 'could not be confirmed')
+        ));
+        self::assertSame('draft', $unconfirmed[0][1]['target'] ?? null, 'the log names the target');
+    }
+
+    /**
+     * ⛔⛔ THE HAZARD THE DRAFT TARGET ADDS. The author was told to try again,
+     * and published the post properly before the retry fired. It is in its
+     * group now; the retry must leave it published.
+     */
+    public function testTheDraftRetryStandsDownForAPostPublishedIntoItsGroupSince(): void
+    {
+        $GLOBALS['__bcc_orp']['posts'][self::POST_ID] = 'publish';
+        $GLOBALS['__bcc_orp']['meta'][self::POST_ID]  = ['9001'];
+
+        OrphanedPostRepair::retry(self::POST_ID, 2, OrphanedPostRepair::TARGET_DRAFT);
+
+        $s = $this->state();
+        self::assertSame('publish', $s['posts'][self::POST_ID], 'a good group post stays published');
+        self::assertSame([], $s['updates'], 'nothing was written');
+        self::assertSame([], $s['scheduled']);
+        self::assertSame([], $s['metrics']);
+        self::assertGreaterThan(0, $s['meta_queries'], 'the marker was actually read');
+    }
+
+    /** The same post at the first call: in its group, so nothing to contain. */
+    public function testAFailedRevertOfAPostAlreadyInItsGroupWritesNothing(): void
+    {
+        $GLOBALS['__bcc_orp']['posts'][self::POST_ID] = 'publish';
+        $GLOBALS['__bcc_orp']['meta'][self::POST_ID]  = ['9001'];
+
+        OrphanedPostRepair::afterFailedRevert(self::POST_ID);
+
+        self::assertSame([], $this->state()['updates']);
+        self::assertSame('publish', $this->state()['posts'][self::POST_ID]);
+    }
+
+    /** Still published with no marker: still outside its group, so contained. */
+    public function testTheDraftRetryContainsAPostStillPublishedWithoutAMarker(): void
+    {
+        $GLOBALS['__bcc_orp']['posts'][self::POST_ID] = 'publish';
+
+        OrphanedPostRepair::retry(self::POST_ID, 2, OrphanedPostRepair::TARGET_DRAFT);
+
+        $s = $this->state();
+        self::assertSame('draft', $s['posts'][self::POST_ID]);
+        self::assertSame(['draft'], $this->writtenStatuses());
+        self::assertSame([], $s['scheduled']);
+    }
+
+    /**
+     * ⛔ A marker read that cannot be vouched for must NOT stand the retry
+     * down. The cost of an outage is a draft, never a post outside its group.
+     *
+     * @return iterable<string, array{0: list<string>, 1: list<string>}>
+     */
+    public static function markersThatDoNotCount(): iterable
+    {
+        yield 'the read failed'       => [['9001'], ['error', 'error']];
+        yield 'the read threw'        => [['9001'], ['throw', 'throw']];
+        yield 'no marker'             => [[], []];
+        yield 'a zero group id'       => [['0'], []];
+        yield 'an empty value'        => [[''], []];
+        yield 'a negative value'      => [['-5'], []];
+        yield 'not a number'          => [['a:1:{i:0;i:9001;}'], []];
+    }
+
+    /**
+     * @param list<string> $values
+     * @param list<string> $modes
+     */
+    #[DataProvider('markersThatDoNotCount')]
+    public function testOnlyATrustedGroupIdStandsTheRetryDown(array $values, array $modes): void
+    {
+        $GLOBALS['__bcc_orp']['posts'][self::POST_ID] = 'publish';
+        $GLOBALS['__bcc_orp']['meta'][self::POST_ID]  = $values;
+        $GLOBALS['__bcc_orp']['meta_modes']           = $modes;
+
+        OrphanedPostRepair::retry(self::POST_ID, 2, OrphanedPostRepair::TARGET_DRAFT);
+
+        self::assertSame('draft', $this->state()['posts'][self::POST_ID], 'contained');
+        self::assertSame(['draft'], $this->writtenStatuses());
+    }
+
+    public function testAThrowingMarkerReadIsLogged(): void
+    {
+        $GLOBALS['__bcc_orp']['posts'][self::POST_ID] = 'publish';
+        $GLOBALS['__bcc_orp']['meta_modes']           = ['throw'];
+
+        OrphanedPostRepair::retry(self::POST_ID, 2, OrphanedPostRepair::TARGET_DRAFT);
+
+        $this->assertLogged('the group marker read threw', 'the thrown read is on record');
+    }
+
+    /**
+     * ⛔ A post in the trash is never brought back as a draft, from either
+     * entry point.
+     */
+    public function testATrashedPostIsNeverRevivedToDraft(): void
+    {
+        $GLOBALS['__bcc_orp']['posts'][self::POST_ID] = 'trash';
+
+        OrphanedPostRepair::afterFailedRevert(self::POST_ID);
+        OrphanedPostRepair::retry(self::POST_ID, 2, OrphanedPostRepair::TARGET_DRAFT);
+
+        $s = $this->state();
+        self::assertSame('trash', $s['posts'][self::POST_ID]);
+        self::assertSame([], $s['updates'], 'nothing was written');
+        self::assertSame([], $s['scheduled']);
+    }
+
+    public function testADraftNeedsNothingFromEitherEntryPoint(): void
+    {
+        $GLOBALS['__bcc_orp']['posts'][self::POST_ID] = 'draft';
+
+        OrphanedPostRepair::afterFailedRevert(self::POST_ID);
+        OrphanedPostRepair::retry(self::POST_ID, 2, OrphanedPostRepair::TARGET_DRAFT);
+
+        self::assertSame([], $this->state()['updates']);
+        self::assertSame([], $this->state()['metrics']);
+    }
+
+    /**
+     * ⭐ A job queued before the draft target existed has two args, and must
+     * keep the TRASH target. A group marker does not stand a trash job down:
+     * the destroy already decided.
+     */
+    public function testATwoArgRetryKeepsTheTrashTarget(): void
+    {
+        $GLOBALS['__bcc_orp']['posts'][self::POST_ID] = 'publish';
+        $GLOBALS['__bcc_orp']['meta'][self::POST_ID]  = ['9001'];
+
+        OrphanedPostRepair::retry(self::POST_ID, 2);
+
+        self::assertSame('trash', $this->state()['posts'][self::POST_ID]);
+        self::assertSame(['trash'], $this->writtenStatuses());
+    }
+
+    /**
+     * ⛔ A queued arg is data. Anything but the draft target is the trash
+     * target, and its reschedule keeps the 2-arg trash shape.
+     *
+     * @return iterable<string, array{string}>
+     */
+    public static function unknownTargets(): iterable
+    {
+        yield 'publish'     => ['publish'];
+        yield 'empty'       => [''];
+        yield 'private'     => ['private'];
+        yield 'upper DRAFT' => ['DRAFT'];
+    }
+
+    #[DataProvider('unknownTargets')]
+    public function testAnUnknownTargetIsTrash(string $target): void
+    {
+        $GLOBALS['__bcc_orp']['posts'][self::POST_ID] = 'publish';
+        $GLOBALS['__bcc_orp']['post_read_fails']      = true;
+
+        OrphanedPostRepair::retry(self::POST_ID, 2, $target);
+
+        $s = $this->state();
+        self::assertSame(['trash'], $this->writtenStatuses(), 'written as trash');
+        self::assertSame([self::POST_ID, 3], $s['scheduled'][0][2] ?? null, 'and rescheduled as a trash job');
+    }
+
+    public function testADraftRescheduleKeepsItsTarget(): void
+    {
+        $GLOBALS['__bcc_orp']['posts'][self::POST_ID] = 'publish';
+        $GLOBALS['__bcc_orp']['post_read_fails']      = true;
+
+        OrphanedPostRepair::retry(self::POST_ID, 2, OrphanedPostRepair::TARGET_DRAFT);
+
+        $s = $this->state();
+        self::assertSame([self::POST_ID, 3, 'draft'], $s['scheduled'][0][2] ?? null);
+        self::assertSame([], $s['metrics'], 'not re-counted per attempt, as for trash');
+    }
+
+    public function testTheDraftRetryIsBoundedAndSaysSoWhenItGivesUp(): void
+    {
+        $GLOBALS['__bcc_orp']['posts'][self::POST_ID] = 'publish';
+        $GLOBALS['__bcc_orp']['post_read_fails']      = true;
+
+        OrphanedPostRepair::retry(self::POST_ID, 5, OrphanedPostRepair::TARGET_DRAFT);
+
+        $s = $this->state();
+        self::assertSame([['peepso_absence', 'orphan_repair_abandoned']], $s['metrics']);
+        self::assertSame([], $s['scheduled']);
+        $gaveUp = array_values(array_filter(
+            $s['logs'],
+            static fn (array $line): bool => str_contains($line[0], 'gave up')
+        ));
+        self::assertSame('draft', $gaveUp[0][1]['target'] ?? null);
+    }
+
+    public function testNeitherDraftEntryPointThrowsWhenEveryStepIsBroken(): void
+    {
+        $GLOBALS['__bcc_orp']['posts'][self::POST_ID] = 'publish';
+        $GLOBALS['__bcc_orp']['post_read_fails']      = true;
+        $GLOBALS['__bcc_orp']['trash_throws']         = true;
+        $GLOBALS['__bcc_orp']['log_throws']           = true;
+        $GLOBALS['__bcc_orp']['schedule_throws']      = true;
+        $GLOBALS['__bcc_orp']['modes']                = array_fill(0, 10, 'throw');
+        $GLOBALS['__bcc_orp']['meta_modes']           = array_fill(0, 10, 'throw');
+
+        OrphanedPostRepair::afterFailedRevert(self::POST_ID);
+        OrphanedPostRepair::retry(self::POST_ID, 1, OrphanedPostRepair::TARGET_DRAFT);
+        OrphanedPostRepair::retry(self::POST_ID, 5, OrphanedPostRepair::TARGET_DRAFT);
+
+        self::assertSame('publish', $this->state()['posts'][self::POST_ID], 'precondition: nothing could land');
         self::assertTrue(true, 'reaching here at all is the assertion');
     }
 }
