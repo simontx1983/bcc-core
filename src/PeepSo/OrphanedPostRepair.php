@@ -189,7 +189,7 @@ final class OrphanedPostRepair
         // The destroy writes unconditionally: it has already decided. The
         // draft target reads first, so it can never revive a trashed post.
         if ($target === self::TARGET_DRAFT
-            && self::isSettled($postId, self::tryProbe($postId), $target)
+            && self::isSettled($postId, self::tryProbe($postId, $target), $target)
         ) {
             return;
         }
@@ -204,7 +204,7 @@ final class OrphanedPostRepair
 
         // The probed read decides only whether to REPORT and queue — never
         // whether to act. Acting already happened, unconditionally, above.
-        $status = self::tryProbe($postId);
+        $status = self::tryProbe($postId, $target);
 
         if (self::isSettled($postId, $status, $target)) {
             return;
@@ -245,14 +245,14 @@ final class OrphanedPostRepair
 
         // ⭐ Read FIRST. For the draft target this is what stops a retry from
         // unpublishing a post that has been published properly since.
-        if (self::isSettled($postId, self::tryProbe($postId), $target)) {
+        if (self::isSettled($postId, self::tryProbe($postId, $target), $target)) {
             return;
         }
 
         // Still live, or still unreadable. Try again before deciding.
         self::tryWrite($postId, $target);
 
-        if (self::isSettled($postId, self::tryProbe($postId), $target)) {
+        if (self::isSettled($postId, self::tryProbe($postId, $target), $target)) {
             return;
         }
 
@@ -312,6 +312,7 @@ final class OrphanedPostRepair
         } catch (\Throwable $e) {
             self::tryLog('[bcc-core] orphaned post repair: the group marker read threw', [
                 'post_id' => $postId,
+                'target'  => self::TARGET_DRAFT,
                 'error'   => $e->getMessage(),
             ]);
 
@@ -335,13 +336,14 @@ final class OrphanedPostRepair
      * ⚠ A THROWN probe is UNKNOWN, not "gone". Treating a thrown read as
      * settled would be the original fail-open wearing a different hat.
      */
-    private static function tryProbe(int $postId): ?string
+    private static function tryProbe(int $postId, string $target): ?string
     {
         try {
             return PeepSoActivityRepository::postStatusOrUnknown($postId);
         } catch (\Throwable $e) {
             self::tryLog('[bcc-core] orphaned post repair: the status read threw', [
                 'post_id' => $postId,
+                'target'  => $target,
                 'error'   => $e->getMessage(),
             ]);
 
