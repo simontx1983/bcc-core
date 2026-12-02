@@ -191,21 +191,77 @@ final class PostMetaRepositoryWriteTest extends TestCase
         self::assertSame(['0'], $this->values(self::POST, G::META_PRIVACY_AT_POST));
     }
 
-    public function testAKeyThatCannotBeWrittenIsReportedAndTheOthersAreStillWritten(): void
+    /**
+     * ALL OR NOTHING: a key that cannot be written leaves the post in NO
+     * group. Its marker is removed, the group is not notified, and the call
+     * answers false.
+     */
+    public function testAKeyThatCannotBeWrittenLeavesThePostUnattachedAndTheGroupUnnotified(): void
     {
         $this->sqlite();
         $this->seed([[self::GROUP, 'peepso_group_privacy', '1']]);
+        self::assertSame([], get_post_meta(self::POST, 'peepso_group_id'), 'control: nothing attached, and the post is now cached');
         $this->db->failOn = "/^INSERT .* VALUES \\(500, '_bcc_post_visibility'/";
 
         self::assertFalse(PeepSoStatusWriter::attachToGroup(self::POST, self::GROUP, 'public_all'));
 
-        self::assertSame([(string) self::GROUP], $this->values(self::POST, 'peepso_group_id'));
-        self::assertSame([], $this->values(self::POST, G::META_VISIBILITY), 'absent: read as members_only');
-        self::assertSame(['1'], $this->values(self::POST, G::META_PRIVACY_AT_POST));
-        self::assertSame('peepso_groups_new_post', $GLOBALS['__pmw_actions'][0][0] ?? null, 'the hook still fires, as before');
+        self::assertSame([], $this->values(self::POST, 'peepso_group_id'), 'no marker: the post is in no group');
+        self::assertSame([], get_post_meta(self::POST, 'peepso_group_id'), 'and the same request reads it that way');
+        self::assertSame([], $GLOBALS['__pmw_actions'], 'the group is not notified');
         self::assertCount(1, $GLOBALS['__pmw_log']);
         self::assertSame('ERROR', $GLOBALS['__pmw_log'][0][0]);
         self::assertSame([G::META_VISIBILITY], $GLOBALS['__pmw_log'][0][2]['keys'] ?? null, 'the failed key is named');
+        self::assertTrue($GLOBALS['__pmw_log'][0][2]['marker_removed'] ?? null, 'the marker it had written was removed');
+    }
+
+    public function testAMarkerThatCannotBeWrittenLeavesThePostUnattachedAndTheGroupUnnotified(): void
+    {
+        $this->sqlite();
+        $this->seed([[self::GROUP, 'peepso_group_privacy', '1']]);
+        $this->db->failOn = "/^INSERT .* VALUES \\(500, 'peepso_group_id'/";
+
+        self::assertFalse(PeepSoStatusWriter::attachToGroup(self::POST, self::GROUP, 'members_only'));
+
+        self::assertSame([], $this->values(self::POST, 'peepso_group_id'));
+        self::assertSame([], $GLOBALS['__pmw_actions'], 'the group is not notified');
+        self::assertSame(['peepso_group_id'], $GLOBALS['__pmw_log'][0][2]['keys'] ?? null);
+    }
+
+    /**
+     * What callers rely on: after a failure the post reads as NOT attached,
+     * so attaching again attaches it whole, and the group hears about it
+     * exactly once.
+     */
+    public function testAnAttachAfterAFailureAttachesWholeAndNotifiesOnce(): void
+    {
+        $this->sqlite();
+        $this->seed([[self::GROUP, 'peepso_group_privacy', '1']]);
+        $this->db->failOn = "/^INSERT .* VALUES \\(500, '_bcc_post_group_privacy_at_post'/";
+        self::assertFalse(PeepSoStatusWriter::attachToGroup(self::POST, self::GROUP, 'members_only'));
+
+        $this->db->failOn = null;
+        self::assertTrue(PeepSoStatusWriter::attachToGroup(self::POST, self::GROUP, 'members_only'));
+
+        self::assertSame([(string) self::GROUP], $this->values(self::POST, 'peepso_group_id'));
+        self::assertSame(['members_only'], $this->values(self::POST, G::META_VISIBILITY));
+        self::assertSame(['1'], $this->values(self::POST, G::META_PRIVACY_AT_POST));
+        self::assertSame(
+            [['peepso_groups_new_post', [self::GROUP, self::POST]]],
+            $GLOBALS['__pmw_actions'],
+            'exactly one notification, for the attach that succeeded'
+        );
+    }
+
+    /** Control for the three above: a clean attach notifies once. */
+    public function testACleanAttachNotifiesTheGroupOnce(): void
+    {
+        $this->sqlite();
+        $this->seed([[self::GROUP, 'peepso_group_privacy', '1']]);
+
+        self::assertTrue(PeepSoStatusWriter::attachToGroup(self::POST, self::GROUP, 'members_only'));
+
+        self::assertSame([['peepso_groups_new_post', [self::GROUP, self::POST]]], $GLOBALS['__pmw_actions']);
+        self::assertSame([], $GLOBALS['__pmw_log']);
     }
 
     public function testTheWriterExecutesOnMysql(): void

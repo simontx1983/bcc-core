@@ -83,4 +83,26 @@ namespace {
             $GLOBALS['__pmw_actions'][] = [$hook, $args];
         }
     }
+
+    if (!function_exists('delete_post_meta')) {
+        /**
+         * A real DELETE of every row of the key, then the cache drop, as
+         * WordPress does. Answers false when nothing matched or the
+         * statement failed, as delete_metadata() does.
+         *
+         * @param mixed $value
+         */
+        function delete_post_meta(int $postId, string $key, $value = ''): bool
+        {
+            global $wpdb;
+            $deleted = $wpdb->query($wpdb->prepare(
+                "DELETE FROM {$wpdb->postmeta} WHERE post_id = %d AND meta_key = %s",
+                $postId,
+                $key
+            ));
+            wp_cache_delete($postId, 'post_meta');
+
+            return is_int($deleted) && $deleted > 0;
+        }
+    }
 }

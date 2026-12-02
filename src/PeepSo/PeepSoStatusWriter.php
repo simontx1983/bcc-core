@@ -200,8 +200,8 @@ final class PeepSoStatusWriter
             return ['ok' => false, 'reason' => 'persist_failed'];
         }
 
-        if ($groupId > 0) {
-            self::attachToGroup($postId, $groupId, $visibility);
+        if ($groupId > 0 && !self::attachOrDestroy($postId, $groupId, $visibility)) {
+            return ['ok' => false, 'reason' => 'persist_failed'];
         }
 
         return [
@@ -289,11 +289,28 @@ final class PeepSoStatusWriter
      * Each of the three keys keeps EXACTLY ONE row: they are written with
      * {@see \BCC\Core\Repositories\PostMetaRepository::replaceWithOneRow()}
      * (insert, then delete the key's other rows; no read first), never
-     * update_post_meta(), so a re-attach replaces rather than appends. A
-     * key that could not be written is logged; the others are still
-     * written, and the hook still fires, as before.
+     * update_post_meta().
      *
-     * @return bool true when all three keys now hold exactly one row
+     * ⛔ ALL OR NOTHING (F-615, private tracker). When a key could not be
+     * written, this logs, REMOVES the post's `peepso_group_id` so the post
+     * is not left half-attached, does NOT fire `peepso_groups_new_post`, and
+     * answers false. A caller that attaches again then finds the post not
+     * attached and attaches it whole, so the group is notified once, when
+     * the post is really in it. Visibility and privacy-at-post rows written
+     * before the failure are left: without the marker the post is in no
+     * group, and the next attach replaces them.
+     *
+     * ⚠ PRECONDITION: only for a post that is NOT yet in a group. On a
+     * failure the marker is removed whoever wrote it. Every caller meets
+     * this: the status, photo and GIF writers attach a post they have just
+     * created ({@see attachOrDestroy()}), and bcc-trust attaches a blog it
+     * has just created, or one its group-facts read says is not attached.
+     *
+     * The caller decides what false means for the post: the core writers
+     * destroy it; bcc-trust puts a blog back to draft.
+     *
+     * @return bool true when the post is attached: all three keys hold
+     *              exactly one row and the group was notified
      */
     public static function attachToGroup(int $postId, int $groupId, string $visibility = 'members_only'): bool
     {
@@ -333,16 +350,50 @@ final class PeepSoStatusWriter
 
         $failed = array_keys(array_filter($written, static fn(bool $ok): bool => !$ok));
         if ($failed !== []) {
-            \BCC\Core\Log\Logger::error('[PeepSoStatusWriter] attachToGroup could not write a group key', [
-                'post_id'  => $postId,
-                'group_id' => $groupId,
-                'keys'     => $failed,
+            // All or nothing: no marker, no notification (see the docblock).
+            $markerRemoved = delete_post_meta($postId, 'peepso_group_id');
+            \BCC\Core\Log\Logger::error('[PeepSoStatusWriter] attachToGroup could not write a group key; post not attached', [
+                'post_id'        => $postId,
+                'group_id'       => $groupId,
+                'keys'           => $failed,
+                'marker_removed' => $markerRemoved,
             ]);
+
+            return false;
         }
 
         do_action('peepso_groups_new_post', $groupId, $postId);
 
-        return $failed === [];
+        return true;
+    }
+
+    /**
+     * Attach a post a writer has just created to its group, or destroy it.
+     *
+     * F-615 (private tracker): a writer answers `ok` only for a post that is
+     * in its group. When {@see attachToGroup()} could not attach it, the post
+     * is destroyed through the one destroy path,
+     * {@see PeepSoAddPostGuard::destroyPost()} (PeepSo's own delete, then
+     * OrphanedPostRepair's bounded retry), and the writer answers
+     * `persist_failed`, as for any other write that did not complete.
+     *
+     * @internal for the status, photo and GIF writers
+     *
+     * @return bool true when attached; false when the post was destroyed
+     */
+    public static function attachOrDestroy(int $postId, int $groupId, string $visibility): bool
+    {
+        if (self::attachToGroup($postId, $groupId, $visibility) === false) {
+            \BCC\Core\Log\Logger::error('[PeepSoStatusWriter] post could not be attached to its group; destroying it', [
+                'post_id'  => $postId,
+                'group_id' => $groupId,
+            ]);
+            PeepSoAddPostGuard::destroyPost($postId);
+
+            return false;
+        }
+
+        return true;
     }
 
     /**

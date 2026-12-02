@@ -100,7 +100,10 @@ final class OrphanedPostRepair
      */
 
     /**
-     * Called immediately after the destroy, in the hijack branch.
+     * Called immediately after the destroy, by
+     * {@see PeepSoAddPostGuard::destroyPost()}: for a hijacked post, and for
+     * a writer's post that could not be attached to its group (F-615,
+     * private tracker).
      *
      * ⚠ Deliberately returns void and throws nothing: it runs inside a path
      * that is already refusing a write, and a failure to REPAIR must never

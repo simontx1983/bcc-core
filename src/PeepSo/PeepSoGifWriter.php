@@ -164,10 +164,11 @@ final class PeepSoGifWriter
             return ['ok' => false, 'reason' => 'persist_failed'];
         }
 
-        if ($groupId > 0) {
-            // Reuse the canonical group-attach helper (per §11) rather
-            // than duplicating the post-meta + action-fire pair.
-            PeepSoStatusWriter::attachToGroup($postId, $groupId, $visibility);
+        // Reuse the canonical group-attach helper (per §11) rather than
+        // duplicating the post-meta + action-fire pair. A post that could
+        // not be attached is destroyed there, and this write fails.
+        if ($groupId > 0 && !PeepSoStatusWriter::attachOrDestroy($postId, $groupId, $visibility)) {
+            return ['ok' => false, 'reason' => 'persist_failed'];
         }
 
         return [

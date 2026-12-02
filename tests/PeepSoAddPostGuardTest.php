@@ -5,6 +5,8 @@ declare(strict_types=1);
 namespace BCC\Core\PeepSo\Tests;
 
 use BCC\Core\PeepSo\PeepSoAddPostGuard;
+use BCC\Core\PeepSo\PeepSoGifWriter;
+use BCC\Core\PeepSo\PeepSoPhotoWriter;
 use BCC\Core\PeepSo\PeepSoStatusWriter;
 use PHPUnit\Framework\Attributes\CoversClass;
 use PHPUnit\Framework\Attributes\DataProvider;
@@ -42,6 +44,7 @@ final class PeepSoAddPostGuardTest extends TestCase
     private const SECRET_HALL = 9001;
     /** The wp_post id the stubbed add_post() returns. */
     private const POST_ID     = 4242;
+    private const GIF_URL     = 'https://media0.giphy.com/media/abc/giphy.gif';
 
     protected function setUp(): void
     {
@@ -142,6 +145,13 @@ final class PeepSoAddPostGuardTest extends TestCase
 
                         return false;
                     }
+                    // F-615: one key's write can be made to fail, as the
+                    // driver fails: false, with `last_error` set.
+                    if (($GLOBALS['__apg_fail_insert_key'] ?? null) === stripslashes($m[2])) {
+                        $this->last_error = 'simulated insert failure';
+
+                        return false;
+                    }
                     $GLOBALS['__bcc_apg']['meta'][(int) $m[1]][stripslashes($m[2])] = stripslashes($m[3]);
                     $this->insert_id++;
 
@@ -216,7 +226,7 @@ final class PeepSoAddPostGuardTest extends TestCase
 
     protected function tearDown(): void
     {
-        unset($GLOBALS['__bcc_apg'], $GLOBALS['wp_filter'], $GLOBALS['__apg_modes'], $GLOBALS['wpdb']);
+        unset($GLOBALS['__bcc_apg'], $GLOBALS['wp_filter'], $GLOBALS['__apg_modes'], $GLOBALS['wpdb'], $GLOBALS['__apg_fail_insert_key']);
         parent::tearDown();
     }
 
@@ -446,6 +456,111 @@ final class PeepSoAddPostGuardTest extends TestCase
         // what WordPress hands back from post-meta too.
         self::assertSame('1234', $this->meta()['peepso_group_id'] ?? null);
         self::assertSame('members_only', $this->meta()['_bcc_post_visibility'] ?? null);
+        self::assertSame([], $GLOBALS['__bcc_apg']['deleted'], 'an attached post is kept');
+        self::assertSame(1, $this->groupNotifications(), 'and its group is notified once');
+    }
+
+    // ── a post that could not be attached to its group (F-615) ──────────
+
+    /**
+     * F-615 (private tracker): a writer answers `ok` only for a post that is
+     * in its group. When the attach could not write a group key, the post is
+     * destroyed through the one destroy path, the group is not notified, and
+     * the write fails as `persist_failed`.
+     */
+    public function testAStatusPostThatCannotBeAttachedIsDestroyedAndRefused(): void
+    {
+        $GLOBALS['__apg_fail_insert_key'] = '_bcc_post_visibility';
+
+        $result = PeepSoStatusWriter::createSelfStatus(self::AUTHOR, 'hello', 1234, 'members_only');
+
+        $this->assertDestroyedAndRefused($result);
+    }
+
+    public function testAGifPostThatCannotBeAttachedIsDestroyedAndRefused(): void
+    {
+        $GLOBALS['__apg_fail_insert_key'] = '_bcc_post_group_privacy_at_post';
+
+        $result = PeepSoGifWriter::createSelfGifPost(self::AUTHOR, self::GIF_URL, 'cap', 1234, 'members_only');
+
+        $this->assertDestroyedAndRefused($result);
+    }
+
+    /** Control: the same GIF, attached, is kept and announced once. */
+    public function testAGifPostThatIsAttachedIsKept(): void
+    {
+        $result = PeepSoGifWriter::createSelfGifPost(self::AUTHOR, self::GIF_URL, 'cap', 1234, 'members_only');
+
+        self::assertSame(true, $result['ok'] ?? null);
+        self::assertSame('1234', $this->meta()['peepso_group_id'] ?? null);
+        self::assertSame([], $GLOBALS['__bcc_apg']['deleted']);
+        self::assertSame(1, $this->groupNotifications());
+    }
+
+    public function testAPhotoPostThatCannotBeAttachedIsDestroyedAndRefused(): void
+    {
+        $GLOBALS['__apg_fail_insert_key'] = 'peepso_group_id';
+
+        $result = $this->createPhotoInGroup();
+
+        $this->assertDestroyedAndRefused($result);
+    }
+
+    /** Control: the same photo, attached, is kept and announced once. */
+    public function testAPhotoPostThatIsAttachedIsKept(): void
+    {
+        $result = $this->createPhotoInGroup();
+
+        self::assertSame(true, $result['ok'] ?? null);
+        self::assertSame('1234', $this->meta()['peepso_group_id'] ?? null);
+        self::assertSame([], $GLOBALS['__bcc_apg']['deleted']);
+        self::assertSame(1, $this->groupNotifications());
+    }
+
+    /** @param array<string, mixed> $result */
+    private function assertDestroyedAndRefused(array $result): void
+    {
+        self::assertSame(['ok' => false, 'reason' => 'persist_failed'], $result);
+        self::assertSame([self::POST_ID], $GLOBALS['__bcc_apg']['deleted'], 'destroyed once, through PeepSo\'s own delete');
+        self::assertSame(
+            [['ID' => self::POST_ID, 'post_status' => 'trash']],
+            $GLOBALS['__bcc_orp']['updates'],
+            'and handed to OrphanedPostRepair, whose retry is the guarantee'
+        );
+        self::assertArrayNotHasKey('peepso_group_id', $this->meta(), 'no group marker is left');
+        self::assertSame(0, $this->groupNotifications(), 'the group is not notified');
+    }
+
+    private function groupNotifications(): int
+    {
+        return count(array_keys($GLOBALS['__bcc_apg']['actions'], 'peepso_groups_new_post', true));
+    }
+
+    /** @return array<string, mixed> */
+    private function createPhotoInGroup(): array
+    {
+        require_once __DIR__ . '/Stubs/photo-upload-stubs.php';
+
+        $dir = sys_get_temp_dir() . DIRECTORY_SEPARATOR . 'bcc-f615-' . bin2hex(random_bytes(4));
+        self::assertTrue(mkdir($dir));
+        $GLOBALS['__photo_tmp_dir'] = $dir;
+        $source = $dir . DIRECTORY_SEPARATOR . 'upload.jpg';
+        file_put_contents($source, 'jpeg bytes');
+
+        try {
+            return PeepSoPhotoWriter::createSelfPhotoPost(
+                self::AUTHOR,
+                ['error' => UPLOAD_ERR_OK, 'tmp_name' => $source, 'size' => 10, 'name' => 'upload.jpg'],
+                'cap',
+                1234,
+                'members_only'
+            );
+        } finally {
+            foreach (glob($dir . DIRECTORY_SEPARATOR . '*') ?: [] as $file) {
+                unlink($file);
+            }
+            rmdir($dir);
+        }
     }
 
     // ── the other vectors on the same hook ──────────────────────────────
