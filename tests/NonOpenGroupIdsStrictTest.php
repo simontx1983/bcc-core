@@ -251,9 +251,57 @@ final class NonOpenGroupIdsStrictTest extends TestCase
 
         PeepSoGroupRepository::getNonOpenGroupIdsStrict(500);
 
-        self::assertStringNotContainsString('post_status', $wpdb->lastSql);
+        // The one status test in the query is the Hall half's "NOT
+        // published", OR-ed beside the privacy half: it can only add groups.
+        self::assertSame(1, substr_count($wpdb->lastSql, 'post_status'), 'no status filter beyond the Hall half');
+        self::assertStringContainsString(
+            '(' . PeepSoGroupPrivacy::nonOpenSql('p.ID') . " OR (p.post_status <> 'publish' AND EXISTS (",
+            $wpdb->lastSql,
+            'the privacy half stands alone, whatever the status'
+        );
+        self::assertStringNotContainsString("p.post_status = 'publish'", $wpdb->lastSql);
         self::assertStringContainsString("p.post_type = 'peepso-group'", $wpdb->lastSql);
-        self::assertStringContainsString(PeepSoGroupPrivacy::nonOpenSql('p.ID'), $wpdb->lastSql);
+    }
+
+    // ── topic Halls 3b: an unpublished Hall is denied ──────────────────
+
+    /**
+     * An archived Hall is unpublished, and Halls are open, so the privacy
+     * half alone would leave its posts in every feed. The Hall half lists
+     * every group with a 'hall' kind row that is not published, whatever
+     * its privacy, read as an EXISTS (a group comes back once) with the
+     * kind compared exactly as listHalls() compares it.
+     */
+    public function testAnUnpublishedHallIsOnTheDenyList(): void
+    {
+        $wpdb = $this->installWpdb([]);
+
+        PeepSoGroupRepository::getNonOpenGroupIdsStrict(500);
+
+        $hallHalf = "(p.post_status <> 'publish' AND EXISTS (SELECT 1 FROM wp_postmeta bcc_hall_kind"
+            . ' WHERE bcc_hall_kind.post_id = p.ID'
+            . " AND bcc_hall_kind.meta_key = '_bcc_group_kind'"
+            . " AND bcc_hall_kind.meta_value = 'hall'))";
+        self::assertStringContainsString(' OR ' . $hallHalf . ')', $wpdb->lastSql, 'OR-ed with the privacy half, inside one bracket');
+        self::assertStringContainsString("WHERE p.post_type = 'peepso-group' AND (", $wpdb->lastSql, 'both halves stay inside the group-type filter');
+    }
+
+    /**
+     * Lists cached before unpublished Halls joined the set are never
+     * served: the new key has a segment no earlier key had.
+     */
+    public function testTheCacheKeyRetiresListsCachedBeforeHallsJoined(): void
+    {
+        $wpdb = $this->installWpdb(['9']);
+
+        $cacheKey = new \ReflectionMethod(PeepSoGroupRepository::class, 'nonOpenCacheKey');
+        $group    = (new \ReflectionClassConstant(PeepSoGroupRepository::class, 'NONOPEN_CACHE_GROUP'))->getValue();
+        $oldKey   = $cacheKey->invoke(null, 500) . ':strict';
+        wp_cache_set($oldKey, [4], $group);
+
+        self::assertSame([9], PeepSoGroupRepository::getNonOpenGroupIdsStrict(500), 'the old list is not read');
+        self::assertSame(1, $wpdb->queryCount);
+        self::assertSame([9], wp_cache_get($oldKey . ':halls', $group), 'stored under the new key');
     }
 
     /**

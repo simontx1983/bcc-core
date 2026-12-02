@@ -241,11 +241,15 @@ add_filter('bcc_api_keys_inventory', function (array $inventory): array {
 // counts only posts anyone can see, which depends on that same non-open
 // set, so it is dropped on the same writes rather than serving a ranking
 // that still counts a now-hidden group's posts for up to its TTL.
+// The list also holds every unpublished Hall (topic Halls 3b, F-597), so a
+// `_bcc_group_kind` write drops it too, and so does a group entering or
+// leaving `publish` (PeepSoGroupRepository::bustOnGroupStatusChange, bound
+// to `transition_post_status` below).
 // First positional arg differs across the three actions (int meta_id
 // for added/updated, list<string> meta_ids for deleted). We don't read
 // it, so leave it untyped on the closure signature.
 $bccBustNonOpenGroupCache = static function ($_metaIdOrIds, $_objectId, $metaKey): void {
-    if (is_string($metaKey) && $metaKey === 'peepso_group_privacy') {
+    if (is_string($metaKey) && ($metaKey === 'peepso_group_privacy' || $metaKey === '_bcc_group_kind')) {
         \BCC\Core\Repositories\PeepSoGroupRepository::bustNonOpenGroupIdsCache();
         \BCC\Core\Repositories\PeepSoHashtagRepository::bustPublicTrendingCache();
     }
@@ -269,6 +273,7 @@ add_action(
 add_action('added_post_meta',   $bccBustNonOpenGroupCache, 10, 3);
 add_action('updated_post_meta', $bccBustNonOpenGroupCache, 10, 3);
 add_action('deleted_post_meta', $bccBustNonOpenGroupCache, 10, 3);
+add_action('transition_post_status', [\BCC\Core\Repositories\PeepSoGroupRepository::class, 'bustOnGroupStatusChange'], 10, 3);
 
 // ── PeepSo media (avatar/cover) cache invalidation ─────────────
 // PeepSoMediaCache caches resolved avatar + cover-photo URLs (each costs
