@@ -303,12 +303,13 @@ final class PeepSoPhotoWriter
             return ['ok' => false, 'reason' => 'persist_failed'];
         }
 
-        if ($groupId > 0) {
-            // Single source of truth for "stamp group-meta + fire
-            // peepso_groups_new_post." Lives on PeepSoStatusWriter;
-            // this writer reuses it (per §11) rather than duplicating
-            // the post-meta + action-fire pair.
-            PeepSoStatusWriter::attachToGroup($postId, $groupId, $visibility);
+        // Single source of truth for "stamp group-meta + fire
+        // peepso_groups_new_post." Lives on PeepSoStatusWriter; this writer
+        // reuses it (per §11) rather than duplicating the post-meta +
+        // action-fire pair. A post that could not be attached is destroyed
+        // there, and this write fails.
+        if ($groupId > 0 && !PeepSoStatusWriter::attachOrDestroy($postId, $groupId, $visibility)) {
+            return ['ok' => false, 'reason' => 'persist_failed'];
         }
 
         return [

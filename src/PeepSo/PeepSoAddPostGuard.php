@@ -503,11 +503,30 @@ final class PeepSoAddPostGuard
             ]
         );
 
+        self::destroyPost($postId);
+
+        return 'hijacked';
+    }
+
+    /**
+     * Destroy a just-created post BCC will not serve: PeepSo's own delete,
+     * then {@see OrphanedPostRepair::afterDestroy()}.
+     *
+     * ⭐ THE ONE DESTROY PATH. {@see failClosedIfHijacked()} and
+     * {@see PeepSoStatusWriter::attachOrDestroy()} both come here, so the
+     * repair cannot be fixed in one and forgotten in the other.
+     *
+     * ⚠ Deletion goes through `PeepSoActivity::delete_post()`, never
+     * `wp_delete_post()`, for the reason given on failClosedIfHijacked().
+     */
+    public static function destroyPost(int $postId): void
+    {
         if (class_exists('PeepSoActivity')) {
             // F-542 — the result is still not read, because it cannot be
-            // trusted: this branch is reached BECAUSE a read failed, so the
-            // destroy can fail the same way. OrphanedPostRepair does not ask
-            // whether it worked; it repairs unconditionally and then reports.
+            // trusted: a caller can reach here BECAUSE a read or write failed,
+            // so the destroy can fail the same way. OrphanedPostRepair does
+            // not ask whether it worked; it repairs unconditionally and then
+            // reports.
             \PeepSoActivity::get_instance()->delete_post($postId);
         }
 
@@ -516,8 +535,6 @@ final class PeepSoAddPostGuard
         // wall, and nothing noticed. Best-effort repair here; the bounded
         // retry it queues is where the guarantee actually is.
         OrphanedPostRepair::afterDestroy($postId);
-
-        return 'hijacked';
     }
 
     /**
