@@ -8,8 +8,10 @@
  * overlong string, and non-zero or excess padding bits. A string that
  * decodes therefore names exactly one byte string.
  *
- * bcc-trust has its own `Onchain\Support\Bech32` (lenient on padding, no
- * length cap); moving it onto this one is a follow-up.
+ * This is the only Bech32 implementation. bcc-trust decodes every Cosmos
+ * address through it (CosmosFetcher, ClaimService, the tx-inclusion
+ * fetcher and NftCollectionIdentifier); its lenient
+ * `Onchain\Support\Bech32` was removed in bcc-trust #906.
  *
  * @package BCC\Core\Crypto
  */
