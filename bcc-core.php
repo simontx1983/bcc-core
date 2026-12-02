@@ -262,12 +262,15 @@ $bccBustNonOpenGroupCache = static function ($_metaIdOrIds, $_objectId, $metaKey
 // OrphanedPostRepair::retry() re-checks before it does anything.
 //
 // ⚠ Args bind BY INDEX (both Action Scheduler and wp_schedule_single_event),
-// so the callback takes ($postId, $attempt) positionally and defaults both.
+// so the callback takes ($postId, $attempt, $target) positionally and
+// defaults all three. A trash job carries two args and a draft job three
+// (F-615 follow-up); a job queued before the draft target existed has two,
+// so it keeps the trash target.
 add_action(
     \BCC\Core\PeepSo\OrphanedPostRepair::RETRY_HOOK,
     [\BCC\Core\PeepSo\OrphanedPostRepair::class, 'retry'],
     10,
-    2
+    3
 );
 
 add_action('added_post_meta',   $bccBustNonOpenGroupCache, 10, 3);
