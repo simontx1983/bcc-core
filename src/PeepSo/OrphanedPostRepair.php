@@ -349,7 +349,11 @@ final class OrphanedPostRepair
         }
     }
 
-    /** The write, contained. Its result is not read; see the class docblock. */
+    /**
+     * The write, contained. Its result is not read; see the class docblock.
+     *
+     * @param self::TARGET_* $target
+     */
     private static function tryWrite(int $postId, string $target): void
     {
         try {
@@ -486,17 +490,18 @@ final class OrphanedPostRepair
      * value cannot tell success from an unreadable table. The probed read in
      * the callers is what decides anything.
      *
-     * ⛔ Only the two targets reach here; anything else is written as trash.
+     * ⛔ Only the two targets reach here: the entry points pass a constant,
+     * and {@see retry()} folds a queued arg to one before anything else.
+     *
+     * @param self::TARGET_* $target
      */
     private static function attemptWrite(int $postId, string $target): void
     {
-        $status = $target === self::TARGET_DRAFT ? self::TARGET_DRAFT : self::TARGET_TRASH;
-
         PeepSoAddPostGuard::pinOnly(
             [], // a repair drives nothing through the request
             static fn (): bool => (bool) wp_update_post([
                 'ID'          => $postId,
-                'post_status' => $status,
+                'post_status' => $target,
             ])
         );
     }

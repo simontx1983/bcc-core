@@ -150,6 +150,8 @@ namespace BCC\Core\PeepSo {
             // What the request looked like while the write ran — the pin.
             $state['pins'][]    = $_GET;
             $state['updates'][] = $postarr;
+            // How many posts reads had run when this write happened.
+            $state['reads_before_write'][] = $state['queries'];
 
             if ($state['post_read_fails']) {
                 // get_post() could not be trusted: 0, and NO row changes.

@@ -627,6 +627,24 @@ final class OrphanedPostRepairTest extends TestCase
         );
     }
 
+    /**
+     * The destroy has already decided, so it writes BEFORE it reads; only the
+     * draft target reads first. Pinned because a pre-read for both would look
+     * like a harmless tidy-up.
+     */
+    public function testTheDestroyWritesBeforeItReadsAndTheDraftReadsFirst(): void
+    {
+        $GLOBALS['__bcc_orp']['posts'][self::POST_ID] = 'publish';
+        OrphanedPostRepair::afterDestroy(self::POST_ID);
+        self::assertSame([0], $this->state()['reads_before_write'] ?? null, 'trash: no read before the write');
+
+        $GLOBALS['__bcc_orp']['posts'][self::POST_ID] = 'publish';
+        $GLOBALS['__bcc_orp']['queries']              = 0;
+        $GLOBALS['__bcc_orp']['reads_before_write']   = [];
+        OrphanedPostRepair::afterFailedRevert(self::POST_ID);
+        self::assertSame([1], $this->state()['reads_before_write'] ?? null, 'draft: one read before the write');
+    }
+
     public function testAFailedRevertIsPutBackToDraftAndNeedsNoRetry(): void
     {
         $GLOBALS['__bcc_orp']['posts'][self::POST_ID] = 'publish';
