@@ -827,9 +827,10 @@ add_filter('bcc_system_health', function (array $health): array {
         // relationship writers: ValidatorRelationshipService (staff link,
         // revoke, cancel), the relationship log writer and its daily health
         // check, PageOwnershipAligner (the PeepSo ownership move), the weekly
-        // claim re-verify sweep and the account-deletion purge. Every event
-        // means a change did not happen, or happened without part of its
-        // record. Expected steady state: zero.
+        // claim re-verify sweep, the account-deletion purge and the staff
+        // validator directory read. Every event means a change did not
+        // happen, or happened without part of its record, or (the directory
+        // read) a record needs repair. Expected steady state: zero.
         //   - log_lock_unavailable / claim_lock_unavailable: a change could
         //     not take its lock within 5s and wrote nothing (the caller got a
         //     retryable 503). Sustained = lock contention or a stuck holder.
@@ -850,6 +851,13 @@ add_filter('bcc_system_health', function (array $health): array {
         //     read or the row limit); nothing was proven broken.
         //   - log_anchor_missing: the log has rows but its anchor option is
         //     gone; the next append sets a new one.
+        //   - directory_owner_unreadable: the staff validator directory met a
+        //     page whose verified owner claim references a record that is gone
+        //     (the claimant's account or the claim row) or no longer matches
+        //     its bindings. That page is listed without an owner and its owner
+        //     actions stay unavailable; the paired error log names the page.
+        //     Counted per directory read, so one bad page repeats while staff
+        //     browse: any count means a record to repair.
         // ⚠ BAKE BEFORE ALERTING on everything except log_chain_broken.
         'validator_relationships' => [
             'unknown_verification_method', // 2026-11-17 — weekly claim re-verify met a method it does not know (skipped, not revoked)
@@ -865,6 +873,7 @@ add_filter('bcc_system_health', function (array $health): array {
             'log_chain_broken', // 2026-11-24 — daily verification found a break
             'log_verify_incomplete', // 2026-11-24 — daily verification could not finish
             'log_anchor_missing', // 2026-11-24 — rows but no anchor
+            'directory_owner_unreadable', // 2026-12-02 — staff directory: a page's owner record is inconsistent (shown without an owner)
         ],
         // collection_persist — CollectionPersistBatch::persist(), the single
         // writer behind wallet seeding, the chain-refresh cron and the gallery
