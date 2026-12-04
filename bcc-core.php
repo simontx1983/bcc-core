@@ -458,6 +458,15 @@ add_filter('rest_url', static function ($url) {
         : $url;
 }, 10, 1);
 
+// PeepSo's AJAX self-test uses the public home URL. Route that exact probe
+// through WordPress HTTP to the WordPress base URL before PeepSo's init.
+add_filter(
+    'pre_http_request',
+    [\BCC\Core\Support\HeadlessOrigin::class, 'routePeepSoHealthCheck'],
+    10,
+    3
+);
+
 // ── System health filter contributors ──────────────────────────
 // Phase 3 of the post-stabilization observability initiative
 // (2026-05-09). Each plugin contributes a top-level block via

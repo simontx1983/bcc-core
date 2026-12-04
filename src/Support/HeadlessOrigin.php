@@ -9,7 +9,7 @@
  * addresses the frontend — which serves no `/wp-json` and no
  * `/wp-content`, and answers 403.
  *
- * Two independent consumers hit that same wall, which is why the rule
+ * Three independent consumers hit that same wall, which is why the rule
  * lives here rather than inline (§11):
  *
  *   1. `rest_url()` — WordPress builds every REST URL from home_url(),
@@ -21,10 +21,12 @@
  *      PeepSo persists a generated avatar's finished URL into usermeta
  *      and returns that string verbatim forever after, so URLs minted
  *      before the cutover stayed frozen on the apex.
+ *   3. PeepSo's AJAX health probe. Its exact GET request is routed to the
+ *      full WordPress base URL by the `pre_http_request` filter.
  *
- * Deliberately a no-op when the two origins already match, so local dev
- * and any non-split install are untouched and this needs no environment
- * gate.
+ * Origin rebasing is a no-op when the origins match. Health-probe routing
+ * is a no-op when the full home and site bases match, so neither needs an
+ * environment gate.
  *
  * @package BCC\Core\Support
  * @since 2026-08-20 (extracted from the bcc-core.php rest_url filter)
@@ -45,6 +47,41 @@ final class HeadlessOrigin
      * boundary check so a prefix match cannot straddle a hostname.
      */
     private const ORIGIN_BOUNDARY = ['/', '?', '#'];
+
+    private const PEEPSO_HEALTH_PATH = '/peepsoajax/adminAddons.check_license';
+
+    /**
+     * Route PeepSo's AJAX self-test to WordPress, including its base path.
+     *
+     * Only the exact GET probe is eligible. Earlier HTTP preemptions and
+     * every other request retain their normal WordPress handling. The
+     * nested request preserves authentication and timeout, verifies TLS,
+     * and stays on the configured WordPress destination without redirects.
+     *
+     * @param array<string, mixed> $args Parsed WordPress HTTP arguments.
+     */
+    public static function routePeepSoHealthCheck(mixed $preempt, array $args, string $url): mixed
+    {
+        if ($preempt !== false || ($args['method'] ?? '') !== 'GET') {
+            return $preempt;
+        }
+
+        $home = rtrim((string) home_url(), '/');
+        if ($url !== $home . self::PEEPSO_HEALTH_PATH) {
+            return $preempt;
+        }
+
+        $site = rtrim((string) site_url(), '/');
+        if ($home === $site || self::originOf($home) === null || self::originOf($site) === null) {
+            return $preempt;
+        }
+
+        $args['sslverify'] = true;
+        $args['redirection'] = 0;
+        $args['_redirection'] = 0;
+
+        return wp_remote_request($site . self::PEEPSO_HEALTH_PATH, $args);
+    }
 
     /**
      * Rebase $url from the public front door onto the WordPress origin.
