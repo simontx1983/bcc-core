@@ -1117,11 +1117,14 @@ add_filter('bcc_system_health', function (array $health): array {
         //     means one endpoint is serving bad or lagging data.
         //   - owner_key_changed: the weekly re-verify found both endpoints
         //     agreeing on a withdraw authority other than the wallet that
-        //     proved an owner-key claim, so that claim is ended. ALARM: the
-        //     withdraw authority changed (an operator rotates it rarely). Any
-        //     count needs a look.
-        // ⚠ BAKE BEFORE ALERTING on disagreement; owner_key_changed alerts from
-        // its first event.
+        //     proved an owner-key claim. In enforce mode the claim is ended (the
+        //     relationship log records it with this reason) and its member is
+        //     told; in report mode it is only audited. The withdraw authority
+        //     changed (an operator rotates it rarely), so any count needs a
+        //     look on the health page.
+        // ⚠ BAKE BEFORE ALERTING. DegradationAlerter sums both events against
+        // the one shared threshold, so a single owner_key_changed raises no
+        // alert by itself: read its count here.
         'solana_vote_authority' => [
             'disagreement', // 2026-12-03 — the two endpoints disagree on a vote account
             'owner_key_changed', // 2026-12-03 — re-verify: an agreed different withdraw authority
