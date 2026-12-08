@@ -638,6 +638,7 @@ add_filter('bcc_system_health', function (array $health): array {
             'wallet_unlinked_send_failed',
             'sessions_revoked_all_send_failed',     // Tier D (2026-05-16) — /auth/logout-everywhere confirmation
             'password_reset_requested_send_failed', // 2026-05-30 — /auth/forgot-password reset-link email
+            'validator_owner_replaced_send_failed', // 2026-12-03 — a node-key validator owner the owner key replaced was not emailed
         ],
         // auth_mail — BccMailer HTML transactional email failures.
         // Used by auth flows that send signup / verification email.
@@ -1105,6 +1106,28 @@ add_filter('bcc_system_health', function (array $health): array {
             'endpoint_disagreement', // 2026-11-24 — proof operators disagree on a transaction
             'network_mismatch', // 2026-11-24 — a proof node or header names another network
             'contact_disagreement', // 2026-11-24 — proof operators disagree on a security_contact
+        ],
+        // solana_vote_authority — bcc-trust SolanaVoteAuthorityFetcher: who
+        // controls a Solana validator's vote account (its withdraw authority,
+        // the "owner key"), asked of two independent RPC endpoints, for the
+        // owner-key claim and the weekly claim re-verify.
+        //   - disagreement: the two endpoints gave different answers for the
+        //     same vote account. Nothing is decided: the claim is "not now"
+        //     and the re-verify skips the claim as unknown. A sustained count
+        //     means one endpoint is serving bad or lagging data.
+        //   - owner_key_changed: the weekly re-verify found both endpoints
+        //     agreeing on a withdraw authority other than the wallet that
+        //     proved an owner-key claim. In enforce mode the claim is ended (the
+        //     relationship log records it with this reason) and its member is
+        //     told; in report mode it is only audited. The withdraw authority
+        //     changed (an operator rotates it rarely), so any count needs a
+        //     look on the health page.
+        // ⚠ BAKE BEFORE ALERTING. DegradationAlerter sums both events against
+        // the one shared threshold, so a single owner_key_changed raises no
+        // alert by itself: read its count here.
+        'solana_vote_authority' => [
+            'disagreement', // 2026-12-03 — the two endpoints disagree on a vote account
+            'owner_key_changed', // 2026-12-03 — re-verify: an agreed different withdraw authority
         ],
     ]);
 
