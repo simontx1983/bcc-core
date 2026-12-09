@@ -1137,13 +1137,13 @@ add_filter('bcc_system_health', function (array $health): array {
 // ── Request correlation id (Phase 4c) ──────────────────────────
 // Bind a request-scoped id at the REST boundary so every Logger line and the
 // response share it (X-Request-Id header + the existing _meta.request_id).
-// Adopt a client-supplied X-BCC-Request-Id (sanitised in RequestContext) so the
-// frontend can originate the id; otherwise mint one now so it's fixed before any
-// handler logging runs.
+// Prefer X-Request-Id, then the legacy X-BCC-Request-Id (both sanitised in
+// RequestContext); otherwise mint one before any handler logging runs.
 add_filter('rest_pre_dispatch', static function ($result, $server, $request) {
     if ($request instanceof \WP_REST_Request) {
-        $inbound = (string) $request->get_header('X-BCC-Request-Id');
-        if ($inbound === '' || !\BCC\Core\Http\RequestContext::setRequestId($inbound)) {
+        $preferred = (string) $request->get_header('X-Request-Id');
+        $fallback = (string) $request->get_header('X-BCC-Request-Id');
+        if (!\BCC\Core\Http\RequestContext::setRequestIdFromHeaders($preferred, $fallback)) {
             \BCC\Core\Http\RequestContext::requestId();
         }
     }
