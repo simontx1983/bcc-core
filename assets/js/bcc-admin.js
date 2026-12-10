@@ -28,6 +28,9 @@
             document.addEventListener('click', (event) => {
                 if (!switcher.contains(event.target)) switcher.open = false;
             });
+            switcher.addEventListener('focusout', (event) => {
+                if (!switcher.contains(event.relatedTarget)) switcher.open = false;
+            });
         });
 
         document.querySelectorAll('.bcc-admin #wpbody-content table.widefat, .bcc-admin #wpbody-content table.wp-list-table').forEach((table) => {

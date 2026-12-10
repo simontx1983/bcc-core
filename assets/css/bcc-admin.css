@@ -890,6 +890,25 @@ body:is(.bcc-admin, .bcc-admin-native) #wpbody-content .button-primary:hover {
     color: var(--bcc-text-strong);
 }
 
+body.bcc-admin #wpbody-content .button.bcc-btn-warning {
+    border-color: var(--bcc-warning);
+    background: var(--bcc-highlight);
+    color: var(--bcc-text-strong);
+}
+
+body.bcc-admin #wpbody-content .button.bcc-btn-warning:hover {
+    border-color: var(--bcc-warning);
+    background: var(--bcc-warning-bg);
+    color: var(--bcc-text-strong);
+}
+
+body.bcc-admin #wpbody-content .button.bcc-btn-danger,
+body.bcc-admin #wpbody-content .button.bcc-btn-danger:hover {
+    border-color: var(--bcc-danger);
+    background: var(--bcc-danger);
+    color: var(--bcc-text-inverse);
+}
+
 body:is(.bcc-admin, .bcc-admin-native) #wpbody-content :is(input[type="text"], input[type="number"], input[type="search"], input[type="url"], input[type="email"], input[type="password"], input[type="date"], input[type="datetime-local"], input[type="time"], select, textarea) {
     box-sizing: border-box;
     min-height: 44px;
@@ -1260,6 +1279,8 @@ body:is(.bcc-admin, .bcc-admin-native) #wpbody-content .bcc-launchpad__links a:h
     }
 
     body.bcc-admin #wpcontent .bcc-workspace-header {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr) auto;
         align-items: center;
         gap: 12px;
         padding: 16px;
@@ -1280,10 +1301,12 @@ body:is(.bcc-admin, .bcc-admin-native) #wpbody-content .bcc-launchpad__links a:h
     }
 
     body.bcc-admin .bcc-tool-switcher[open] {
+        grid-column: 1 / -1;
         flex-basis: 100%;
     }
 
     body.bcc-admin .bcc-workspace-pages {
+        grid-column: 1 / -1;
         flex-wrap: nowrap;
         min-width: 0;
         max-width: 100%;
