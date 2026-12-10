@@ -1260,15 +1260,45 @@ body:is(.bcc-admin, .bcc-admin-native) #wpbody-content .bcc-launchpad__links a:h
     }
 
     body.bcc-admin #wpcontent .bcc-workspace-header {
-        align-items: stretch;
-        gap: 16px;
+        align-items: center;
+        gap: 12px;
         padding: 16px;
     }
 
-    body.bcc-admin .bcc-workspace-brand,
-    body.bcc-admin .bcc-workspace-nav,
+    body.bcc-admin .bcc-workspace-brand {
+        flex: 1 1 130px;
+        font-size: 16px;
+    }
+
+    body.bcc-admin .bcc-workspace-nav {
+        display: none;
+    }
+
     body.bcc-admin .bcc-tool-switcher {
+        flex: 0 0 auto;
+        margin-left: auto;
+    }
+
+    body.bcc-admin .bcc-tool-switcher[open] {
         flex-basis: 100%;
+    }
+
+    body.bcc-admin .bcc-workspace-pages {
+        flex-wrap: nowrap;
+        min-width: 0;
+        max-width: 100%;
+        padding: 8px 6px 6px;
+        overflow-x: auto;
+        overscroll-behavior-x: contain;
+        scroll-padding-inline: 6px;
+        scrollbar-color: var(--bcc-border-control) var(--bcc-bg-raised);
+    }
+
+    body.bcc-admin #wpcontent .bcc-workspace-pages a {
+        flex: 0 0 auto;
+        min-height: 44px;
+        padding: 8px 10px;
+        white-space: nowrap;
     }
 
     body.bcc-admin .bcc-tool-switcher__panel {
@@ -1301,11 +1331,6 @@ body:is(.bcc-admin, .bcc-admin-native) #wpbody-content .bcc-launchpad__links a:h
 }
 
 @media screen and (max-width: 480px) {
-    body.bcc-admin #wpcontent .bcc-workspace-nav a {
-        padding: 9px 11px;
-        font-size: 13px;
-    }
-
     body.bcc-admin #wpbody-content :is(.card, .bcc-card, .bcc-panel),
     body:is(.bcc-admin, .bcc-admin-native) #wpbody-content .bcc-launchpad {
         padding: 16px;
