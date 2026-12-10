@@ -452,6 +452,11 @@ add_action(
 // The rule itself lives in HeadlessOrigin — PeepSo media URLs need the
 // identical rebase (PeepSoMediaCache), so it is shared rather than
 // duplicated (§11).
+// Safe redirects also need the WordPress host when home_url() points at
+// the frontend. Register at plugin load so admin-post handlers retain
+// their destination page and query arguments.
+add_filter('allowed_redirect_hosts', [\BCC\Core\Support\HeadlessOrigin::class, 'allowWordPressRedirectHost']);
+
 add_filter('rest_url', static function ($url) {
     return is_string($url)
         ? \BCC\Core\Support\HeadlessOrigin::toWordPress($url)

@@ -150,4 +150,57 @@ final class HeadlessOriginTest extends TestCase
     {
         self::assertSame($expected, HeadlessOrigin::originOf($candidate));
     }
+
+    public function testSafeRedirectsAllowTheConfiguredWordPressHost(): void
+    {
+        self::assertSame(
+            ['bluecollarcrypto.io', 'oauth.example.test', 'cms.bluecollarcrypto.io'],
+            HeadlessOrigin::allowWordPressRedirectHost(['bluecollarcrypto.io', 'oauth.example.test'])
+        );
+    }
+
+    public function testSafeRedirectHostIsNotDuplicatedOnAnUnsplitInstall(): void
+    {
+        \BccTestSiteUrls::unsplit('https://example.test');
+
+        self::assertSame(['example.test'], HeadlessOrigin::allowWordPressRedirectHost(['example.test']));
+    }
+
+    public function testRedirectHostUsesTheConfiguredSiteRatherThanTheRequestHost(): void
+    {
+        \BccTestSiteUrls::$site = 'https://cms.example.test:8443/wordpress';
+        $_SERVER['HTTP_HOST'] = 'unrelated.example.test';
+
+        self::assertSame(
+            ['example.test', 'cms.example.test'],
+            HeadlessOrigin::allowWordPressRedirectHost(['example.test'])
+        );
+    }
+
+    public function testConfiguredHostCaseAndNormalizedHostAreBothAllowed(): void
+    {
+        \BccTestSiteUrls::$site = 'https://CMS.Example.TEST/wordpress';
+
+        self::assertSame(
+            ['example.test', 'CMS.Example.TEST', 'cms.example.test'],
+            HeadlessOrigin::allowWordPressRedirectHost(['example.test'])
+        );
+    }
+
+    /** @return iterable<string, array{string}> */
+    public static function invalidRedirectSites(): iterable
+    {
+        yield 'missing site URL' => [''];
+        yield 'relative site URL' => ['/wordpress'];
+        yield 'unsupported scheme' => ['ftp://cms.example.test'];
+        yield 'invalid URL' => ['https://'];
+    }
+
+    #[DataProvider('invalidRedirectSites')]
+    public function testInvalidSiteDoesNotChangeAllowedRedirectHosts(string $site): void
+    {
+        \BccTestSiteUrls::$site = $site;
+
+        self::assertSame(['example.test'], HeadlessOrigin::allowWordPressRedirectHost(['example.test']));
+    }
 }
