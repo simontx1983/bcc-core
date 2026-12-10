@@ -79,7 +79,7 @@ final class EnvBanner
         }
 
         printf(
-            '<div class="notice %1$s" style="margin:0 0 8px 0;border-left-width:6px;"><p><strong>%2$s</strong></p></div>',
+            '<div class="notice bcc-env-banner %1$s"><p><strong>%2$s</strong></p></div>',
             esc_attr($cssClass),
             esc_html($label)
         );
