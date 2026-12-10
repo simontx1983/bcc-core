@@ -47,6 +47,35 @@ final class HeadlessOrigin
     private const ORIGIN_BOUNDARY = ['/', '?', '#'];
 
     /**
+     * Keep safe redirects on the configured WordPress host, including the
+     * admin page and its query arguments on a split-origin install.
+     *
+     * @param string[] $hosts Existing allowed hosts from WordPress and plugins.
+     * @return string[]
+     */
+    public static function allowWordPressRedirectHost(array $hosts): array
+    {
+        $siteUrl = (string) site_url();
+        $site = self::originOf($siteUrl);
+        if ($site === null || (!str_starts_with($site, 'https://') && !str_starts_with($site, 'http://'))) {
+            return $hosts;
+        }
+
+        $host = wp_parse_url($siteUrl, PHP_URL_HOST);
+        if (is_string($host) && $host !== '') {
+            // WordPress compares hosts case-sensitively. Keep the spelling
+            // used by admin_url() as well as its normalized equivalent.
+            foreach ([$host, strtolower($host)] as $allowedHost) {
+                if (!in_array($allowedHost, $hosts, true)) {
+                    $hosts[] = $allowedHost;
+                }
+            }
+        }
+
+        return $hosts;
+    }
+
+    /**
      * Rebase $url from the public front door onto the WordPress origin.
      *
      * Returns $url untouched when it is not on the front-door origin —
