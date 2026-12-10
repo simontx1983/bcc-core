@@ -1353,6 +1353,18 @@ body:is(.bcc-admin, .bcc-admin-native) #wpbody-content .bcc-launchpad__links a:h
     }
 }
 
+/* WordPress moves its 46px toolbar allowance onto #wpbody below 600px.
+   Our preceding workspace takes that allowance so the header is not covered. */
+@media screen and (max-width: 600px) {
+    body.bcc-admin #wpcontent .bcc-workspace-header {
+        margin-top: 62px;
+    }
+
+    body.bcc-admin .bcc-workspace-header ~ #wpbody {
+        padding-top: 0;
+    }
+}
+
 @media screen and (max-width: 480px) {
     body.bcc-admin #wpbody-content :is(.card, .bcc-card, .bcc-panel),
     body:is(.bcc-admin, .bcc-admin-native) #wpbody-content .bcc-launchpad {
