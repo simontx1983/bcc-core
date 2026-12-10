@@ -59,11 +59,11 @@ body.bcc-admin .bcc-admin-wrap {
     --bcc-shell-border:    rgba(244, 237, 219, 0.14);
 
     /* Status — text-safe on paper (≥ 4.5:1) + soft tinted backgrounds */
-    --bcc-success:         #20794e;
+    --bcc-success:         #17613c;
     --bcc-success-bg:      rgba(32, 121, 78, 0.10);
-    --bcc-warning:         #8a6200;
+    --bcc-warning:         #715000;
     --bcc-warning-bg:      rgba(255, 192, 30, 0.20);
-    --bcc-danger:          #b23a24;
+    --bcc-danger:          #96301d;
     --bcc-danger-bg:       rgba(200, 71, 47, 0.10);
     --bcc-info:            #1f5f9e;
     --bcc-info-bg:         rgba(31, 110, 184, 0.10);
@@ -1146,7 +1146,7 @@ body.bcc-admin .bcc-badge--info {
 body.bcc-admin .bcc-badge--muted {
     border-color: var(--bcc-border);
     background: var(--bcc-bg-code);
-    color: var(--bcc-text-muted);
+    color: var(--bcc-text-secondary);
 }
 
 body.bcc-admin #wpbody-content tr.bcc-row--bad > td {
