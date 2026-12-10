@@ -55,11 +55,10 @@
                 role: region.getAttribute('role'),
                 description: region.getAttribute('aria-describedby')
             };
-            const next = region.nextElementSibling;
             const describedHint = (original.description || '').split(/\s+/)
                 .map((id) => document.getElementById(id))
                 .find((node) => node && node.classList.contains('bcc-table-hint'));
-            const hint = describedHint || (next && next.classList.contains('bcc-table-hint') ? next : document.createElement('p'));
+            const hint = describedHint || document.createElement('p');
             if (!hint.parentElement) {
                 hint.className = 'bcc-table-hint';
                 hint.textContent = 'More columns are available. Scroll horizontally, or focus the table area and use the arrow keys.';
