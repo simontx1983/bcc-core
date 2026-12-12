@@ -922,6 +922,79 @@ final class PeepSoGroupRepository
     }
 
     /**
+     * Uncached facts for an exact, newly-created draft and its compensation.
+     * Absence is explicit; unreadable, malformed, duplicate or overflowing
+     * results are unknown. This is not a published-group finder or policy.
+     *
+     * @return array{post: array{owner_id: int, status: string, type: string}|null, members: array<int, string>}|null
+     */
+    public static function getNewGroupState(int $groupId): ?array
+    {
+        if ($groupId <= 0) {
+            return null;
+        }
+        global $wpdb;
+        if (!self::runProbe($wpdb->prepare(
+            "SELECT ID, post_author, post_status, post_type FROM {$wpdb->posts} WHERE ID = %d LIMIT 2",
+            $groupId
+        ))) {
+            return null;
+        }
+        $posts = $wpdb->last_result;
+        if (!is_array($posts) || count($posts) > 1) {
+            return null;
+        }
+        $post = null;
+        foreach ($posts as $row) {
+            if (!is_object($row) || self::newGroupPositiveId($row->ID ?? null) !== $groupId) {
+                return null;
+            }
+            $owner = self::newGroupPositiveId($row->post_author ?? null);
+            if ($owner === null || !is_string($row->post_status ?? null) || $row->post_status === ''
+                || !is_string($row->post_type ?? null) || $row->post_type === '') {
+                return null;
+            }
+            $post = ['owner_id' => $owner, 'status' => $row->post_status, 'type' => $row->post_type];
+        }
+        if (!self::runProbe($wpdb->prepare(
+            'SELECT gm_group_id, gm_user_id, gm_user_status FROM ' . self::membersTable()
+                . ' WHERE gm_group_id = %d ORDER BY gm_id ASC LIMIT 3',
+            $groupId
+        ))) {
+            return null;
+        }
+        $rows = $wpdb->last_result;
+        // Only the expected owner and a possible unexpected actor are needed
+        // to refuse publication. A third row cannot prove a fresh group.
+        if (!is_array($rows) || count($rows) >= 3) {
+            return null;
+        }
+        $members = [];
+        foreach ($rows as $row) {
+            if (!is_object($row) || self::newGroupPositiveId($row->gm_group_id ?? null) !== $groupId) {
+                return null;
+            }
+            $user = self::newGroupPositiveId($row->gm_user_id ?? null);
+            if ($user === null || isset($members[$user]) || !is_string($row->gm_user_status ?? null)
+                || $row->gm_user_status === '' || strlen($row->gm_user_status) > 64) {
+                return null;
+            }
+            $members[$user] = $row->gm_user_status;
+        }
+        return ['post' => $post, 'members' => $members];
+    }
+
+    /** Same canonical positive-id validation as the bounded page privacy reader. */
+    private static function newGroupPositiveId(mixed $value): ?int
+    {
+        if (!is_int($value) && (!is_string($value) || preg_match('/^[1-9][0-9]*$/D', $value) !== 1)) {
+            return null;
+        }
+        $id = filter_var($value, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]);
+        return is_int($id) ? $id : null;
+    }
+
+    /**
      * How many User-kind (member-created) groups this user CURRENTLY
      * owns. Backs the §21.2 ownership caps (Rank Phase 7): the
      * CapabilityResolver's custody gate compares this count against the

@@ -527,6 +527,201 @@ final class PeepSoGroupWriter
     }
 
     /**
+     * Initialize a NEW closed group for an explicitly resolved owner.
+     * The authenticated actor is never changed or automatically joined.
+     * Authorization and a durable creation reservation belong to the caller;
+     * configureDraft must persist/verify its binding and gate while unpublished.
+     *
+     * A failed result may still have a resource. Only compensated=true proves
+     * that this exact new draft and its native owner membership were removed.
+     * Never retry creation from committed=false alone without caller evidence.
+     *
+     * @param callable(int): bool $configureDraft
+     * @return array{ok: bool, group_id: int, committed: bool, compensated: bool}
+     */
+    public static function createClosedGroupForOwner(
+        int $actorId,
+        int $ownerId,
+        string $name,
+        string $description,
+        callable $configureDraft
+    ): array {
+        $empty = ['ok' => false, 'group_id' => 0, 'committed' => false, 'compensated' => false];
+        if ($actorId <= 0 || $ownerId <= 0 || trim($name) === '' || get_current_user_id() !== $actorId
+            || !class_exists('PeepSoGroup') || !class_exists('PeepSoGroupUser')) {
+            return $empty;
+        }
+        return PeepSoAddPostGuard::pinOnly([], static function () use ($actorId, $ownerId, $name, $description, $configureDraft): array {
+            $groupId = 0;
+            try {
+                // The native null-ID constructor first promotes the current
+                // actor. Start with the correct owner instead, then load the
+                // existing-ID SDK branch for canonical defaults and metadata.
+                $created = wp_insert_post([
+                    'post_type' => 'peepso-group',
+                    'post_status' => 'draft',
+                    'post_author' => $ownerId,
+                    'post_title' => $name,
+                    'post_content' => $description,
+                    'meta_input' => ['peepso_group_privacy' => 1],
+                ], true);
+                if (is_wp_error($created) || $created <= 0) {
+                    return ['ok' => false, 'group_id' => 0, 'committed' => false, 'compensated' => false];
+                }
+                $groupId = $created;
+                $failed = ['ok' => false, 'group_id' => $groupId, 'committed' => true, 'compensated' => false];
+                return self::withMemberLock($groupId, $ownerId, static function () use ($actorId, $ownerId, $groupId, $configureDraft): array {
+                    try {
+                        if (!class_exists('PeepSoGroup') || !class_exists('PeepSoGroupUser')) {
+                            return ['ok' => false, 'group_id' => $groupId, 'committed' => true, 'compensated' => false];
+                        }
+                        $state = \BCC\Core\Repositories\PeepSoGroupRepository::getNewGroupState($groupId);
+                        if ($state === null) {
+                            return ['ok' => false, 'group_id' => $groupId, 'committed' => true, 'compensated' => false];
+                        }
+                        if (!self::newDraftMatches($state, $ownerId) || $state['members'] !== []) {
+                            return self::newGroupFailure($groupId, $ownerId, false);
+                        }
+                        $group = new \PeepSoGroup($groupId);
+                        if ((int) $group->get('id') !== $groupId) {
+                            return self::newGroupFailure($groupId, $ownerId, false);
+                        }
+                        $member = new \PeepSoGroupUser($groupId, $ownerId, $group);
+                        if (!$member->member_join() || !$member->member_modify('member_owner')) {
+                            return self::newGroupFailure($groupId, $ownerId, false);
+                        }
+                        $state = \BCC\Core\Repositories\PeepSoGroupRepository::getNewGroupState($groupId);
+                        if ($state === null) {
+                            return ['ok' => false, 'group_id' => $groupId, 'committed' => true, 'compensated' => false];
+                        }
+                        if (!self::newDraftMatches($state, $ownerId) || $state['members'] !== [$ownerId => 'member_owner']
+                            || get_current_user_id() !== $actorId || $configureDraft($groupId) !== true) {
+                            return self::newGroupFailure($groupId, $ownerId, false);
+                        }
+                        // Configuration hooks may write: prove the fresh state
+                        // again, including the absence of any distinct actor.
+                        $state = \BCC\Core\Repositories\PeepSoGroupRepository::getNewGroupState($groupId);
+                        if ($state === null) {
+                            return ['ok' => false, 'group_id' => $groupId, 'committed' => true, 'compensated' => false];
+                        }
+                        $privacy = self::readNewGroupPrivacy($groupId);
+                        if ($privacy === null) {
+                            return ['ok' => false, 'group_id' => $groupId, 'committed' => true, 'compensated' => false];
+                        }
+                        if (!self::newDraftMatches($state, $ownerId) || $state['members'] !== [$ownerId => 'member_owner']
+                            || get_current_user_id() !== $actorId
+                            || $privacy !== \BCC\Core\Repositories\PeepSoGroupPrivacy::CLOSED) {
+                            return self::newGroupFailure($groupId, $ownerId, false);
+                        }
+                        // Once publication is attempted, even an unavailable
+                        // result is never destructively compensated here.
+                        $published = wp_update_post(['ID' => $groupId, 'post_status' => 'publish'], true);
+                        $state = \BCC\Core\Repositories\PeepSoGroupRepository::getNewGroupState($groupId);
+                        if (is_wp_error($published) || $published !== $groupId || !self::newPublishedMatches($state, $ownerId)) {
+                            return self::newGroupFailure($groupId, $ownerId, true);
+                        }
+                        // Reload so the native create subscribers receive the
+                        // complete published model, not a stale draft instance.
+                        $publishedGroup = new \PeepSoGroup($groupId);
+                        $state = \BCC\Core\Repositories\PeepSoGroupRepository::getNewGroupState($groupId);
+                        if ((int) $publishedGroup->get('id') !== $groupId || !self::newPublishedMatches($state, $ownerId)
+                            || get_current_user_id() !== $actorId
+                            || self::readNewGroupPrivacy($groupId) !== \BCC\Core\Repositories\PeepSoGroupPrivacy::CLOSED) {
+                            return self::newGroupFailure($groupId, $ownerId, true);
+                        }
+                        do_action('peepso_action_group_create', $publishedGroup);
+                        $state = \BCC\Core\Repositories\PeepSoGroupRepository::getNewGroupState($groupId);
+                        if (!self::newPublishedMatches($state, $ownerId) || get_current_user_id() !== $actorId
+                            || self::readNewGroupPrivacy($groupId) !== \BCC\Core\Repositories\PeepSoGroupPrivacy::CLOSED) {
+                            return self::newGroupFailure($groupId, $ownerId, true);
+                        }
+                        return ['ok' => true, 'group_id' => $groupId, 'committed' => true, 'compensated' => false];
+                    } catch (\Throwable $error) {
+                        \BCC\Core\Log\Logger::error('[bcc-core] explicit-owner group initialization unavailable', ['group_id' => $groupId]);
+                        return ['ok' => false, 'group_id' => $groupId, 'committed' => true, 'compensated' => false];
+                    }
+                }, $failed);
+            } catch (\Throwable $error) {
+                // An insertion/hook may throw after writing before it returns
+                // its ID. The caller's reservation must retain that ambiguity.
+                \BCC\Core\Log\Logger::error('[bcc-core] explicit-owner group outcome unavailable', ['group_id' => $groupId]);
+                return ['ok' => false, 'group_id' => $groupId, 'committed' => true, 'compensated' => false];
+            }
+        });
+    }
+
+    /**
+     * Each publication/hook boundary needs a new canonical table read.
+     * WordPress status hooks can change this value during the same call.
+     *
+     * @phpstan-impure
+     */
+    private static function readNewGroupPrivacy(int $groupId): ?int
+    {
+        return \BCC\Core\Repositories\PeepSoGroupPrivacy::privacyForGroup($groupId);
+    }
+
+    /**
+     * @param array{post: array{owner_id: int, status: string, type: string}|null, members: array<int, string>}|null $state
+     */
+    private static function newDraftMatches(?array $state, int $ownerId): bool
+    {
+        return $state !== null && $state['post'] !== null && $state['post']['owner_id'] === $ownerId
+            && $state['post']['status'] === 'draft' && $state['post']['type'] === 'peepso-group';
+    }
+
+    /**
+     * @param array{post: array{owner_id: int, status: string, type: string}|null, members: array<int, string>}|null $state
+     */
+    private static function newPublishedMatches(?array $state, int $ownerId): bool
+    {
+        return $state !== null && $state['post'] !== null && $state['post']['owner_id'] === $ownerId
+            && $state['post']['status'] === 'publish' && $state['post']['type'] === 'peepso-group'
+            && $state['members'] === [$ownerId => 'member_owner'];
+    }
+
+    /**
+     * Compensate only a strictly proven exact new draft and expected native
+     * owner row. Unexpected members/owner/status or any failed read retain it.
+     * Must run under the owner pair lock and request guard.
+     *
+     * @return array{ok: false, group_id: int, committed: bool, compensated: bool}
+     */
+    private static function newGroupFailure(int $groupId, int $ownerId, bool $publicationAttempted): array
+    {
+        $failed = ['ok' => false, 'group_id' => $groupId, 'committed' => true, 'compensated' => false];
+        if ($publicationAttempted) {
+            return $failed;
+        }
+        $state = \BCC\Core\Repositories\PeepSoGroupRepository::getNewGroupState($groupId);
+        if ($state === null || !self::newDraftMatches($state, $ownerId) || ($state['members'] !== []
+            && $state['members'] !== [$ownerId => 'member'] && $state['members'] !== [$ownerId => 'member_owner'])) {
+            return $failed;
+        }
+        if ($state['members'] !== []) {
+            if (!class_exists('PeepSoGroup') || !class_exists('PeepSoGroupUser')) {
+                return $failed;
+            }
+            $member = new \PeepSoGroupUser($groupId, $ownerId, new \PeepSoGroup($groupId));
+            if (!$member->member_leave()) {
+                return $failed;
+            }
+        }
+        $state = \BCC\Core\Repositories\PeepSoGroupRepository::getNewGroupState($groupId);
+        if ($state === null || !self::newDraftMatches($state, $ownerId) || $state['members'] !== []) {
+            return $failed;
+        }
+        if (!wp_delete_post($groupId, true)) {
+            return $failed;
+        }
+        $state = \BCC\Core\Repositories\PeepSoGroupRepository::getNewGroupState($groupId);
+        if ($state === null || $state['post'] !== null || $state['members'] !== []) {
+            return $failed;
+        }
+        return ['ok' => false, 'group_id' => $groupId, 'committed' => false, 'compensated' => true];
+    }
+
+    /**
      * Create a new plain peepso-group owned by $ownerId.
      *
      * V1: name + description + privacy only (open | closed | secret).
