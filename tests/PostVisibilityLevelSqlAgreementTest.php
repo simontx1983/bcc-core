@@ -368,9 +368,10 @@ final class PostVisibilityLevelSqlAgreementTest extends TestCase
         $sql = (string) preg_replace('/\bGREATEST\(/', 'MAX(', $mysql, -1, $greatest);
         $sql = (string) preg_replace('/\bIF\(/', 'IIF(', $sql, -1, $if);
         if ($expectGreatest) {
-            // SQLite's BLOB comparison preserves the new class marker's
-            // byte semantics; the MySQL command above remains untranslated.
-            $sql = (string) preg_replace('/CAST\(([^()]+) AS BINARY\)/', 'CAST($1 AS BLOB)', $sql, -1, $binary);
+            // Same byte-comparison translation as GroupFactsAllRowSqlTest:
+            // these TEXT columns use SQLite's default BINARY collation.
+            // A BLOB cast would change storage class against TEXT literals.
+            $sql = (string) preg_replace('/CAST\((.+?) AS BINARY\)/', '$1', $sql, -1, $binary);
             self::assertGreaterThan(0, $binary, 'expected the page classification byte comparisons');
         }
 

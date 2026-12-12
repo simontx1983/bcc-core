@@ -325,7 +325,7 @@ final class GroupFactsAllRowSqlTest extends TestCase
             $sql = (string) preg_replace('/GROUP_CONCAT\((\w+\.meta_value) ORDER BY \w+\.meta_id SEPARATOR \',\'\)/', 'GROUP_CONCAT($1, \',\')', $sql, -1, $n);
             self::assertSame(1, $n, 'expected one GROUP_CONCAT to rewrite');
             $sql = (string) preg_replace('/CAST\((.+?) AS BINARY\)/', '$1', $sql, -1, $casts);
-            self::assertSame(2, $casts, 'expected the two byte-exact CASE comparisons to rewrite');
+            self::assertSame(22, $casts, 'two group CASE comparisons plus twenty selected/pre-limit page-class comparisons');
         }
 
         return $sql;
