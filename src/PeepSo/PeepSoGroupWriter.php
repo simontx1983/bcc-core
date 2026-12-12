@@ -623,7 +623,9 @@ final class PeepSoGroupWriter
                         // Reload so the native create subscribers receive the
                         // complete published model, not a stale draft instance.
                         $publishedGroup = new \PeepSoGroup($groupId);
-                        if ((int) $publishedGroup->get('id') !== $groupId || get_current_user_id() !== $actorId
+                        $state = \BCC\Core\Repositories\PeepSoGroupRepository::getNewGroupState($groupId);
+                        if ((int) $publishedGroup->get('id') !== $groupId || !self::newPublishedMatches($state, $ownerId)
+                            || get_current_user_id() !== $actorId
                             || self::readNewGroupPrivacy($groupId) !== \BCC\Core\Repositories\PeepSoGroupPrivacy::CLOSED) {
                             return self::newGroupFailure($groupId, $ownerId, true);
                         }

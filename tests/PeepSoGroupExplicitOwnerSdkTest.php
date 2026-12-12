@@ -79,4 +79,19 @@ final class PeepSoGroupExplicitOwnerSdkTest extends TestCase
         self::assertSame(['51' => 'member_owner'], $result['members']);
         self::assertTrue($result['request_restored']);
     }
+
+    public function testNativePublishedReloadSlugRepairMustReproveOwnerBeforeCreateEvent(): void
+    {
+        $result = self::execute('slug-reload-owner-change');
+        self::assertFalse($result['result']['ok']);
+        self::assertTrue($result['result']['committed']);
+        self::assertFalse($result['result']['compensated']);
+        self::assertSame('publish', $result['final_post']['post_status']);
+        self::assertSame(71, $result['final_post']['post_author']);
+        self::assertSame(0, $result['create_hook_count']);
+        self::assertSame([], $result['albums']);
+        self::assertSame(0, $result['deletion_count']);
+        self::assertSame(['51' => 'member_owner'], $result['members']);
+        self::assertSame(41, $result['actor']);
+    }
 }

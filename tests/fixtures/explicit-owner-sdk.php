@@ -60,7 +60,7 @@ namespace {
         $data = apply_filters('wp_insert_post_data', $data);
         SdkWorld::$posts[$data['ID']] = $data + SdkWorld::$posts[$data['ID']]; return $data['ID'];
     }
-    function wp_delete_post(int $id, bool $force = false): object { sdk_write(); unset(SdkWorld::$posts[$id]); return (object) ['ID' => $id]; }
+    function wp_delete_post(int $id, bool $force = false): object { sdk_write(); SdkWorld::$events[] = 'delete'; unset(SdkWorld::$posts[$id]); return (object) ['ID' => $id]; }
     function get_posts(array $args): array { $id = $args['include'][0] ?? 0; return isset(SdkWorld::$posts[$id]) ? [(object) SdkWorld::$posts[$id]] : []; }
     function get_post_meta(int $id, string $key, bool $single = false): mixed { return SdkWorld::$meta[$id][$key] ?? ''; }
     function add_post_meta(int $id, string $key, mixed $value, bool $unique = false): bool { sdk_write(); if ($unique && isset(SdkWorld::$meta[$id][$key])) { return false; } SdkWorld::$meta[$id][$key] = $value; return true; }
@@ -169,6 +169,15 @@ namespace {
             return $data;
         });
     }
+    if (($argv[3] ?? '') === 'slug-reload-owner-change') {
+        add_filter('wp_insert_post_data', static function (array $data): array {
+            // Publication leaves an empty slug, invoking the installed
+            // constructor's canonical slug repair on its published reload.
+            if (($data['post_status'] ?? '') === 'publish') { $data['post_name'] = ''; }
+            elseif (isset($data['post_name']) && (SdkWorld::$posts[$data['ID']]['post_status'] ?? '') === 'publish') { $data['post_author'] = 71; }
+            return $data;
+        });
+    }
     $_GET = $_POST = $_REQUEST = ['fixture_request' => 'present'];
     $before = [$_GET, $_POST, $_REQUEST];
     $result = \BCC\Core\PeepSo\PeepSoGroupWriter::createClosedGroupForOwner(41, 51, 'Example delegators', 'Example description', static function (int $id): bool {
@@ -182,6 +191,7 @@ namespace {
         'configured_before_publication' => array_search('configure', SdkWorld::$events, true) < array_search('publish', SdkWorld::$events, true),
         'member_count' => SdkWorld::$meta[101]['peepso_group_members_count'] ?? null, 'albums' => SdkWorld::$albums,
         'personal_activities' => SdkWorld::$personalActivities,
+        'deletion_count' => count(array_filter(SdkWorld::$events, static fn(string $event): bool => $event === 'delete')),
         'native_methods' => ['PeepSoGroup', 'PeepSoGroupUser', 'PeepSoGroupUsers', 'PeepSoGroupsPlugin::action_setup_group_album'],
     ], JSON_THROW_ON_ERROR);
 }
