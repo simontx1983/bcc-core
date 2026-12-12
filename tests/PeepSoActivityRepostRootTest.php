@@ -53,6 +53,7 @@ final class PeepSoActivityRepostRootTest extends TestCase
         $GLOBALS['wpdb'] = new class ($row) {
             public string $prefix = 'wp_';
             public string $posts  = 'wp_posts';
+            public string $postmeta = 'wp_postmeta';
             /** @var object|null */
             private $row;
             /** @var list<string> */

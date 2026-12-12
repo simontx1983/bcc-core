@@ -110,7 +110,7 @@ namespace BCC\Core\Feed\Tests\WallModuleFilter {
         /** The rendered `act_module_id IN (...)` clause, or '' when absent. */
         private static function moduleClause(string $sql): string
         {
-            return preg_match('/act_module_id IN \([^)]*\)/', $sql, $m) === 1 ? $m[0] : '';
+            return preg_match('/ AND a\.(act_module_id IN \([^)]*\))/', $sql, $m) === 1 ? $m[1] : '';
         }
 
         /**
@@ -128,7 +128,7 @@ namespace BCC\Core\Feed\Tests\WallModuleFilter {
             $out = $this->wall(null);
 
             self::assertSame(
-                'act_module_id IN (1,4,200,201,202,203,204,205)',
+                'act_module_id IN (1,4,200,201,202,203,204,205,207,208)',
                 self::moduleClause($out['sql']),
                 'null must leave core\'s own publicFeedModuleIds() gate in place, bound as ints'
             );

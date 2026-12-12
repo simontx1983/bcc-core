@@ -302,10 +302,10 @@ final class AnnouncementNoReactionsGrammarTest extends TestCase
     }
 
     /**
-     * The module map gained exactly one numeric entry. Asserted as the whole
-     * set so an accidental extra module cannot slip in beside it.
+     * Pin every legacy mapping plus exactly the two reserved page modules.
+     * Read-kind admission is separate from write/repost permission.
      */
-    public function testTheNumericModuleMapGainedOnlyTwoHundredAndFive(): void
+    public function testTheNumericModuleMapPreservesLegacyAndAddsOnlyTheReservedPageModules(): void
     {
         $numeric = [];
         foreach (FeedItemNormalizer::MODULE_TO_KIND as $moduleId => $kind) {
@@ -324,6 +324,8 @@ final class AnnouncementNoReactionsGrammarTest extends TestCase
                 203 => 'dispute_signed',
                 204 => 'blog_excerpt',
                 205 => 'announcement',
+                207 => 'status',
+                208 => 'announcement',
             ],
             $numeric
         );

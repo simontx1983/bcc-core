@@ -38,6 +38,7 @@ if (!class_exists(__NAMESPACE__ . '\\CaptureWpdb', false)) {
     {
         public string $prefix = 'wp_';
         public string $posts  = 'wp_posts';
+        public string $postmeta = 'wp_postmeta';
         public string $users  = 'wp_users';
 
         /** @var list<array{sql: string, args: list<mixed>}> */

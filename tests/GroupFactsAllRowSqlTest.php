@@ -234,9 +234,10 @@ final class GroupFactsAllRowSqlTest extends TestCase
         $pdo->exec('CREATE TABLE ' . $prefix . 'postmeta (' . $id
             . ', post_id BIGINT NOT NULL, meta_key VARCHAR(255) NULL, meta_value LONGTEXT NULL)' . $charset);
         $pdo->exec('CREATE TABLE ' . $prefix . 'posts (ID BIGINT NOT NULL, post_author BIGINT NOT NULL,'
-            . ' post_date_gmt DATETIME NOT NULL, post_status VARCHAR(20) NOT NULL)' . $charset);
+            . " post_date_gmt DATETIME NOT NULL, post_status VARCHAR(20) NOT NULL, post_type VARCHAR(20) NOT NULL DEFAULT 'peepso-post')" . $charset);
         $pdo->exec('CREATE TABLE ' . $prefix . 'peepso_activities (act_id BIGINT NOT NULL, act_owner_id BIGINT NOT NULL,'
-            . ' act_module_id INT NOT NULL, act_external_id BIGINT NOT NULL, act_access SMALLINT NULL, act_repost_id BIGINT NULL)' . $charset);
+            . ' act_module_id INT NOT NULL, act_external_id BIGINT NOT NULL, act_access SMALLINT NULL, act_repost_id BIGINT NULL,'
+            . ' act_comment_object_id BIGINT NULL DEFAULT 0, act_comment_module_id INT NULL DEFAULT 0)' . $charset);
         $pdo->exec('INSERT INTO ' . $prefix . "posts (ID, post_author, post_date_gmt, post_status) VALUES (1, 5, '2026-11-24 00:00:00', 'publish')");
         $pdo->exec('INSERT INTO ' . $prefix . 'peepso_activities (act_id, act_owner_id, act_module_id, act_external_id, act_access, act_repost_id)'
             . ' VALUES (' . self::ACT . ', 5, 1, ' . self::POST . ', NULL, NULL)');
@@ -324,7 +325,7 @@ final class GroupFactsAllRowSqlTest extends TestCase
             $sql = (string) preg_replace('/GROUP_CONCAT\((\w+\.meta_value) ORDER BY \w+\.meta_id SEPARATOR \',\'\)/', 'GROUP_CONCAT($1, \',\')', $sql, -1, $n);
             self::assertSame(1, $n, 'expected one GROUP_CONCAT to rewrite');
             $sql = (string) preg_replace('/CAST\((.+?) AS BINARY\)/', '$1', $sql, -1, $casts);
-            self::assertSame(2, $casts, 'expected the two byte-exact CASE comparisons to rewrite');
+            self::assertSame(22, $casts, 'two group CASE comparisons plus twenty selected/pre-limit page-class comparisons');
         }
 
         return $sql;
