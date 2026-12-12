@@ -70,6 +70,7 @@ class ComposerStaticInitea7b703606a2e0006d221abf64e2ef6e
         'BCC\\Core\\Feed\\ActivityFeedService' => __DIR__ . '/../..' . '/src/Feed/ActivityFeedService.php',
         'BCC\\Core\\Feed\\FeedItemNormalizer' => __DIR__ . '/../..' . '/src/Feed/FeedItemNormalizer.php',
         'BCC\\Core\\Feed\\GroupSyndicationGate' => __DIR__ . '/../..' . '/src/Feed/GroupSyndicationGate.php',
+        'BCC\\Core\\Feed\\PageActivityProjector' => __DIR__ . '/../..' . '/src/Feed/PageActivityProjector.php',
         'BCC\\Core\\Feed\\PostVisibilityLevel' => __DIR__ . '/../..' . '/src/Feed/PostVisibilityLevel.php',
         'BCC\\Core\\Feed\\ReactionGrammarMap' => __DIR__ . '/../..' . '/src/Feed/ReactionGrammarMap.php',
         'BCC\\Core\\Http\\RequestContext' => __DIR__ . '/../..' . '/src/Http/RequestContext.php',

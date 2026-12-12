@@ -55,6 +55,7 @@ return array(
     'BCC\\Core\\Feed\\ActivityFeedService' => $baseDir . '/src/Feed/ActivityFeedService.php',
     'BCC\\Core\\Feed\\FeedItemNormalizer' => $baseDir . '/src/Feed/FeedItemNormalizer.php',
     'BCC\\Core\\Feed\\GroupSyndicationGate' => $baseDir . '/src/Feed/GroupSyndicationGate.php',
+    'BCC\\Core\\Feed\\PageActivityProjector' => $baseDir . '/src/Feed/PageActivityProjector.php',
     'BCC\\Core\\Feed\\PostVisibilityLevel' => $baseDir . '/src/Feed/PostVisibilityLevel.php',
     'BCC\\Core\\Feed\\ReactionGrammarMap' => $baseDir . '/src/Feed/ReactionGrammarMap.php',
     'BCC\\Core\\Http\\RequestContext' => $baseDir . '/src/Http/RequestContext.php',

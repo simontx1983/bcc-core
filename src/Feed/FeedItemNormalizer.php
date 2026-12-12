@@ -34,8 +34,8 @@ if (!defined('ABSPATH')) {
  *   nft          -> nft_drop
  *   blog         -> blog_excerpt  (D6 — same kind, two render contexts)
  *
- * Unknown modules pass through with post_kind = 'status' so they render as a
- * generic post; the frontend never sees an unknown post_kind.
+ * Unknown modules cannot establish a public item. The repository allowlist
+ * and this independent classification guard both refuse unresolved modules.
  *
  * @phpstan-import-type ActivityRow from PeepSoActivityRepository
  */
@@ -116,6 +116,9 @@ final class FeedItemNormalizer
         // ⚠ Announcements take NO reactions — see
         // ReactionGrammarMap::GRAMMAR_NONE, which this kind maps to.
         '205' => 'announcement',
+        // Delegated page artifacts have a separate, actor-free projection.
+        '207' => 'status',
+        '208' => 'announcement',
 
         // BCC-owned modules — string keys (legacy fallback). The
         // pre-2026-05-15 writer wrote these as strings, but the
@@ -156,7 +159,10 @@ final class FeedItemNormalizer
      *
      * @var list<int>
      */
-    public const NON_CONTRIBUTING_MODULE_IDS = [206];
+    public const NON_CONTRIBUTING_MODULE_IDS = [206, 207, 208];
+
+    /** @var list<int> */
+    public const PAGE_MODULE_IDS = [207, 208];
 
     /**
      * Numeric `act_module_id` values permitted to become PUBLIC feed
@@ -285,6 +291,9 @@ final class FeedItemNormalizer
         ?array $attachedCard = null,
         array $permissions = []
     ): array {
+        if (self::activityClass($row) !== 'personal') {
+            throw new \InvalidArgumentException('Personal feed normalization requires confirmed personal classification.');
+        }
         $module   = (string) ($row->act_module_id ?? '');
         $postKind = self::MODULE_TO_KIND[$module] ?? 'status';
 
@@ -324,6 +333,156 @@ final class FeedItemNormalizer
         }
 
         return $item;
+    }
+
+    /**
+     * This is an internal SQL fact, never inferred from missing metadata.
+     * The independent normalizer guard also protects callers outside the
+     * ordinary hydration loop. Page ownership is not personal authorship.
+     *
+     * @return 'personal'|'page_status'|'page_announcement'|null
+     */
+    public static function activityClass(object $row): ?string
+    {
+        $class = $row->bcc_page_class ?? null;
+        $module = $row->act_module_id ?? null;
+        if (!is_string($module) && !is_int($module)) {
+            return null;
+        }
+        $module = (string) $module;
+        if (!array_key_exists($module, self::MODULE_TO_KIND)) {
+            return null;
+        }
+        if ($class === 'personal' && $module !== '207' && $module !== '208') {
+            return 'personal';
+        }
+        if (($row->act_owner_id ?? null) !== 0 && ($row->act_owner_id ?? null) !== '0') {
+            return null;
+        }
+        if ($class === 'page_status' && $module === '207') {
+            return 'page_status';
+        }
+        if ($class === 'page_announcement' && $module === '208') {
+            return 'page_announcement';
+        }
+        return null;
+    }
+
+    /**
+     * A named wire projection, with no personal-author or social fallback.
+     * Parts have already passed the adapter's page/content policy; validation
+     * here cannot turn shared parts into actual-viewer admission evidence.
+     *
+     * @param array<string,mixed> $parts
+     * @return array<string,mixed>|null
+     */
+    public static function normalizePage(object $row, array $parts, int $viewerId): ?array
+    {
+        $class = self::activityClass($row);
+        $id = self::positiveId($row->act_id ?? null);
+        $externalId = self::positiveId($row->act_external_id ?? null);
+        $actorId = self::positiveId($row->act_user_id ?? null);
+        $time = $row->act_time ?? null;
+        if (($class !== 'page_status' && $class !== 'page_announcement') || $viewerId < 0
+            || $id === null || $externalId === null || $actorId === null || !is_string($time)
+            || ($row->act_status ?? null) !== 'publish'
+        ) {
+            return null;
+        }
+        $postedAt = self::toIso8601($time);
+        $page = $parts['page'] ?? null;
+        $by = $parts['posted_by'] ?? null;
+        $body = $parts['body'] ?? null;
+        $links = $parts['links'] ?? null;
+        if ($postedAt === '' || !is_array($page) || !is_array($by) || !is_array($body) || !is_array($links)) {
+            return null;
+        }
+        $pageId = self::positiveId($page['id'] ?? null);
+        if ($pageId === null || ($page['card_kind'] ?? null) !== 'validator'
+            || !is_string($page['name'] ?? null) || trim($page['name']) === ''
+            || !is_string($page['handle'] ?? null) || trim($page['handle']) === ''
+            || !is_string($page['avatar_url'] ?? null)
+            || !in_array($by['role'] ?? null, ['administrator', 'representative'], true)
+            || !is_string($by['role_label'] ?? null) || trim($by['role_label']) === ''
+            || !array_key_exists('user', $by)
+        ) {
+            return null;
+        }
+        $user = null;
+        if ($by['user'] !== null) {
+            if (!is_array($by['user']) || self::positiveId($by['user']['user_id'] ?? null) !== $actorId
+                || !is_string($by['user']['handle'] ?? null) || trim($by['user']['handle']) === ''
+                || !is_string($by['user']['display_name'] ?? null)
+                || !array_key_exists('avatar_url', $by['user'])
+                || ($by['user']['avatar_url'] !== null && !is_string($by['user']['avatar_url']))
+            ) {
+                return null;
+            }
+            if ($viewerId > 0) {
+                $user = ['user_id' => self::positiveId($by['user']['user_id']), 'handle' => $by['user']['handle'],
+                    'display_name' => $by['user']['display_name'], 'avatar_url' => $by['user']['avatar_url']];
+            }
+        }
+        $bodyLinks = $parts['body_links'] ?? null;
+        if (!is_array($bodyLinks) || !array_is_list($bodyLinks) || count($bodyLinks) > 100) {
+            return null;
+        }
+        $safeLinks = [];
+        $seen = [];
+        foreach ($bodyLinks as $link) {
+            if (!is_array($link) || !is_string($link['url'] ?? null) || strlen($link['url']) > 2048
+                || preg_match('~^https?://[^\s<>"\x00-\x1f]+$~iD', $link['url']) !== 1
+                || !is_string(parse_url($link['url'], PHP_URL_HOST))
+                || !is_bool($link['interstitial'] ?? null) || isset($seen[$link['url']])
+            ) {
+                return null;
+            }
+            $seen[$link['url']] = true;
+            $safeLinks[] = ['url' => $link['url'], 'interstitial' => $viewerId === 0 || $link['interstitial']];
+        }
+        $self = $links['self'] ?? null;
+        if (!is_string($self)) {
+            return null;
+        }
+        if ($class === 'page_status') {
+            if (!is_string($body['text'] ?? null) || preg_match('~^/post/(?:[A-Za-z]{8}|[1-9][0-9]*)$~D', $self) !== 1) {
+                return null;
+            }
+            $wireBody = ['text' => $body['text']];
+            $postKind = 'status';
+        } else {
+            if (!is_string($body['title'] ?? null) || !is_string($body['summary'] ?? null)
+                || !is_string($body['published_at'] ?? null)
+                || preg_match('/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/D', $body['published_at']) !== 1
+                || ($publishedTime = strtotime($body['published_at'])) === false
+                || gmdate('Y-m-d\TH:i:s\Z', $publishedTime) !== $body['published_at']
+                || $self !== '/v/' . $page['handle'] . '/a/' . $externalId
+            ) {
+                return null;
+            }
+            $wireBody = ['title' => $body['title'], 'summary' => $body['summary'], 'published_at' => $body['published_at']];
+            $postKind = 'announcement';
+        }
+        return ['id' => 'feed_' . $id, 'external_id' => $externalId, 'posted_at' => $postedAt,
+            'post_kind' => $postKind, 'scope_tags' => ['for_you'], 'author_kind' => 'page',
+            'page' => ['id' => $pageId, 'card_kind' => 'validator', 'name' => $page['name'],
+                'handle' => $page['handle'], 'avatar_url' => $page['avatar_url']],
+            'posted_by' => ['user' => $user, 'role' => $by['role'], 'role_label' => $by['role_label']],
+            'body_links' => $safeLinks, 'body' => $wireBody,
+            'reactions' => ReactionGrammarMap::emptyReactionsFor($postKind),
+            'permissions' => self::defaultPermissions(), 'links' => ['self' => $self]];
+    }
+
+    private static function positiveId(mixed $value): ?int
+    {
+        if (is_int($value)) {
+            return $value > 0 ? $value : null;
+        }
+        if (!is_string($value) || preg_match('/^[1-9][0-9]*$/D', $value) !== 1) {
+            return null;
+        }
+        $id = (int) $value;
+        return $id > 0 && (string) $id === $value ? $id : null;
     }
 
     /**

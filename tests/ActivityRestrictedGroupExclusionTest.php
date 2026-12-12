@@ -6,10 +6,12 @@ namespace BCC\Core\Feed\Tests\RestrictedGroups {
 
     use BCC\Core\Repositories\PeepSoActivityRepository;
     use BCC\Core\Tests\Stubs\RenderingWpdb;
+    use BCC\Core\Tests\Stubs\PageClassSqlSnapshot;
     use PHPUnit\Framework\Attributes\CoversClass;
     use PHPUnit\Framework\TestCase;
 
     require_once __DIR__ . '/Stubs/rendering-wpdb.php';
+    require_once __DIR__ . '/Stubs/page-class-sql-snapshot.php';
 
     /**
      * Covers the group-visibility surface the profile Blog tab needs once a
@@ -63,7 +65,7 @@ namespace BCC\Core\Feed\Tests\RestrictedGroups {
         private const BASE_WHERE = " WHERE p.post_status = 'publish'"
             . ' AND (a.act_comment_object_id = 0 OR a.act_comment_object_id IS NULL)';
 
-        private const DEFAULT_MODULES = ' AND a.act_module_id IN (1,4,200,201,202,203,204,205)';
+        private const DEFAULT_MODULES = ' AND a.act_module_id IN (1,4,200,201,202,203,204,205,207,208)';
 
         private const TAIL = ' ORDER BY p.post_date_gmt DESC, a.act_id DESC LIMIT ';
 
@@ -113,7 +115,7 @@ namespace BCC\Core\Feed\Tests\RestrictedGroups {
             self::assertSame(
                 self::SELECT_PREFIX . self::BASE_WHERE
                     . self::DEFAULT_MODULES . ' AND ' . self::PUBLIC_ALL_GATE . self::TAIL . '10',
-                trim($wpdb->lastSql)
+                PageClassSqlSnapshot::withoutClassProof(trim($wpdb->lastSql))
             );
         }
 
@@ -148,11 +150,11 @@ namespace BCC\Core\Feed\Tests\RestrictedGroups {
                     // F-392: module NAMES are resolved to their numeric ids and
                     // bound as integers. They used to render ('status','blog'),
                     // which MySQL casts to 0 against the SMALLINT column.
-                    . ' AND a.act_module_id IN (1,204)'
+                    . ' AND a.act_module_id IN (1,204,207)'
                     . " AND (p.post_date_gmt < '2026-11-10 10:00:00'"
                     . " OR (p.post_date_gmt = '2026-11-10 10:00:00' AND a.act_id < 900))"
                     . ' AND ' . self::PUBLIC_ALL_GATE . self::TAIL . '21',
-                trim($wpdb->lastSql)
+                PageClassSqlSnapshot::withoutClassProof(trim($wpdb->lastSql))
             );
         }
 

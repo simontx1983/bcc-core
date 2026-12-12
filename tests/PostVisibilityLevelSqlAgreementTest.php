@@ -119,6 +119,16 @@ final class PostVisibilityLevelSqlAgreementTest extends TestCase
         $this->assertAgreement(self::mysql(), static fn (string $sql): string => $sql);
     }
 
+    public function testThePageClauseUsesTheSameOwnAccessLadderOnSqlite(): void
+    {
+        $this->assertAgreement(self::sqlite(), static fn (string $sql): string => self::toSqlite($sql, true), true);
+    }
+
+    public function testThePageClauseUsesTheSameOwnAccessLadderOnMysql(): void
+    {
+        $this->assertAgreement(self::mysql(), static fn (string $sql): string => $sql, true);
+    }
+
     public function testTheFollowerClauseAgreesWithTheRungOnSqlite(): void
     {
         $this->assertFollowerAgreement(self::sqlite(), static fn (string $sql): string => self::toSqlite($sql, false));
@@ -169,7 +179,7 @@ final class PostVisibilityLevelSqlAgreementTest extends TestCase
     /**
      * @param \Closure(string): string $dialect
      */
-    private function assertAgreement(PDO $pdo, \Closure $dialect): void
+    private function assertAgreement(PDO $pdo, \Closure $dialect, bool $page = false): void
     {
         $this->createTables($pdo);
 
@@ -184,10 +194,10 @@ final class PostVisibilityLevelSqlAgreementTest extends TestCase
         $levelsSeen = [];
         foreach (self::ACT_ACCESS as $act) {
             foreach (self::PROFILE_ACC as $profile) {
-                $this->seed($pdo, $act, $profile);
+                $this->seed($pdo, $act, $profile, $page);
 
                 // No row and a NULL column both reach the helper as null.
-                $level = PostVisibilityLevel::effective($act, is_string($profile) ? null : $profile);
+                $level = PostVisibilityLevel::effective($act, $page || is_string($profile) ? null : $profile);
                 $levelsSeen[$level] = true;
 
                 $expected = [
@@ -357,6 +367,12 @@ final class PostVisibilityLevelSqlAgreementTest extends TestCase
     {
         $sql = (string) preg_replace('/\bGREATEST\(/', 'MAX(', $mysql, -1, $greatest);
         $sql = (string) preg_replace('/\bIF\(/', 'IIF(', $sql, -1, $if);
+        if ($expectGreatest) {
+            // SQLite's BLOB comparison preserves the new class marker's
+            // byte semantics; the MySQL command above remains untranslated.
+            $sql = (string) preg_replace('/CAST\(([^()]+) AS BINARY\)/', 'CAST($1 AS BLOB)', $sql, -1, $binary);
+            self::assertGreaterThan(0, $binary, 'expected the page classification byte comparisons');
+        }
 
         if ($expectGreatest) {
             self::assertGreaterThan(0, $greatest, 'expected GREATEST( in the clause');
@@ -372,17 +388,20 @@ final class PostVisibilityLevelSqlAgreementTest extends TestCase
     {
         $pdo->exec('CREATE TEMPORARY TABLE ' . self::PREFIX . 'peepso_activities ('
             . 'act_id INT NOT NULL, act_owner_id INT NOT NULL, act_module_id INT NOT NULL,'
-            . ' act_external_id INT NOT NULL, act_access SMALLINT NULL, act_repost_id INT NULL)');
+            . ' act_external_id INT NOT NULL, act_access SMALLINT NULL, act_repost_id INT NULL,'
+            . ' act_comment_object_id INT NULL DEFAULT 0, act_comment_module_id INT NULL DEFAULT 0)');
         $pdo->exec('CREATE TEMPORARY TABLE ' . self::PREFIX . 'posts ('
             . 'ID INT NOT NULL, post_author INT NOT NULL, post_date_gmt DATETIME NOT NULL,'
-            . ' post_status VARCHAR(20) NOT NULL)');
+            . " post_status VARCHAR(20) NOT NULL, post_type VARCHAR(20) NOT NULL DEFAULT 'peepso-post')");
         $pdo->exec('CREATE TEMPORARY TABLE ' . self::PREFIX . 'peepso_users ('
             . 'usr_id INT NOT NULL, usr_profile_acc SMALLINT NULL)');
+        $pdo->exec('CREATE TEMPORARY TABLE ' . self::PREFIX . 'postmeta ('
+            . 'post_id INT NOT NULL, meta_key VARCHAR(255) NULL, meta_value TEXT NULL)');
     }
 
-    private function seed(PDO $pdo, ?int $act, int|string|null $profile): void
+    private function seed(PDO $pdo, ?int $act, int|string|null $profile, bool $page = false): void
     {
-        foreach (['peepso_activities', 'posts', 'peepso_users'] as $table) {
+        foreach (['peepso_activities', 'posts', 'peepso_users', 'postmeta'] as $table) {
             $pdo->exec('DELETE FROM ' . self::PREFIX . $table);
         }
 
@@ -398,6 +417,12 @@ final class PostVisibilityLevelSqlAgreementTest extends TestCase
         $post = $pdo->prepare('INSERT INTO ' . self::PREFIX . 'posts (ID, post_author, post_date_gmt, post_status)'
             . " VALUES (?, ?, '2026-11-19 00:00:00', 'publish')");
         $post->execute([self::POST_ID, self::AUTHOR]);
+        if ($page) {
+            $pdo->exec('UPDATE ' . self::PREFIX . 'peepso_activities SET act_module_id = 207, act_owner_id = 0');
+            $pdo->exec('UPDATE ' . self::PREFIX . "posts SET post_type = 'bcc_page_post'");
+            $marker = $pdo->prepare('INSERT INTO ' . self::PREFIX . 'postmeta (post_id, meta_key, meta_value) VALUES (?, ?, ?)');
+            $marker->execute([self::POST_ID, '_bcc_activity_module', 'page_status']);
+        }
 
         if ($profile === self::NO_ROW) {
             return;
