@@ -644,6 +644,7 @@ add_filter('bcc_system_health', function (array $health): array {
             'sessions_revoked_all_send_failed',     // Tier D (2026-05-16) — /auth/logout-everywhere confirmation
             'password_reset_requested_send_failed', // 2026-05-30 — /auth/forgot-password reset-link email
             'validator_owner_replaced_send_failed', // 2026-12-03 — a node-key validator owner the owner key replaced was not emailed
+            'validator_team_changed_send_failed',   // The owner was not emailed about a team change.
         ],
         // auth_mail — BccMailer HTML transactional email failures.
         // Used by auth flows that send signup / verification email.

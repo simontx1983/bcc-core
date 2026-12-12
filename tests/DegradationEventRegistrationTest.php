@@ -124,4 +124,9 @@ final class DegradationEventRegistrationTest extends TestCase
         $writer = (string) file_get_contents(dirname(__DIR__) . '/src/PeepSo/PeepSoGroupWriter.php');
         self::assertStringNotContainsString("'group_writer_' . \$op", $writer, 'a per-door event name is never registered');
     }
+
+    public function testValidatorTeamChangeMailFailuresAreShownOnTheHealthPage(): void
+    {
+        self::assertContains('validator_team_changed_send_failed', self::registered()['account_security_mail'] ?? []);
+    }
 }
