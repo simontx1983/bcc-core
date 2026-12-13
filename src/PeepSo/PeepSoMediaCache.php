@@ -144,6 +144,43 @@ final class PeepSoMediaCache
     }
 
     /**
+     * Optional avatar detail from existing cache entries only. A miss is
+     * null: this method never constructs a native user or generates an image.
+     * These cosmetic values establish no identity or visibility permission.
+     *
+     * @param list<int> $userIds At most 100 raw positive integer IDs.
+     * @return array<int, string|null> Requested ID => cached URL or null.
+     */
+    public static function cachedAvatarUrls(array $userIds): array
+    {
+        if ($userIds === [] || count($userIds) > 100) {
+            return [];
+        }
+        $ids = [];
+        foreach ($userIds as $id) {
+            if (!is_int($id) || $id <= 0) {
+                return [];
+            }
+            $ids[$id] = true;
+        }
+        $keys = array_map(
+            static fn (int $id): string => self::AVATAR_PREFIX . $id,
+            array_keys($ids)
+        );
+        /** @var array<string, mixed> $cached */
+        $cached = wp_cache_get_multiple($keys, self::CACHE_GROUP);
+
+        $out = [];
+        foreach ($ids as $id => $_) {
+            $hit = $cached[self::AVATAR_PREFIX . $id] ?? null;
+            $out[$id] = is_string($hit) && $hit !== ''
+                ? self::onWordPressOrigin($hit)
+                : null;
+        }
+        return $out;
+    }
+
+    /**
      * Resolved cover-photo URL for $userId, or null when the user has no
      * custom cover (frontend falls back to a default treatment, §1.7).
      */
