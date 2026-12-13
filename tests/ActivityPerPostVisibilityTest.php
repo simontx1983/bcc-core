@@ -128,8 +128,8 @@ namespace BCC\Core\Feed\Tests\PerPostVisibility {
         /** Extract the F-02 predicate from a rendered statement. */
         private static function predicateOf(string $sql): string
         {
-            $start = strpos($sql, 'CASE WHEN');
-            self::assertNotFalse($start, 'no F-02 predicate in: ' . $sql);
+            self::assertSame(1, preg_match('/CASE WHEN [0-9]+ > 0 AND p\.post_author = [0-9]+/', $sql, $match, PREG_OFFSET_CAPTURE));
+            $start = $match[0][1];
             $end = strpos($sql, ') = 1', $start);
             self::assertNotFalse($end, 'unterminated F-02 predicate');
 
@@ -169,7 +169,7 @@ namespace BCC\Core\Feed\Tests\PerPostVisibility {
 
             self::assertStringNotContainsString('peepso_users', $sql);
             self::assertStringNotContainsString('usr_profile_acc', $sql);
-            self::assertStringNotContainsString('CASE', $sql);
+            self::assertStringNotContainsString('CASE WHEN 7 > 0', $sql);
         }
 
         /**
@@ -191,7 +191,7 @@ namespace BCC\Core\Feed\Tests\PerPostVisibility {
             $sql = trim($wpdb->lastSql);
             self::assertStringNotContainsString('peepso_users', $sql);
             self::assertStringNotContainsString('usr_profile_acc', $sql);
-            self::assertStringNotContainsString('CASE', $sql);
+            self::assertStringNotContainsString('CASE WHEN 7 > 0', $sql);
             self::assertStringContainsString('a.act_id = 4242', $sql);
         }
 

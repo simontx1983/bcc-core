@@ -265,6 +265,7 @@ final class ActivityReadFailureSignalTest extends TestCase
             'act_time'        => '2026-11-18 10:00:00',
             'act_access'      => 10,
             'act_status'      => 'publish',
+            'bcc_page_class' => 'personal',
         ];
     }
 }

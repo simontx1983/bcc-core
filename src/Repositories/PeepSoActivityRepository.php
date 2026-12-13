@@ -52,7 +52,8 @@ if (!defined('ABSPATH')) {
  *   act_time: string,
  *   act_access: int|numeric-string,
  *   act_status: string,
- *   act_repost_id: int|numeric-string
+ *   act_repost_id: int|numeric-string,
+ *   bcc_page_class: string
  * }
  */
 final class PeepSoActivityRepository
@@ -159,7 +160,11 @@ final class PeepSoActivityRepository
         // and its effective() is their PHP twin, so the rule has one home.
         // PostVisibilityLevelSqlAgreementTest runs this clause against
         // that method value by value.
-        $effective = PostVisibilityLevel::sqlEffective('a.act_access', 'pu.usr_profile_acc');
+        // Page content has its own required page/actor policy in the adapter.
+        // A private personal profile alone does not turn its page into a person.
+        $effective = 'IF(a.act_module_id IN (207,208), '
+            . PostVisibilityLevel::sqlStoredLevel('a.act_access') . ', '
+            . PostVisibilityLevel::sqlEffective('a.act_access', 'pu.usr_profile_acc') . ')';
 
         return [
             // LEFT, not INNER, so an author with no PeepSo row still
@@ -261,6 +266,53 @@ final class PeepSoActivityRepository
     {
         global $wpdb;
         return $wpdb->prefix . self::TABLE_SUFFIX;
+    }
+
+    /**
+     * Logical affinity is deliberately broader than exact validity. A wrong
+     * numeric module or noncanonical page marker must not become personal.
+     */
+    private static function pageAffinitySql(): string
+    {
+        global $wpdb;
+        return "(a.act_module_id IN (207,208) OR p.post_type = 'bcc_page_post'"
+            . " OR EXISTS (SELECT 1 FROM {$wpdb->postmeta} pa_pm"
+            . " WHERE pa_pm.post_id = p.ID AND pa_pm.meta_key = '_bcc_activity_module'"
+            . " AND pa_pm.meta_value IN ('page_status','page_announcement')))";
+    }
+
+    /**
+     * All logical-key rows must carry the same exact server-written bytes.
+     * Identical duplicates are harmless; absent/NULL/conflicting rows deny.
+     */
+    private static function exactPageModuleSql(string $module): string
+    {
+        global $wpdb;
+        // The only callers below supply these code-owned constant values.
+        return "EXISTS (SELECT 1 FROM {$wpdb->postmeta} pv_pm"
+            . " WHERE pv_pm.post_id = p.ID AND pv_pm.meta_key = '_bcc_activity_module'"
+            . " AND CAST(pv_pm.meta_key AS BINARY) = '_bcc_activity_module'"
+            . " AND CAST(pv_pm.meta_value AS BINARY) = '{$module}')"
+            . " AND NOT EXISTS (SELECT 1 FROM {$wpdb->postmeta} pc_pm"
+            . " WHERE pc_pm.post_id = p.ID AND pc_pm.meta_key = '_bcc_activity_module'"
+            . " AND (pc_pm.meta_value IS NULL"
+            . " OR CAST(pc_pm.meta_key AS BINARY) <> '_bcc_activity_module'"
+            . " OR CAST(pc_pm.meta_value AS BINARY) <> '{$module}'))";
+    }
+
+    /** One fact template shared by list, permalink and pre-limit refusal. */
+    private static function pageClassSql(): string
+    {
+        $topLevel = '(a.act_owner_id = 0'
+            . ' AND (a.act_comment_object_id = 0 OR a.act_comment_object_id IS NULL)'
+            . ' AND (a.act_comment_module_id = 0 OR a.act_comment_module_id IS NULL)'
+            . ' AND (a.act_repost_id = 0 OR a.act_repost_id IS NULL))';
+        return 'CASE WHEN NOT ' . self::pageAffinitySql() . " THEN 'personal'"
+            . " WHEN a.act_module_id = 207 AND CAST(p.post_type AS BINARY) = 'bcc_page_post'"
+            . ' AND ' . $topLevel . ' AND ' . self::exactPageModuleSql('page_status') . " THEN 'page_status'"
+            . " WHEN a.act_module_id = 208 AND CAST(p.post_type AS BINARY) = 'bcc_announcement'"
+            . ' AND ' . $topLevel . ' AND ' . self::exactPageModuleSql('page_announcement') . " THEN 'page_announcement'"
+            . " ELSE 'invalid' END";
     }
 
     /**
@@ -382,7 +434,12 @@ final class PeepSoActivityRepository
         $where  = [
             "p.post_status = 'publish'",
             '(a.act_comment_object_id = 0 OR a.act_comment_object_id IS NULL)',
+            '(' . self::pageClassSql() . ") <> 'invalid'",
         ];
+        // Personal walls/following and every group scope have no page origin.
+        if ($authorIds !== null || $onlyForGroupId !== null || $onlyForGroupIdsClean !== null) {
+            $where[] = 'NOT ' . self::pageAffinitySql();
+        }
         // $wpdb->prepare binds placeholders strictly left-to-right against
         // the argument list. JOIN clauses render BEFORE the WHERE clause in
         // the final SQL string, so any JOIN-bound params MUST precede the
@@ -934,7 +991,7 @@ final class PeepSoActivityRepository
         // inflating the over-fetch-by-1 has_more. (The visibility gates are
         // per-post subqueries and multiply nothing.) Dedup cost is
         // negligible (≤ limit+1 rows post-filter).
-        $sql = 'SELECT DISTINCT ' . self::COLUMNS . '
+        $sql = 'SELECT DISTINCT ' . self::COLUMNS . ', ' . self::pageClassSql() . ' AS bcc_page_class' . '
                   FROM ' . self::table() . ' a
                   INNER JOIN ' . $wpdb->posts . ' p ON p.ID = a.act_external_id
                   ' . $groupJoin . '
@@ -1041,7 +1098,7 @@ final class PeepSoActivityRepository
     ): ?object {
         global $wpdb;
 
-        $where  = ['a.act_id = %d'];
+        $where  = ['a.act_id = %d', '(' . self::pageClassSql() . ") <> 'invalid'"];
         $params = [$actId];
 
         // F-461: the group-visibility meta, as columns of the SAME statement.
@@ -1134,7 +1191,7 @@ final class PeepSoActivityRepository
         }
 
         $prepared = $wpdb->prepare(
-            'SELECT ' . self::COLUMNS . $groupColumns . '
+            'SELECT ' . self::COLUMNS . ', ' . self::pageClassSql() . ' AS bcc_page_class' . $groupColumns . '
                FROM ' . self::table() . ' a
                INNER JOIN ' . $wpdb->posts . ' p ON p.ID = a.act_external_id
                ' . $authorAccJoin . '
@@ -1329,7 +1386,7 @@ final class PeepSoActivityRepository
               INNER JOIN {$wpdb->posts} p ON p.ID = a.act_external_id
               WHERE p.post_author    = %d
                 AND p.post_status    = 'publish'
-                AND p.post_date_gmt >= %s",
+                AND p.post_date_gmt >= %s" . ' AND NOT ' . self::pageAffinitySql(),
             $userId,
             $sinceMysql
         ));
@@ -1343,7 +1400,7 @@ final class PeepSoActivityRepository
             "SELECT COUNT(DISTINCT p.post_author) FROM {$table} a
               INNER JOIN {$wpdb->posts} p ON p.ID = a.act_external_id
               WHERE p.post_status    = 'publish'
-                AND p.post_date_gmt >= %s",
+                AND p.post_date_gmt >= %s" . ' AND NOT ' . self::pageAffinitySql(),
             $sinceMysql
         ));
 
@@ -1360,7 +1417,7 @@ final class PeepSoActivityRepository
                   FROM {$table} a
                   INNER JOIN {$wpdb->posts} p ON p.ID = a.act_external_id
                  WHERE p.post_status    = 'publish'
-                   AND p.post_date_gmt >= %s
+                   AND p.post_date_gmt >= %s" . ' AND NOT ' . self::pageAffinitySql() . "
                  GROUP BY p.post_author
                 HAVING cnt > %d
             ) AS ahead",
@@ -1399,7 +1456,7 @@ final class PeepSoActivityRepository
         if ($ids === []) {
             return '';
         }
-        return ' AND a.act_module_id NOT IN (' . implode(',', $ids) . ')';
+        return ' AND a.act_module_id NOT IN (' . implode(',', $ids) . ') AND NOT ' . self::pageAffinitySql();
     }
 
     /**

@@ -211,6 +211,7 @@ final class GroupVisibilityInRowTest extends TestCase
             'act_time'            => '2026-01-01 00:00:00',
             'act_access'          => '10',
             'act_status'          => 'publish',
+            'bcc_page_class' => 'personal',
             'act_repost_id'       => '0',
             'bcc_group_ids'       => $groups,
             'bcc_group_ids_len'   => $groups === null ? null : (string) strlen($groups),
