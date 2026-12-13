@@ -336,22 +336,7 @@ final class PeepSoGroupRepository
         }
 
         global $wpdb;
-        $members      = self::membersTable();
-        $placeholders = implode(',', array_fill(0, count($groupIds), '%d'));
-
-        $args = array_merge([self::ACTIVE_MEMBER_STATUS, self::POST_TYPE], $groupIds);
-        $sql  = $wpdb->prepare(
-            "SELECT p.ID AS id, p.post_name, p.post_title, p.post_content,
-                    COALESCE(COUNT(gm.gm_id), 0) AS member_count
-               FROM {$wpdb->posts} p
-               LEFT JOIN {$members} gm ON gm.gm_group_id = p.ID
-                                      AND gm.gm_user_status LIKE %s
-              WHERE p.post_type = %s
-                AND p.ID IN ({$placeholders})
-              GROUP BY p.ID
-              LIMIT 200",
-            ...$args
-        );
+        $sql = self::groupInfoSql($groupIds, false);
 
         /** @var list<object{id: numeric-string, post_name: string, post_title: string, post_content: string, member_count: numeric-string}>|null $rows */
         $rows = $wpdb->get_results($sql);
@@ -361,6 +346,69 @@ final class PeepSoGroupRepository
             $map[(int) $row->id] = $row;
         }
         return $map;
+    }
+
+    /**
+     * Strict published native identity for a bounded response readback.
+     * [] is confirmed absence; unreadable/malformed/foreign/overflow rows
+     * discard the whole batch. Membership and authority are separate facts.
+     *
+     * @param list<int> $groupIds
+     * @return array<int,array{id:int,slug:string,title:string}>|null
+     */
+    public static function findPublishedIdentitiesOrUnknown(array $groupIds): ?array
+    {
+        if (count($groupIds) > 50 || array_filter($groupIds, static function (mixed $id): bool {
+            $parsed = filter_var($id, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]);
+            return $parsed === false || $parsed !== $id;
+        }) !== []) {
+            return null;
+        }
+        $ids = array_values(array_unique($groupIds));
+        if ($ids === []) { return []; }
+        $sql = self::groupInfoSql($ids, true);
+        if ($sql === null || $sql === '' || !self::runProbe($sql)) { return null; }
+        global $wpdb;
+        $rows = $wpdb->last_result;
+        if (!is_array($rows) || count($rows) > count($ids)) { return null; }
+        $out = [];
+        foreach ($rows as $row) {
+            if (!is_object($row)) { return null; }
+            $id = self::newGroupPositiveId($row->id ?? null);
+            if ($id === null || !in_array($id, $ids, true) || isset($out[$id])
+                || ($row->post_type ?? null) !== self::POST_TYPE || ($row->post_status ?? null) !== self::POST_STATUS
+                || !is_string($row->post_name ?? null) || $row->post_name === ''
+                || !is_string($row->post_title ?? null)) {
+                return null;
+            }
+            $out[$id] = ['id' => $id, 'slug' => $row->post_name, 'title' => $row->post_title];
+        }
+        return $out;
+    }
+
+    /** Same native post predicates for legacy display and strict identity.
+     * @param int[] $groupIds
+     */
+    private static function groupInfoSql(array $groupIds, bool $publishedIdentity): ?string
+    {
+        global $wpdb;
+        $members      = self::membersTable();
+        $placeholders = implode(',', array_fill(0, count($groupIds), '%d'));
+
+        $projection = $publishedIdentity
+            ? 'p.ID AS id, p.post_name, p.post_title, p.post_type, p.post_status'
+            : 'p.ID AS id, p.post_name, p.post_title, p.post_content, COALESCE(COUNT(gm.gm_id), 0) AS member_count';
+        $join = $publishedIdentity ? '' : " LEFT JOIN {$members} gm ON gm.gm_group_id = p.ID AND gm.gm_user_status LIKE %s";
+        $status = $publishedIdentity ? ' AND p.post_status = %s' : '';
+        $group = $publishedIdentity ? '' : ' GROUP BY p.ID';
+        $limit = $publishedIdentity ? count($groupIds) + 1 : 200;
+        $args = $publishedIdentity ? array_merge([self::POST_TYPE, self::POST_STATUS], $groupIds)
+            : array_merge([self::ACTIVE_MEMBER_STATUS, self::POST_TYPE], $groupIds);
+        return $wpdb->prepare(
+            "SELECT {$projection} FROM {$wpdb->posts} p{$join} WHERE p.post_type = %s{$status}"
+                . " AND p.ID IN ({$placeholders}){$group} LIMIT {$limit}",
+            ...$args
+        );
     }
 
     /**
