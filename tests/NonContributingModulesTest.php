@@ -53,10 +53,10 @@ final class NonContributingModulesTest extends TestCase
     public function testBothAggregatesExcludeReviewReplies(): void
     {
         PeepSoActivityRepository::aggregateByDay(7, '2026-01-01 00:00:00');
-        $this->assertStringContainsString('AND a.act_module_id NOT IN (206)', $this->wpdb->lastSqlFlat());
+        $this->assertStringContainsString('AND a.act_module_id NOT IN (206,207,208)', $this->wpdb->lastSqlFlat());
 
         PeepSoActivityRepository::aggregateByModule(7, '2026-01-01 00:00:00');
-        $this->assertStringContainsString('AND a.act_module_id NOT IN (206)', $this->wpdb->lastSqlFlat());
+        $this->assertStringContainsString('AND a.act_module_id NOT IN (206,207,208)', $this->wpdb->lastSqlFlat());
     }
 
     public function testTheExclusionSitsInsideTheWhereClauseBeforeTheGrouping(): void
@@ -66,7 +66,7 @@ final class NonContributingModulesTest extends TestCase
 
         $this->assertLessThan(
             strpos($sql, 'GROUP BY'),
-            strpos($sql, 'NOT IN (206)'),
+            strpos($sql, 'NOT IN (206,207,208)'),
             'the exclusion must filter rows, not follow the GROUP BY'
         );
         $this->assertSame([7, '2026-01-01 00:00:00', 400], $this->wpdb->lastArgs(), 'placeholders and arguments unchanged');
@@ -80,12 +80,12 @@ final class NonContributingModulesTest extends TestCase
     public function testNoModuleWrittenTodayIsExcluded(): void
     {
         $this->assertSame([], array_values(array_intersect(self::MODULES_WRITTEN_TODAY, FeedItemNormalizer::NON_CONTRIBUTING_MODULE_IDS)));
-        $this->assertSame([], array_values(array_intersect(FeedItemNormalizer::publicFeedModuleIds(), FeedItemNormalizer::NON_CONTRIBUTING_MODULE_IDS)));
+        $this->assertSame([207, 208], array_values(array_intersect(FeedItemNormalizer::publicFeedModuleIds(), FeedItemNormalizer::NON_CONTRIBUTING_MODULE_IDS)), 'page artifacts are readable without personal contribution credit');
     }
 
     public function testReviewRepliesStayOutOfEveryFeedToo(): void
     {
-        foreach (FeedItemNormalizer::NON_CONTRIBUTING_MODULE_IDS as $id) {
+        foreach ([206] as $id) {
             $this->assertArrayNotHasKey((string) $id, FeedItemNormalizer::MODULE_TO_KIND, "module {$id} must stay off the feed allowlist");
         }
     }

@@ -7,10 +7,13 @@ namespace BCC\Core\Feed\Tests\ModuleAllowlist {
     use BCC\Core\Feed\ActivityFeedService;
     use BCC\Core\Feed\FeedItemNormalizer;
     use BCC\Core\Repositories\PeepSoActivityRepository;
+    use BCC\Core\Tests\Stubs\PageClassSqlSnapshot;
     use PHPUnit\Framework\Attributes\CoversClass;
     use PHPUnit\Framework\TestCase;
     use ReflectionClass;
     use ReflectionMethod;
+
+    require_once __DIR__ . '/Stubs/page-class-sql-snapshot.php';
 
     /**
      * Minimal capturing `$wpdb` double. Records the placeholder SQL and the
@@ -125,7 +128,7 @@ namespace BCC\Core\Feed\Tests\ModuleAllowlist {
          * sorted set, so the entry cannot be added to the map without
          * being accounted for here.
          */
-        private const ALLOWED = [1, 4, 200, 201, 202, 203, 204, 205];
+        private const ALLOWED = [1, 4, 200, 201, 202, 203, 204, 205, 207, 208];
 
         /** Non-post / unsupported modules that must be excluded. */
         private const EXCLUDED = [0, 6, 8, 9, 30, 111, 6661];
@@ -142,7 +145,7 @@ namespace BCC\Core\Feed\Tests\ModuleAllowlist {
          * meaningful while making the next addition a one-line update
          * rather than a four-line hunt.
          */
-        private const MODULE_IN_PLACEHOLDERS = 'a.act_module_id IN (%d,%d,%d,%d,%d,%d,%d,%d)';
+        private const MODULE_IN_PLACEHOLDERS = 'a.act_module_id IN (%d,%d,%d,%d,%d,%d,%d,%d,%d,%d)';
 
         /**
          * The comment-excluding predicate, spelled ONCE here and asserted
@@ -384,7 +387,11 @@ namespace BCC\Core\Feed\Tests\ModuleAllowlist {
             self::assertSame([200], FeedItemNormalizer::moduleIdsFor(['pull_batch']));
             self::assertSame([201], FeedItemNormalizer::moduleIdsFor(['page_claim']));
             self::assertSame([203], FeedItemNormalizer::moduleIdsFor(['dispute']));
-            self::assertSame([1], FeedItemNormalizer::moduleIdsFor(['status']));
+            self::assertSame([1, 207], FeedItemNormalizer::moduleIdsFor(['status']), 'the existing semantic-kind resolver includes both status representations');
+            self::assertSame([1], FeedItemNormalizer::moduleIdsFor([1]), 'an explicit numeric list still narrows to exactly that module');
+            self::assertSame([], FeedItemNormalizer::moduleIdsFor(['announcement']), 'no new named alias is introduced');
+            self::assertSame([205], FeedItemNormalizer::moduleIdsFor([205]));
+            self::assertSame([208], FeedItemNormalizer::moduleIdsFor([208]));
             self::assertSame([], FeedItemNormalizer::moduleIdsFor(['signal']), 'no numeric signal module exists');
             self::assertSame([], FeedItemNormalizer::moduleIdsFor(['project', 'nft']), 'kinds with no numeric module');
             self::assertSame([], FeedItemNormalizer::moduleIdsFor(['no-such-module', '', '-5', -5, 0, '0']));
@@ -437,7 +444,7 @@ namespace BCC\Core\Feed\Tests\ModuleAllowlist {
             // allowlist and must still resolve any activity kind.
             PeepSoActivityRepository::getById(7);
 
-            self::assertStringNotContainsString('act_module_id IN', $wpdb->lastSql());
+            self::assertStringNotContainsString('a.act_module_id IN (%d', $wpdb->lastSql(), 'no caller module allowlist; page classification remains required');
         }
 
         public function testGetByIdWithEmptyAllowlistReturnsNull(): void
@@ -519,7 +526,7 @@ namespace BCC\Core\Feed\Tests\ModuleAllowlist {
 
             self::assertStringNotContainsString(
                 'act_comment_object_id',
-                $wpdb->lastSql(),
+                PageClassSqlSnapshot::withoutClassProof($wpdb->lastSql()),
                 'internal callers must keep resolving comment acts'
             );
         }
@@ -535,7 +542,7 @@ namespace BCC\Core\Feed\Tests\ModuleAllowlist {
             $wpdb = $this->installWpdb();
             // Forced OFF despite an allowlist.
             PeepSoActivityRepository::getById(7, FeedItemNormalizer::publicFeedModuleIds(), null, false, 0, false, false);
-            self::assertStringNotContainsString('act_comment_object_id', $wpdb->lastSql());
+            self::assertStringNotContainsString('act_comment_object_id', PageClassSqlSnapshot::withoutClassProof($wpdb->lastSql()));
         }
 
         // ── getActivityById() permalink rejection ───────────────────────
@@ -560,6 +567,7 @@ namespace BCC\Core\Feed\Tests\ModuleAllowlist {
                     'act_time'        => '2026-06-11 20:14:18',
                     'act_access'      => '0',
                     'act_status'      => 'publish',
+            'bcc_page_class' => 'personal',
                 ];
 
                 $result = self::service()->getActivityById(150, 0);
@@ -629,6 +637,7 @@ namespace BCC\Core\Feed\Tests\ModuleAllowlist {
                 'act_time'        => '2026-06-11 20:14:18',
                 'act_access'      => '0',
                 'act_status'      => 'publish',
+            'bcc_page_class' => 'personal',
             ];
 
             self::assertNull(self::service()->getActivityById(
@@ -653,6 +662,7 @@ namespace BCC\Core\Feed\Tests\ModuleAllowlist {
                 'act_time'        => '2026-06-11 20:14:18',
                 'act_access'      => '0',
                 'act_status'      => 'publish',
+            'bcc_page_class' => 'personal',
             ];
 
             $wpdb = $this->installWpdb();

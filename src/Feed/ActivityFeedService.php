@@ -87,6 +87,8 @@ final class ActivityFeedService
      */
     private bool $throwOnReadFailure = false;
 
+    private ?PageActivityProjector $pageProjector = null;
+
     /**
      * @param bool $throwOnReadFailure F-275, OPT-IN. When true, every
      *   activity read this instance makes (the three list reads and the
@@ -106,14 +108,15 @@ final class ActivityFeedService
      *   bcc-trust that passes it cannot fatal whichever plugin deploys
      *   first.
      *
-     *   ⚠ HYDRATION IS UNCHANGED. Only the candidate read decides whether
-     *   rows exist. Author, reaction and body lookups keep their own
-     *   fallbacks, which degrade an item rather than hide a page.
+     * Legacy personal hydration retains its existing fallbacks. The optional
+     * page projector is evaluated before personal identity lookups: missing
+     * or unavailable page parts omit that row without a personal fallback.
      */
-    public function __construct(PeepSoGraphService $graph, bool $throwOnReadFailure = false)
+    public function __construct(PeepSoGraphService $graph, bool $throwOnReadFailure = false, ?PageActivityProjector $pageProjector = null)
     {
         $this->graph              = $graph;
         $this->throwOnReadFailure = $throwOnReadFailure;
+        $this->pageProjector      = $pageProjector;
     }
 
     /**
@@ -669,6 +672,23 @@ final class ActivityFeedService
             return [];
         }
 
+        // Classification comes from this read's SQL, before any personal
+        // identity or body cache is primed. Missing proof is not a legacy row.
+        $personalRows = [];
+        $pageRows = [];
+        foreach ($rows as $row) {
+            $class = FeedItemNormalizer::activityClass($row);
+            if ($class === 'personal') {
+                $personalRows[] = $row;
+            } elseif ($class !== null) {
+                $pageRows[] = $row;
+            }
+        }
+
+        $pageItems = $this->projectPageRows($pageRows, $viewerId);
+        $orderedRows = $rows;
+        $rows = $personalRows;
+
         // Batch-prime everything the per-row hydration below will read,
         // so the loop's get_post() / get_user_meta() calls are cache
         // hits instead of one query per row / per author (the classic
@@ -705,12 +725,21 @@ final class ActivityFeedService
                 }
             }
         }
-        cache_users(array_values(array_unique($metaUserIds)));
+        if ($metaUserIds !== []) {
+            cache_users(array_values(array_unique($metaUserIds)));
+        }
 
         $authors = $this->hydrateAuthors($authorIds, $viewerId);
 
         $items = [];
-        foreach ($rows as $row) {
+        foreach ($orderedRows as $row) {
+            $class = FeedItemNormalizer::activityClass($row);
+            if ($class !== 'personal') {
+                if ($class !== null && isset($pageItems[(int) $row->act_id])) {
+                    $items[] = $pageItems[(int) $row->act_id];
+                }
+                continue;
+            }
             $authorId = (int) $row->act_user_id;
             $author   = $authors[$authorId] ?? self::fallbackAuthor($authorId);
 
@@ -723,6 +752,47 @@ final class ActivityFeedService
                 null, // attachedCard — wired in Phase 2
                 []    // permissions — wired in Phase 2 via FeatureAccessService
             );
+        }
+        return $items;
+    }
+
+    /**
+     * @param list<ActivityRow> $rows
+     * @return array<int,array<string,mixed>>
+     */
+    private function projectPageRows(array $rows, int $viewerId): array
+    {
+        if ($rows === [] || count($rows) > 51 || $this->pageProjector === null) {
+            return [];
+        }
+        $asked = [];
+        foreach ($rows as $row) {
+            $id = (int) $row->act_id;
+            if ($id <= 0 || isset($asked[$id])) {
+                return [];
+            }
+            $asked[$id] = $row;
+        }
+        try {
+            $parts = $this->pageProjector->project($rows, $viewerId);
+        } catch (\Throwable) {
+            // Read-only optional adapter failure never becomes a person.
+            return [];
+        }
+        foreach ($parts as $id => $_part) {
+            if (!is_int($id) || !isset($asked[$id])) {
+                return [];
+            }
+        }
+        $items = [];
+        foreach ($asked as $id => $row) {
+            if (!isset($parts[$id]) || !is_array($parts[$id])) {
+                continue;
+            }
+            $item = FeedItemNormalizer::normalizePage($row, $parts[$id], $viewerId);
+            if ($item !== null) {
+                $items[$id] = $item;
+            }
         }
         return $items;
     }
