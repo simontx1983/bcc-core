@@ -70,6 +70,12 @@ final class BccMailer
         string $failureEvent
     ): bool {
         if ($to === '' || !is_email($to)) {
+            // A bad address is user input, not an unhealthy mail stack, so
+            // this is logged and not counted as a DegradationMetric. The
+            // address is left out of the line on purpose.
+            Logger::warning('[bcc-core] BccMailer skipped a send: invalid recipient', [
+                'event' => $failureEvent,
+            ]);
             return false;
         }
 

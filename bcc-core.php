@@ -668,6 +668,9 @@ add_filter('bcc_system_health', function (array $health): array {
             'welcome_email_send_failed', // 2026-06-04 — /auth/verify-email (post-confirmation)
             'step_up_email_send_failed', // 2026-11-24 — bcc-trust validator staff step-up code (the admin cannot confirm the change)
             'validator_log_mail_failed', // 2026-11-24 — bcc-trust relationship-log health alert to administrators
+            'password_reset_email_send_failed', // 2026-12-15 — bcc-trust AuthMailer: the password-reset email was not delivered
+            '2fa_email_send_failed',            // 2026-12-15 — bcc-trust AuthMailer: the two-factor email code was not delivered
+            'degradation_alert_mail',           // 2026-12-15 — DegradationAlerter's own alert mail was not delivered
         ],
         // legacy_ajax — RETIRED 2026-11-11. Its last three events (the bcc-trust
         // UserLifecycleService sync/init AJAX handlers) were removed with their
