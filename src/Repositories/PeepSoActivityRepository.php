@@ -1562,10 +1562,16 @@ final class PeepSoActivityRepository
     }
 
     /**
-     * Lifetime count of `act_module_id = 'blog'` activities authored by
-     * $userId. Joins against wp_posts so deleted / unpublished blog
-     * posts don't inflate the count — a published-only count matches
-     * what the /u/:handle/blog tab actually shows.
+     * Lifetime count of blog activities (the numeric module id(s) the
+     * 'blog' name resolves to, 204 today) authored by $userId. Joins
+     * against wp_posts so deleted / unpublished blog posts don't inflate
+     * the count — a published-only count matches what the /u/:handle/blog
+     * tab actually shows.
+     *
+     * The module is bound as its numeric id, never as the string 'blog':
+     * `act_module_id` is a SMALLINT, so MySQL casts a name to 0 and the
+     * count would be of module-0 rows (the same defect getActivities()
+     * fixed in F-392, via FeedItemNormalizer::moduleIdsFor()).
      *
      * Returns 0 for invalid userId or zero rows.
      */
@@ -1575,16 +1581,25 @@ final class PeepSoActivityRepository
             return 0;
         }
 
+        // An empty id list is "no such module", never "no filter".
+        $moduleIds = FeedItemNormalizer::moduleIdsFor(['blog']);
+        if ($moduleIds === []) {
+            return 0;
+        }
+
         global $wpdb;
+
+        $placeholders = implode(',', array_fill(0, count($moduleIds), '%d'));
 
         $sql = $wpdb->prepare(
             'SELECT COUNT(*)
                FROM ' . self::table() . ' a
                INNER JOIN ' . $wpdb->posts . ' p ON p.ID = a.act_external_id
               WHERE p.post_author     = %d
-                AND a.act_module_id   = \'blog\'
+                AND a.act_module_id   IN (' . $placeholders . ')
                 AND p.post_status     = \'publish\'',
-            $userId
+            $userId,
+            ...$moduleIds
         );
 
         return (int) $wpdb->get_var($sql);
