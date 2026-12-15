@@ -165,6 +165,34 @@ final class SystemHealthRenderingTest extends TestCase
         self::assertStringNotContainsString('<script>', $html);
         self::assertStringNotContainsString('<table', $html);
     }
+
+    /** Nothing measures read-model lag today: the page says so, it does not show a healthy-looking 0. */
+    public function testAnUnmeasuredReadModelIsNotShownAsZero(): void
+    {
+        $html = $this->render([
+            'status'     => 'ok',
+            'timestamp'  => '2026-12-15T00:00:00Z',
+            'read_model' => ['dirty_pages' => null, 'max_age_seconds' => null, 'source' => 'not_measured'],
+        ]);
+
+        self::assertStringContainsString('Dirty pages', $html);
+        self::assertStringContainsString('Oldest age (s)', $html);
+        self::assertSame(2, substr_count($html, 'not measured'), 'both read-model rows say not measured');
+    }
+
+    /** A real reading is still rendered as numbers. */
+    public function testAMeasuredReadModelIsShownAsNumbers(): void
+    {
+        $html = $this->render([
+            'status'     => 'ok',
+            'timestamp'  => '2026-12-15T00:00:00Z',
+            'read_model' => ['dirty_pages' => 7, 'max_age_seconds' => 42, 'source' => 'object_cache'],
+        ]);
+
+        self::assertStringNotContainsString('not measured', $html);
+        self::assertStringContainsString('>7<', $html);
+        self::assertStringContainsString('>42<', $html);
+    }
 }
 
 final class HealthRenderTransport

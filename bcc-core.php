@@ -1213,14 +1213,13 @@ add_action('rest_api_init', function () {
             }
 
             // ── Read model lag (oldest dirty page age) ──────────────────
-            $rmDirtySet = wp_cache_get('bcc_rm_dirty_pages', 'bcc_rm_sync');
-            $rmDirtyCount = 0;
-            $rmMaxAgeSec  = 0;
-            if (is_array($rmDirtySet) && !empty($rmDirtySet)) {
-                $rmDirtyCount = count($rmDirtySet);
-                $oldestFlag   = min($rmDirtySet);
-                $rmMaxAgeSec  = $now - (int) $oldestFlag;
-            }
+            // The cache entry read here is not written by bcc-trust, so on a
+            // real site there is nothing to measure: the block says so
+            // (null + source 'not_measured') instead of reporting 0.
+            $rmLag = \BCC\Core\Observability\ReadModelLag::snapshot(
+                wp_cache_get('bcc_rm_dirty_pages', 'bcc_rm_sync'),
+                $now
+            );
 
             // ── DB active connections / threads running ──────────────────
             // Use SHOW STATUS (works on MySQL 5.7 and 8.x).
@@ -1278,8 +1277,9 @@ add_action('rest_api_init', function () {
                     'rate_limit_rows'         => $rlRowCount,
                 ],
                 'read_model' => [
-                    'dirty_pages'      => $rmDirtyCount,
-                    'max_age_seconds'  => $rmMaxAgeSec,
+                    'dirty_pages'      => $rmLag['dirty_pages'],
+                    'max_age_seconds'  => $rmLag['max_age_seconds'],
+                    'source'           => $rmLag['source'],
                 ],
                 'recalculation' => [
                     'pending_pages' => $recalcPending,
@@ -1373,18 +1373,15 @@ add_action('rest_api_init', function () {
             }
 
             // ── Check 4: Read model dirty queue not stuck ────────────
-            $rmDirty = wp_cache_get('bcc_rm_dirty_pages', 'bcc_rm_sync');
-            if (is_array($rmDirty) && !empty($rmDirty)) {
-                $oldest = min($rmDirty);
-                $age    = time() - (int) $oldest;
-                if ($age > 600) {
-                    $checks['read_model_sync'] = 'stuck';
-                    $healthy = false;
-                } else {
-                    $checks['read_model_sync'] = 'ok';
-                }
-            } else {
-                $checks['read_model_sync'] = 'ok';
+            // 'not_measured' when nothing writes the entry (today, always):
+            // it must not read as 'ok'. It does not make the probe unhealthy
+            // either; only a reading that says 'stuck' does, as before.
+            $checks['read_model_sync'] = \BCC\Core\Observability\ReadModelLag::pingCheck(
+                wp_cache_get('bcc_rm_dirty_pages', 'bcc_rm_sync'),
+                time()
+            );
+            if ($checks['read_model_sync'] === \BCC\Core\Observability\ReadModelLag::CHECK_STUCK) {
+                $healthy = false;
             }
 
             // ── Check 5: Object cache writable ────────────────────────

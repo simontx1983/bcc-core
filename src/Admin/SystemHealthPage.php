@@ -164,12 +164,15 @@ final class SystemHealthPage
     /** @param array<string,mixed> $rm */
     private static function renderReadModel(array $rm): void
     {
-        $dirty = (int) ($rm['dirty_pages'] ?? 0);
-        $ageSec = (int) ($rm['max_age_seconds'] ?? 0);
+        // Null means nothing is measuring read-model lag (ReadModelLag); say
+        // so rather than showing a healthy-looking 0.
+        $notMeasured = AdminUi::badge('not measured', AdminUi::WARN);
+        $dirty  = $rm['dirty_pages'] ?? null;
+        $ageSec = $rm['max_age_seconds'] ?? null;
 
         $rows = [
-            'Dirty pages'    => self::badgeNum($dirty, 50, 500),
-            'Oldest age (s)' => self::badgeNum($ageSec, 600, 1800),
+            'Dirty pages'    => $dirty === null ? $notMeasured : self::badgeNum((int) $dirty, 50, 500),
+            'Oldest age (s)' => $ageSec === null ? $notMeasured : self::badgeNum((int) $ageSec, 600, 1800),
         ];
         self::renderKeyValueTable('Read model', $rows);
     }
