@@ -115,5 +115,24 @@ namespace BCC\Core\Tests\CountBlogsByAuthor {
             self::assertSame(0, PeepSoActivityRepository::countBlogsByAuthor(-3));
             self::assertSame([], $wpdb->statements);
         }
+
+        /** An empty module list is "no such module", never "no filter": 0, and no query is run. */
+        public function testAnEmptyModuleListCountsNothingAndRunsNoQuery(): void
+        {
+            $wpdb = $this->installWpdb();
+            $wpdb->varToReturn = '9';
+
+            self::assertSame(0, PeepSoActivityRepository::countPublishedPostsByAuthorInModules(5, []));
+            self::assertSame([], $wpdb->statements, 'an empty IN () must never reach the database');
+        }
+
+        public function testSeveralModulesAreBoundAsNumbers(): void
+        {
+            $wpdb = $this->installWpdb();
+
+            PeepSoActivityRepository::countPublishedPostsByAuthorInModules(5, [204, 300]);
+
+            self::assertMatchesRegularExpression('/a\.act_module_id\s+IN \(204,300\)/', $wpdb->statements[0]);
+        }
     }
 }

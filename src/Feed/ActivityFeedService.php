@@ -717,12 +717,10 @@ final class ActivityFeedService
         // already cached above, so collecting post_author here is free.
         // NB: get_users(['fields' => [...]]) primes NEITHER cache.
         $metaUserIds = $authorIds;
-        foreach ($rows as $r) {
-            if ((string) $r->act_module_id === 'blog') {
-                $post = get_post((int) $r->act_external_id);
-                if ($post instanceof \WP_Post && (int) $post->post_author > 0) {
-                    $metaUserIds[] = (int) $post->post_author;
-                }
+        foreach (self::collectBlogPostIds($rows) as $blogPostId) {
+            $post = get_post($blogPostId);
+            if ($post instanceof \WP_Post && (int) $post->post_author > 0) {
+                $metaUserIds[] = (int) $post->post_author;
             }
         }
         if ($metaUserIds !== []) {
@@ -991,6 +989,47 @@ final class ActivityFeedService
     }
 
     /**
+     * Is this act_module_id a blog post?
+     *
+     * `act_module_id` is a SMALLINT, so a stored blog row reads back as the
+     * numeric id string ('204' today), never the name. The name is still
+     * accepted for legacy/test rows, like isStatusModule(). The numeric ids
+     * come from FeedItemNormalizer::moduleIdsFor(), the one place the name
+     * to id mapping lives (F-392).
+     */
+    private static function isBlogModule(string $module): bool
+    {
+        if ($module === 'blog') {
+            return true;
+        }
+
+        return ctype_digit($module)
+            && in_array((int) $module, FeedItemNormalizer::moduleIdsFor(['blog']), true);
+    }
+
+    /**
+     * Backing post ids of the blog rows, deduplicated, ignoring rows with no
+     * post. Used to prime the blog authors' user objects and meta before
+     * hydration. Pure transform, no DB access.
+     *
+     * @param list<ActivityRow> $rows
+     * @return list<int>
+     */
+    private static function collectBlogPostIds(array $rows): array
+    {
+        $ids = [];
+        foreach ($rows as $r) {
+            if (self::isBlogModule((string) $r->act_module_id)) {
+                $pid = (int) $r->act_external_id;
+                if ($pid > 0) {
+                    $ids[] = $pid;
+                }
+            }
+        }
+        return array_values(array_unique($ids));
+    }
+
+    /**
      * Post ids whose wp_posts rows resolveBody() will read (status + blog
      * modules) — primed in one batch so the per-row get_post() calls in
      * the hydrate loop are cache hits. Pure transform, no DB access.
@@ -1003,7 +1042,7 @@ final class ActivityFeedService
         $ids = [];
         foreach ($rows as $r) {
             $module = (string) $r->act_module_id;
-            if (self::isStatusModule($module) || $module === 'blog') {
+            if (self::isStatusModule($module) || self::isBlogModule($module)) {
                 $pid = (int) $r->act_external_id;
                 if ($pid > 0) {
                     $ids[] = $pid;
