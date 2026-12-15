@@ -712,21 +712,11 @@ final class ActivityFeedService
         // cache group AND runs update_meta_cache('user', …) itself first
         // (verified against this install's core), so it absorbs the
         // standalone update_meta_cache call that used to sit here. The
-        // meta half still covers hydrateAuthors' bcc_handle reads AND
-        // the blog branch's post_author handle read — post objects are
-        // already cached above, so collecting post_author here is free.
+        // meta half still covers hydrateAuthors' bcc_handle reads. (A blog
+        // row's body reads no author meta, so no post author is collected.)
         // NB: get_users(['fields' => [...]]) primes NEITHER cache.
-        $metaUserIds = $authorIds;
-        foreach ($rows as $r) {
-            if ((string) $r->act_module_id === 'blog') {
-                $post = get_post((int) $r->act_external_id);
-                if ($post instanceof \WP_Post && (int) $post->post_author > 0) {
-                    $metaUserIds[] = (int) $post->post_author;
-                }
-            }
-        }
-        if ($metaUserIds !== []) {
-            cache_users(array_values(array_unique($metaUserIds)));
+        if ($authorIds !== []) {
+            cache_users($authorIds);
         }
 
         $authors = $this->hydrateAuthors($authorIds, $viewerId);
@@ -920,7 +910,7 @@ final class ActivityFeedService
             ];
         }
 
-        if ($module === 'blog') {
+        if (self::isBlogModule($module)) {
             $postId = (int) $row->act_external_id;
             if ($postId <= 0) {
                 return ['excerpt' => ''];
@@ -929,16 +919,13 @@ final class ActivityFeedService
             if (!$post instanceof \WP_Post) {
                 return ['excerpt' => ''];
             }
-            $handleRaw = get_user_meta((int) $post->post_author, 'bcc_handle', true);
-            $handle = is_string($handleRaw) ? $handleRaw : '';
             return [
-                'excerpt'       => (string) $post->post_excerpt,
-                // Floor context — full_text is intentionally null so the
-                // FeedItemCard knows to show a "Read full post" affordance
-                // pointing at the per-user blog tab.
-                'full_text'     => null,
-                'author_handle' => $handle,
-                'wp_post_id'    => $postId,
+                'excerpt'    => (string) $post->post_excerpt,
+                // Floor context — §3.3.8: full_text is '' here, so the
+                // FeedItemCard shows a "Read full post" affordance pointing
+                // at the per-user blog tab. Same as BlogService's Floor body.
+                'full_text'  => '',
+                'wp_post_id' => $postId,
             ];
         }
 
@@ -991,6 +978,25 @@ final class ActivityFeedService
     }
 
     /**
+     * Is this act_module_id a blog post?
+     *
+     * `act_module_id` is a SMALLINT, so a stored blog row reads back as the
+     * numeric id string ('204' today), never the name. The name is still
+     * accepted for legacy/test rows, like isStatusModule(). The numeric ids
+     * come from FeedItemNormalizer::moduleIdsFor(), the one place the name
+     * to id mapping lives (F-392).
+     */
+    private static function isBlogModule(string $module): bool
+    {
+        if ($module === 'blog') {
+            return true;
+        }
+
+        return ctype_digit($module)
+            && in_array((int) $module, FeedItemNormalizer::moduleIdsFor(['blog']), true);
+    }
+
+    /**
      * Post ids whose wp_posts rows resolveBody() will read (status + blog
      * modules) — primed in one batch so the per-row get_post() calls in
      * the hydrate loop are cache hits. Pure transform, no DB access.
@@ -1003,7 +1009,7 @@ final class ActivityFeedService
         $ids = [];
         foreach ($rows as $r) {
             $module = (string) $r->act_module_id;
-            if (self::isStatusModule($module) || $module === 'blog') {
+            if (self::isStatusModule($module) || self::isBlogModule($module)) {
                 $pid = (int) $r->act_external_id;
                 if ($pid > 0) {
                     $ids[] = $pid;

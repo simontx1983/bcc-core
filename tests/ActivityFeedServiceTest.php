@@ -19,6 +19,7 @@ namespace BCC\Core\Feed {
 namespace BCC\Core\Feed\Tests {
 
     use BCC\Core\Feed\ActivityFeedService;
+    use BCC\Core\Feed\FeedItemNormalizer;
     use PHPUnit\Framework\Attributes\CoversClass;
     use PHPUnit\Framework\TestCase;
     use ReflectionClass;
@@ -378,6 +379,40 @@ namespace BCC\Core\Feed\Tests {
             $out = $ref->invoke(null, $rows);
             self::assertIsArray($out);
             return $out;
+        }
+
+        private static function isBlogModule(string $module): bool
+        {
+            $ref = new ReflectionMethod(ActivityFeedService::class, 'isBlogModule');
+            $ref->setAccessible(true);
+            $out = $ref->invoke(null, $module);
+            self::assertIsBool($out);
+            return $out;
+        }
+
+        // ── S-100: a blog row is stored as its numeric module id ────────
+
+        /** ⭐ act_module_id is a SMALLINT: a real blog row reads back as '204', never 'blog'. */
+        public function testIsBlogModuleRecognisesTheStoredNumericId(): void
+        {
+            self::assertSame([204], FeedItemNormalizer::moduleIdsFor(['blog']), 'fixture assumption: blog is module 204');
+            self::assertTrue(self::isBlogModule('204'));
+            self::assertTrue(self::isBlogModule('blog'), 'the legacy name is still accepted, like isStatusModule()');
+            self::assertFalse(self::isBlogModule('1'));
+            self::assertFalse(self::isBlogModule('0'));
+            self::assertFalse(self::isBlogModule(''));
+            self::assertFalse(self::isBlogModule('review'));
+            self::assertFalse(self::isBlogModule('2040'), 'an id only prefixed by 204 is not a blog');
+        }
+
+        public function testCollectPrimablePostIdsIncludesNumericBlogRows(): void
+        {
+            $rows = [
+                (object) ['act_module_id' => 'status', 'act_external_id' => '10'],
+                (object) ['act_module_id' => '204',    'act_external_id' => '12'],
+                (object) ['act_module_id' => '206',    'act_external_id' => '13'], // review_reply → not primed
+            ];
+            self::assertSame([10, 12], self::collectPrimablePostIds($rows));
         }
 
         // ── F-350: body.text is plain text, whatever PeepSo stored ──────

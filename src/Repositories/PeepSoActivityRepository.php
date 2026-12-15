@@ -1581,9 +1581,21 @@ final class PeepSoActivityRepository
             return 0;
         }
 
-        // An empty id list is "no such module", never "no filter".
-        $moduleIds = FeedItemNormalizer::moduleIdsFor(['blog']);
-        if ($moduleIds === []) {
+        return self::countPublishedPostsByAuthorInModules($userId, FeedItemNormalizer::moduleIdsFor(['blog']));
+    }
+
+    /**
+     * Published-post activity count for one author in the given numeric
+     * module ids. An empty id list is "no such module", never "no filter":
+     * it returns 0 without running a query. Split out of countBlogsByAuthor()
+     * so that guard can be tested (moduleIdsFor() is static and cannot be
+     * made to return an empty list).
+     *
+     * @param list<int> $moduleIds numeric act_module_id values
+     */
+    public static function countPublishedPostsByAuthorInModules(int $userId, array $moduleIds): int
+    {
+        if ($userId <= 0 || $moduleIds === []) {
             return 0;
         }
 
