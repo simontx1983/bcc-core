@@ -129,4 +129,37 @@ final class DegradationEventRegistrationTest extends TestCase
     {
         self::assertContains('validator_team_changed_send_failed', self::registered()['account_security_mail'] ?? []);
     }
+
+    /**
+     * S-074: the mailer's failure events are passed as variables, so the scan
+     * above cannot see them. Every event a BccMailer::send() caller can record
+     * (bcc-trust AuthMailer's five, the relationship-log alert, and the
+     * degradation alerter's own mail) must be listed here, or a failed send is
+     * counted and never shown.
+     */
+    public function testEveryBccMailerFailureEventIsShownOnTheHealthPage(): void
+    {
+        $listed = self::registered()['auth_mail'] ?? [];
+
+        foreach ([
+            'verify_email_send_failed',
+            'welcome_email_send_failed',
+            'password_reset_email_send_failed',
+            '2fa_email_send_failed',
+            'step_up_email_send_failed',
+            'validator_log_mail_failed',
+            'degradation_alert_mail',
+        ] as $event) {
+            self::assertContains($event, $listed, "BccMailer failure event '{$event}' is not in the auth_mail list, so /system/health never shows it");
+        }
+    }
+
+    /** The alerter's constant is the name the list must carry; this fails if one is renamed alone. */
+    public function testTheAlertersMailEventNameIsTheListedOne(): void
+    {
+        $alerter = (string) file_get_contents(dirname(__DIR__) . '/src/Observability/DegradationAlerter.php');
+
+        self::assertMatchesRegularExpression("/MAIL_EVENT_SUBSYSTEM\s*=\s*'degradation_alert_mail'/", $alerter);
+        self::assertContains('degradation_alert_mail', self::registered()['auth_mail'] ?? []);
+    }
 }
