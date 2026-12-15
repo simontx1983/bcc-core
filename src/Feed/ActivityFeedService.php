@@ -712,19 +712,11 @@ final class ActivityFeedService
         // cache group AND runs update_meta_cache('user', …) itself first
         // (verified against this install's core), so it absorbs the
         // standalone update_meta_cache call that used to sit here. The
-        // meta half still covers hydrateAuthors' bcc_handle reads AND
-        // the blog branch's post_author handle read — post objects are
-        // already cached above, so collecting post_author here is free.
+        // meta half still covers hydrateAuthors' bcc_handle reads. (A blog
+        // row's body reads no author meta, so no post author is collected.)
         // NB: get_users(['fields' => [...]]) primes NEITHER cache.
-        $metaUserIds = $authorIds;
-        foreach (self::collectBlogPostIds($rows) as $blogPostId) {
-            $post = get_post($blogPostId);
-            if ($post instanceof \WP_Post && (int) $post->post_author > 0) {
-                $metaUserIds[] = (int) $post->post_author;
-            }
-        }
-        if ($metaUserIds !== []) {
-            cache_users(array_values(array_unique($metaUserIds)));
+        if ($authorIds !== []) {
+            cache_users($authorIds);
         }
 
         $authors = $this->hydrateAuthors($authorIds, $viewerId);
@@ -927,16 +919,13 @@ final class ActivityFeedService
             if (!$post instanceof \WP_Post) {
                 return ['excerpt' => ''];
             }
-            $handleRaw = get_user_meta((int) $post->post_author, 'bcc_handle', true);
-            $handle = is_string($handleRaw) ? $handleRaw : '';
             return [
-                'excerpt'       => (string) $post->post_excerpt,
-                // Floor context — full_text is intentionally null so the
-                // FeedItemCard knows to show a "Read full post" affordance
-                // pointing at the per-user blog tab.
-                'full_text'     => null,
-                'author_handle' => $handle,
-                'wp_post_id'    => $postId,
+                'excerpt'    => (string) $post->post_excerpt,
+                // Floor context — §3.3.8: full_text is '' here, so the
+                // FeedItemCard shows a "Read full post" affordance pointing
+                // at the per-user blog tab. Same as BlogService's Floor body.
+                'full_text'  => '',
+                'wp_post_id' => $postId,
             ];
         }
 
@@ -1005,28 +994,6 @@ final class ActivityFeedService
 
         return ctype_digit($module)
             && in_array((int) $module, FeedItemNormalizer::moduleIdsFor(['blog']), true);
-    }
-
-    /**
-     * Backing post ids of the blog rows, deduplicated, ignoring rows with no
-     * post. Used to prime the blog authors' user objects and meta before
-     * hydration. Pure transform, no DB access.
-     *
-     * @param list<ActivityRow> $rows
-     * @return list<int>
-     */
-    private static function collectBlogPostIds(array $rows): array
-    {
-        $ids = [];
-        foreach ($rows as $r) {
-            if (self::isBlogModule((string) $r->act_module_id)) {
-                $pid = (int) $r->act_external_id;
-                if ($pid > 0) {
-                    $ids[] = $pid;
-                }
-            }
-        }
-        return array_values(array_unique($ids));
     }
 
     /**

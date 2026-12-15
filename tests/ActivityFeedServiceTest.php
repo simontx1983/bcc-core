@@ -390,19 +390,6 @@ namespace BCC\Core\Feed\Tests {
             return $out;
         }
 
-        /**
-         * @param array<int, object> $rows
-         * @return list<int>
-         */
-        private static function collectBlogPostIds(array $rows): array
-        {
-            $ref = new ReflectionMethod(ActivityFeedService::class, 'collectBlogPostIds');
-            $ref->setAccessible(true);
-            $out = $ref->invoke(null, $rows);
-            self::assertIsArray($out);
-            return $out;
-        }
-
         // ── S-100: a blog row is stored as its numeric module id ────────
 
         /** ⭐ act_module_id is a SMALLINT: a real blog row reads back as '204', never 'blog'. */
@@ -416,20 +403,6 @@ namespace BCC\Core\Feed\Tests {
             self::assertFalse(self::isBlogModule(''));
             self::assertFalse(self::isBlogModule('review'));
             self::assertFalse(self::isBlogModule('2040'), 'an id only prefixed by 204 is not a blog');
-        }
-
-        public function testCollectBlogPostIdsFindsNumericBlogRows(): void
-        {
-            $rows = [
-                (object) ['act_module_id' => '204',    'act_external_id' => '21'],
-                (object) ['act_module_id' => 204,      'act_external_id' => 22],
-                (object) ['act_module_id' => 'blog',   'act_external_id' => '23'],
-                (object) ['act_module_id' => '1',      'act_external_id' => '24'], // status → not a blog
-                (object) ['act_module_id' => '204',    'act_external_id' => '0'],  // no backing post → excluded
-                (object) ['act_module_id' => '204',    'act_external_id' => '21'], // duplicate → deduped
-            ];
-            self::assertSame([21, 22, 23], self::collectBlogPostIds($rows));
-            self::assertSame([], self::collectBlogPostIds([]));
         }
 
         public function testCollectPrimablePostIdsIncludesNumericBlogRows(): void

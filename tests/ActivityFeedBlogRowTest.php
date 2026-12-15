@@ -11,6 +11,7 @@ namespace BCC\Core\Feed {
 
     function get_user_meta(int $id, string $key = '', bool $single = false)
     {
+        $GLOBALS['__blog_row']['meta_reads'] = ($GLOBALS['__blog_row']['meta_reads'] ?? 0) + 1;
         return $GLOBALS['__blog_row']['meta'][$id][$key] ?? '';
     }
 }
@@ -55,15 +56,26 @@ namespace BCC\Core\Tests\BlogRow {
             return $m->invoke(null, (object) ['act_module_id' => $module, 'act_external_id' => $externalId]);
         }
 
-        /** ⭐ The stored shape: the body carries the documented blog fields, not []. */
+        /**
+         * ⭐ The stored shape: the Floor body of §3.3.8, not []. `full_text` is the empty
+         * string there (the contract's Floor rule, and what BlogService ships), and
+         * `author_handle` is not a documented field, so it is not sent.
+         */
         public function testAStoredBlogRowGetsItsBody(): void
         {
             self::assertSame([
-                'excerpt'       => 'The set is becoming concentrated.',
-                'full_text'     => null,
-                'author_handle' => 'alice',
-                'wp_post_id'    => 77,
+                'excerpt'    => 'The set is becoming concentrated.',
+                'full_text'  => '',
+                'wp_post_id' => 77,
             ], self::body('204', '77'));
+        }
+
+        public function testNoAuthorMetaIsReadForABlogBody(): void
+        {
+            $GLOBALS['__blog_row']['meta_reads'] = 0;
+            self::body('204', '77');
+
+            self::assertSame(0, $GLOBALS['__blog_row']['meta_reads'], 'a blog body reads nothing about its author');
         }
 
         public function testTheLegacyNameStillGetsTheSameBody(): void
@@ -84,18 +96,19 @@ namespace BCC\Core\Tests\BlogRow {
         }
 
         /**
-         * The wiring in hydrateRows() is source-text coverage only (the method
-         * needs a database): the author priming loop must iterate
-         * collectBlogPostIds($rows) and no code may compare to the name again.
+         * Source-text coverage only (hydrateRows() needs a database): the author priming no
+         * longer collects blog post authors, since a blog body reads none, and nothing compares
+         * to the name again.
          */
-        public function testTheHydrationLoopUsesCollectBlogPostIdsAndNothingComparesToTheName(): void
+        public function testNothingComparesToTheNameAndNoBlogAuthorIsPrimed(): void
         {
             $src = (string) file_get_contents(dirname(__DIR__) . '/src/Feed/ActivityFeedService.php');
 
-            self::assertMatchesRegularExpression('/foreach \(self::collectBlogPostIds\(\$rows\) as \$blogPostId\)/', $src);
             // The one allowed comparison is the legacy-name branch inside isBlogModule() itself.
             self::assertSame(1, preg_match_all("/===\\s*'blog'/", $src), "act_module_id is '204'; a comparison to the name never matches a stored row");
             self::assertMatchesRegularExpression("/function isBlogModule\\(string \\\$module\\): bool\\s*\\{\\s*if \\(\\\$module === 'blog'\\)/", $src);
+            self::assertStringNotContainsString('collectBlogPostIds', $src);
+            self::assertStringNotContainsString('author_handle', $src, 'not a documented blog body field');
         }
     }
 }
