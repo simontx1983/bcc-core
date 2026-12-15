@@ -8,10 +8,10 @@
  * lives here and bcc-trust (the Envelope) depends on bcc-core, not vice versa.
  *
  * Bound at the REST boundary by a rest_pre_dispatch filter: a client-supplied
- * `X-BCC-Request-Id` is adopted (sanitised) so the frontend can originate the
- * id and correlate across the tier; otherwise one is minted. Outside a REST
- * request (cron/CLI) it lazily mints on first log call, giving each worker run
- * a correlatable id too.
+ * `X-Request-Id`, then `X-BCC-Request-Id`, is adopted (sanitised) so callers
+ * can originate the id and correlate across the tier; otherwise one is minted.
+ * Outside a REST request (cron/CLI) it lazily mints on first log call, giving
+ * each worker run a correlatable id too.
  *
  * @package BCC\Core\Http
  * @since Phase 4c ops-visibility (2026-06-25)
@@ -56,6 +56,15 @@ final class RequestContext
         return true;
     }
 
+    /**
+     * Adopt the preferred inbound id, falling back to the legacy header when
+     * the preferred value is empty after sanitisation.
+     */
+    public static function setRequestIdFromHeaders(string $preferredId, string $fallbackId): bool
+    {
+        return self::setRequestId($preferredId) || self::setRequestId($fallbackId);
+    }
+
     public static function hasRequestId(): bool
     {
         return self::$requestId !== null;
@@ -68,7 +77,7 @@ final class RequestContext
     }
 
     /**
-     * Charset-restricted, length-bounded id. A malicious `X-BCC-Request-Id`
+     * Charset-restricted, length-bounded id. A malicious request-id header
      * must not be able to inject control characters into log lines or forge
      * entries, so only safe id characters survive and the length is capped.
      */

@@ -12,6 +12,8 @@ namespace BCC\Core\Feed\Tests\MyGroups {
     use PHPUnit\Framework\Attributes\CoversMethod;
     use PHPUnit\Framework\TestCase;
 
+    require_once __DIR__ . '/Stubs/page-class-sql-snapshot.php';
+
     /**
      * `$wpdb` double for this file: renders placeholders, and answers the
      * two membership reads and the activity read separately, so one test
@@ -262,16 +264,19 @@ namespace BCC\Core\Feed\Tests\MyGroups {
             self::assertStringContainsString(
                 " WHERE p.post_status = 'publish'"
                     . ' AND (a.act_comment_object_id = 0 OR a.act_comment_object_id IS NULL)'
+                    . " AND NOT (a.act_module_id IN (207,208) OR p.post_type = 'bcc_page_post'"
+                    . " OR EXISTS (SELECT 1 FROM wp_postmeta pa_pm WHERE pa_pm.post_id = p.ID AND pa_pm.meta_key = '_bcc_activity_module'"
+                    . " AND pa_pm.meta_value IN ('page_status','page_announcement')))"
                     . ' AND p.post_author NOT IN (11)'
                     . ' AND a.act_id NOT IN (13)'
                     . " AND (p.post_author NOT IN (3) OR EXISTS (SELECT 1 FROM wp_postmeta se_pm WHERE se_pm.post_id = p.ID"
                     . " AND se_pm.meta_key = 'peepso_group_id' AND se_pm.meta_value IN ('9')))"
                     . ' AND ' . self::ALLOW_7_9
-                    . ' AND a.act_module_id IN (1,4,200,201,202,203,204,205)'
+                    . ' AND a.act_module_id IN (1,4,200,201,202,203,204,205,207,208)'
                     . " AND (p.post_date_gmt < '2026-11-18 10:00:00'"
                     . " OR (p.post_date_gmt = '2026-11-18 10:00:00' AND a.act_id < 900))"
                     . ' ORDER BY p.post_date_gmt DESC, a.act_id DESC LIMIT 21',
-                $this->activitySql()
+                \BCC\Core\Tests\Stubs\PageClassSqlSnapshot::withoutClassProof($this->activitySql())
             );
         }
 

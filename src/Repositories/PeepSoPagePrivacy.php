@@ -60,6 +60,10 @@ final class PeepSoPagePrivacy
      */
     private const PAIR_ROW_CAP = 10;
 
+    private const MAX_BATCH_PAGES = 100;
+    private const MAX_BATCH_PAIRS = 500;
+    private const MAX_BATCH_SQL_BYTES = 262144;
+
     /**
      * A WHERE condition that is TRUE when the page whose id is `$idColumn`
      * is not secret.
@@ -129,6 +133,139 @@ final class PeepSoPagePrivacy
     }
 
     /**
+     * The same privacy verdict for a bounded set of page/viewer pairs. This
+     * has no administrator exemption. A failed or incomplete batch is null,
+     * never a partially permissive map. Results belong to this invocation.
+     *
+     * @param list<array{page_id:int,user_id:int}> $pairs
+     * @return array<string,bool>|null keyed "page_id:user_id"
+     */
+    public static function visiblePairs(array $pairs): ?array
+    {
+        if (count($pairs) > self::MAX_BATCH_PAIRS) {
+            return null;
+        }
+        $asked = [];
+        $pages = [];
+        $out = [];
+        foreach ($pairs as $pair) {
+            $key = $pair['page_id'] . ':' . $pair['user_id'];
+            $asked[$key] = $pair;
+            $out[$key] = false;
+            if ($pair['page_id'] > 0) {
+                $pages[$pair['page_id']] = true;
+            }
+        }
+        if (count($pages) > self::MAX_BATCH_PAGES) {
+            return null;
+        }
+        if ($pages === []) {
+            return $out;
+        }
+
+        global $wpdb;
+        $inputs = [];
+        foreach ($pages as $id => $_) {
+            $inputs[] = 'SELECT %d AS page_id';
+        }
+        $secretSql = 'SELECT bcc_priv_input.page_id, EXISTS ('
+            . self::secretRowSql('bcc_priv_input.page_id') . ') AS is_secret FROM ('
+            . implode(' UNION ALL ', $inputs) . ') bcc_priv_input';
+        $secretRows = self::batchRows($wpdb->prepare($secretSql, ...array_keys($pages)));
+        if ($secretRows === null) {
+            return null;
+        }
+        $secret = [];
+        foreach ($secretRows as $row) {
+            $id = self::positiveId($row->page_id ?? null);
+            $flag = $row->is_secret ?? null;
+            if ($id === null || !isset($pages[$id]) || isset($secret[$id])
+                || !in_array($flag, [0, 1, '0', '1'], true)
+            ) {
+                return null;
+            }
+            $secret[$id] = $flag === 1 || $flag === '1';
+        }
+        if (count($secret) !== count($pages)) {
+            return null;
+        }
+
+        $memberPairs = [];
+        foreach ($asked as $key => $pair) {
+            if ($pair['page_id'] <= 0) {
+                continue;
+            }
+            if (!$secret[$pair['page_id']]) {
+                $out[$key] = true;
+            } elseif ($pair['user_id'] > 0) {
+                $memberPairs[$key] = $pair;
+            }
+        }
+        if ($memberPairs === []) {
+            return $out;
+        }
+
+        $members = $wpdb->prefix . self::MEMBERS_TABLE_SUFFIX;
+        $branches = [];
+        $args = [];
+        foreach ($memberPairs as $pair) {
+            // Each pair keeps the single-pair ordering and cap. A global cap
+            // could discard a later pair or hide a banned membership row.
+            $branches[] = "SELECT bcc_priv_pair.page_id, bcc_priv_pair.user_id, bcc_priv_pair.pm_user_status
+                FROM (SELECT %d AS page_id, %d AS user_id, pm_user_status FROM {$members}
+                       WHERE pm_page_id = %d AND pm_user_id = %d
+                       ORDER BY (pm_user_status = 'banned') DESC, pm_id ASC
+                       LIMIT %d) bcc_priv_pair";
+            array_push($args, $pair['page_id'], $pair['user_id'], $pair['page_id'], $pair['user_id'], self::PAIR_ROW_CAP);
+        }
+        $memberRows = self::batchRows($wpdb->prepare(implode(' UNION ALL ', $branches), ...$args));
+        if ($memberRows === null) {
+            return null;
+        }
+        $statuses = [];
+        foreach ($memberRows as $row) {
+            $pageId = self::positiveId($row->page_id ?? null);
+            $userId = self::positiveId($row->user_id ?? null);
+            $status = $row->pm_user_status ?? null;
+            $key = $pageId . ':' . $userId;
+            if ($pageId === null || $userId === null || !isset($memberPairs[$key]) || !is_string($status)) {
+                return null;
+            }
+            $statuses[$key][] = $status;
+            if (count($statuses[$key]) > self::PAIR_ROW_CAP) {
+                return null;
+            }
+        }
+        foreach ($memberPairs as $key => $_) {
+            $out[$key] = self::membershipAllowed($statuses[$key] ?? []);
+        }
+        return $out;
+    }
+
+    /** @return list<object>|null */
+    private static function batchRows(?string $sql): ?array
+    {
+        if ($sql === null || $sql === '' || strlen($sql) > self::MAX_BATCH_SQL_BYTES) {
+            return null;
+        }
+        $rows = self::trustedRows($sql);
+        global $wpdb;
+        return is_array($wpdb->last_result) ? $rows : null;
+    }
+
+    private static function positiveId(mixed $value): ?int
+    {
+        if (is_int($value)) {
+            return $value > 0 ? $value : null;
+        }
+        if (!is_string($value) || $value === '' || !ctype_digit($value)) {
+            return null;
+        }
+        $id = filter_var($value, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]);
+        return is_int($id) ? $id : null;
+    }
+
+    /**
      * The viewer holds a `member*` or `pending_user` row on the page and no
      * `banned` row. A failed read answers false.
      *
@@ -156,9 +293,14 @@ final class PeepSoPagePrivacy
             return false;
         }
 
+        return self::membershipAllowed(array_values(array_map('strval', $wpdb->get_col(null))));
+    }
+
+    /** @param list<string> $statuses */
+    private static function membershipAllowed(array $statuses): bool
+    {
         $admitted = false;
-        foreach ($wpdb->get_col(null) as $status) {
-            $status = (string) $status;
+        foreach ($statuses as $status) {
             if ($status === 'banned') {
                 return false;
             }

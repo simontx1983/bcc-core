@@ -1,8 +1,8 @@
 /**
  * BCC wp-admin theme — "Paper".
  *
- * One light, low-glare palette for every BCC admin page (any ?page=bcc-*),
- * enqueued by BCC\Core\Admin\AdminTheme, which also adds body.bcc-admin.
+ * Shared WordPress chrome and a light, low-glare BCC workspace.
+ * AdminTheme scopes the shell, BCC pages and safe native screens separately.
  * Colours come from the frontend tokens (bcc-frontend/src/app/globals.css):
  * paper / cardstock surfaces, ink text, safety orange + weld gold accents,
  * verified green, risky red.
@@ -18,6 +18,7 @@
 
 /* ── 1. Tokens ─────────────────────────────────────────────────────────── */
 
+body.bcc-admin-shell,
 body.bcc-admin,
 body.bcc-admin .bcc-admin-wrap {
     /* Surfaces */
@@ -32,7 +33,8 @@ body.bcc-admin .bcc-admin-wrap {
     /* Borders */
     --bcc-border:          rgba(107, 99, 85, 0.22);
     --bcc-border-strong:   rgba(107, 99, 85, 0.42);
-    --bcc-border-focus:    #f05a28;
+    --bcc-border-control:  #8a806e;
+    --bcc-border-focus:    #1f5f9e;
 
     /* Text */
     --bcc-text:            #2a251c;
@@ -48,12 +50,20 @@ body.bcc-admin .bcc-admin-wrap {
     --bcc-action-hover:    #d94c1d;
     --bcc-highlight:       #ffc01e;
 
+    /* WordPress chrome: leave its layout and menu behaviour intact. */
+    --bcc-shell-bg:        #15213a;
+    --bcc-shell-raised:    #243653;
+    --bcc-shell-submenu:   #101b2f;
+    --bcc-shell-text:      #f4eddb;
+    --bcc-shell-muted:     #c1c6d0;
+    --bcc-shell-border:    rgba(244, 237, 219, 0.14);
+
     /* Status — text-safe on paper (≥ 4.5:1) + soft tinted backgrounds */
-    --bcc-success:         #20794e;
+    --bcc-success:         #17613c;
     --bcc-success-bg:      rgba(32, 121, 78, 0.10);
-    --bcc-warning:         #8a6200;
+    --bcc-warning:         #715000;
     --bcc-warning-bg:      rgba(255, 192, 30, 0.20);
-    --bcc-danger:          #b23a24;
+    --bcc-danger:          #96301d;
     --bcc-danger-bg:       rgba(200, 71, 47, 0.10);
     --bcc-info:            #1f5f9e;
     --bcc-info-bg:         rgba(31, 110, 184, 0.10);
@@ -95,276 +105,1304 @@ body.bcc-admin .bcc-admin-wrap {
     --bcc-shadow-sm:       0 1px 2px rgba(42, 37, 28, 0.06);
     --bcc-shadow-md:       0 2px 8px rgba(42, 37, 28, 0.08);
     --bcc-shadow-lg:       0 8px 24px rgba(42, 37, 28, 0.10);
-    --bcc-shadow-glow:     0 0 0 3px rgba(240, 90, 40, 0.18);
+    --bcc-shadow-glow:     0 0 0 3px rgba(31, 95, 158, 0.18);
 
     /* Motion */
     --bcc-ease:            cubic-bezier(0.4, 0, 0.2, 1);
     --bcc-duration:        0.15s;
 }
 
-/* ── 2. Page canvas ────────────────────────────────────────────────────── */
+/* 2. WordPress chrome. No menu widths, offsets or toolbar heights change. */
 
-body.bcc-admin,
-body.bcc-admin #wpcontent,
-body.bcc-admin #wpbody-content {
+body.bcc-admin-shell {
     background: var(--bcc-bg);
-    color: var(--bcc-text);
 }
 
-body.bcc-admin #wpbody-content .wrap h1,
-body.bcc-admin #wpbody-content .wrap h2,
-body.bcc-admin #wpbody-content .wrap h3 {
+body.bcc-admin-shell #adminmenuback,
+body.bcc-admin-shell #adminmenuwrap,
+body.bcc-admin-shell #adminmenu {
+    background: var(--bcc-shell-bg);
+}
+
+body.bcc-admin-shell #adminmenu,
+body.bcc-admin-shell #wpadminbar {
+    font-family: var(--bcc-font);
+}
+
+body.bcc-admin-shell #adminmenu a,
+body.bcc-admin-shell #adminmenu .wp-submenu a,
+body.bcc-admin-shell #collapse-button {
+    color: var(--bcc-shell-muted);
+}
+
+body.bcc-admin-shell #adminmenu a.menu-top {
+    min-height: 40px;
+    color: var(--bcc-shell-text);
+    font-size: 13px;
+    font-weight: 500;
+}
+
+body.bcc-admin-shell #adminmenu .wp-menu-name {
+    padding-top: 11px;
+    padding-bottom: 11px;
+}
+
+body.bcc-admin-shell #adminmenu div.wp-menu-image::before,
+body.bcc-admin-shell #collapse-button .collapse-button-icon::after {
+    color: var(--bcc-shell-muted);
+}
+
+body.bcc-admin-shell #adminmenu li.menu-top:hover,
+body.bcc-admin-shell #adminmenu li.opensub > a.menu-top,
+body.bcc-admin-shell #adminmenu li > a.menu-top:hover,
+body.bcc-admin-shell #adminmenu li > a.menu-top:focus,
+body.bcc-admin-shell #adminmenu .wp-submenu a:hover,
+body.bcc-admin-shell #adminmenu .wp-submenu a:focus {
+    background: var(--bcc-shell-raised);
+    color: var(--bcc-shell-text);
+}
+
+body.bcc-admin-shell #adminmenu .wp-submenu,
+body.bcc-admin-shell #adminmenu .wp-has-current-submenu .wp-submenu,
+body.bcc-admin-shell #adminmenu .wp-submenu .wp-submenu-head {
+    background: var(--bcc-shell-submenu);
+    color: var(--bcc-shell-text);
+}
+
+body.bcc-admin-shell #adminmenu li.wp-has-current-submenu > a.wp-has-current-submenu,
+body.bcc-admin-shell #adminmenu li.current > a.menu-top {
+    background: var(--bcc-shell-raised);
+    box-shadow: inset 3px 0 0 var(--bcc-action);
+    color: var(--bcc-shell-text);
+}
+
+body.bcc-admin-shell #adminmenu li.current a.menu-top::after,
+body.bcc-admin-shell #adminmenu li.wp-has-current-submenu a.wp-has-current-submenu::after {
+    border-right-color: var(--bcc-bg);
+}
+
+body.bcc-admin-shell #adminmenu .wp-submenu li.current a,
+body.bcc-admin-shell #adminmenu .wp-submenu li.current a:focus,
+body.bcc-admin-shell #adminmenu .wp-submenu li.current a:hover {
+    color: var(--bcc-shell-text);
+    font-weight: 700;
+}
+
+body.bcc-admin-shell #adminmenu li.current div.wp-menu-image::before,
+body.bcc-admin-shell #adminmenu .wp-has-current-submenu div.wp-menu-image::before,
+body.bcc-admin-shell #adminmenu li:hover div.wp-menu-image::before {
+    color: var(--bcc-action);
+}
+
+body.bcc-admin-shell #adminmenu .wp-menu-separator {
+    height: 12px;
+}
+
+body.bcc-admin-shell #adminmenu .update-plugins,
+body.bcc-admin-shell #adminmenu .awaiting-mod {
+    background: var(--bcc-action);
     color: var(--bcc-text-strong);
 }
 
-/* Plain text links only: a link that carries a class (buttons, tabs, other
-   plugins' notice CTAs) keeps its own colours. */
-body.bcc-admin #wpbody-content a:not([class]) {
+body.bcc-admin-shell #wpadminbar {
+    background: var(--bcc-shell-bg);
+    box-shadow: 0 1px 0 var(--bcc-shell-border);
+    color: var(--bcc-shell-text);
+}
+
+body.bcc-admin-shell #wpadminbar .ab-item,
+body.bcc-admin-shell #wpadminbar a.ab-item,
+body.bcc-admin-shell #wpadminbar .ab-icon::before,
+body.bcc-admin-shell #wpadminbar .ab-item::before,
+body.bcc-admin-shell #wpadminbar #adminbarsearch::before {
+    color: var(--bcc-shell-text);
+}
+
+body.bcc-admin-shell #wpadminbar .ab-top-menu > li.hover > .ab-item,
+body.bcc-admin-shell #wpadminbar .ab-top-menu > li:hover > .ab-item,
+body.bcc-admin-shell #wpadminbar .ab-top-menu > li > .ab-item:focus,
+body.bcc-admin-shell #wpadminbar .ab-sub-wrapper {
+    background: var(--bcc-shell-raised);
+    color: var(--bcc-shell-text);
+}
+
+/* Gold remains visible against the ink shell; blue is used on paper. */
+body.bcc-admin-shell #adminmenu a:focus-visible,
+body.bcc-admin-shell #collapse-button:focus-visible,
+body.bcc-admin-shell #wpadminbar a:focus-visible,
+body.bcc-admin-shell #wpadminbar input:focus-visible {
+    outline: 3px solid var(--bcc-highlight);
+    outline-offset: -3px;
+    box-shadow: none;
+}
+
+body.bcc-admin-shell #wpfooter {
+    color: var(--bcc-text-muted);
+    font-family: var(--bcc-font);
+    font-size: 12px;
+}
+
+body.bcc-admin-shell #wpfooter a {
     color: var(--bcc-accent);
 }
 
-body.bcc-admin #wpbody-content a:not([class]):hover,
-body.bcc-admin #wpbody-content a:not([class]):focus {
+/* 3. Content. Native content is enabled only for first-party WP screens. */
+
+body:is(.bcc-admin, .bcc-admin-native) #wpcontent {
+    padding-left: 28px;
+    background: var(--bcc-bg);
+}
+
+body:is(.bcc-admin, .bcc-admin-native) #wpbody-content {
+    min-width: 0;
+    background: var(--bcc-bg);
+    color: var(--bcc-text);
+    font-family: var(--bcc-font);
+    font-size: 14px;
+    line-height: 1.6;
+}
+
+body:is(.bcc-admin, .bcc-admin-native) #wpbody-content > :is(.wrap, .bcc-admin-wrap) {
+    max-width: 1600px;
+    margin: 24px 28px 0 0;
+}
+
+body.bcc-admin .bcc-admin-wrap {
+    min-width: 0;
+    padding: 0;
+    color: var(--bcc-text);
+    font-family: var(--bcc-font);
+    font-size: 14px;
+    line-height: 1.6;
+}
+
+body:is(.bcc-admin, .bcc-admin-native) #wpbody-content :is(.wrap, .bcc-admin-wrap) h1 {
+    margin-bottom: 16px;
+    color: var(--bcc-text-strong);
+    font-family: var(--bcc-font-display);
+    font-size: 28px;
+    font-weight: 700;
+    line-height: 1.25;
+    letter-spacing: -0.025em;
+    overflow-wrap: anywhere;
+}
+
+body:is(.bcc-admin, .bcc-admin-native) #wpbody-content :is(.wrap, .bcc-admin-wrap) h2 {
+    margin: 28px 0 12px;
+    color: var(--bcc-text-strong);
+    font-family: var(--bcc-font-display);
+    font-size: 20px;
+    font-weight: 650;
+    line-height: 1.4;
+    letter-spacing: -0.015em;
+}
+
+body:is(.bcc-admin, .bcc-admin-native) #wpbody-content :is(.wrap, .bcc-admin-wrap) h3 {
+    color: var(--bcc-text-strong);
+    font-family: var(--bcc-font-display);
+    font-size: 16px;
+    font-weight: 650;
+    line-height: 1.5;
+}
+
+body:is(.bcc-admin, .bcc-admin-native) #wpbody-content p {
+    font-size: 14px;
+    line-height: 1.65;
+}
+
+body:is(.bcc-admin, .bcc-admin-native) #wpbody-content a {
+    color: var(--bcc-accent);
+    text-underline-offset: 3px;
+}
+
+body:is(.bcc-admin, .bcc-admin-native) #wpbody-content a:hover {
     color: var(--bcc-accent-hover);
 }
 
-body.bcc-admin #wpbody-content code,
-body.bcc-admin #wpbody-content kbd {
+body:is(.bcc-admin, .bcc-admin-native) #wpbody-content :is(.description, p.description) {
+    color: var(--bcc-text-muted);
+    font-size: 13px;
+    line-height: 1.6;
+}
+
+body:is(.bcc-admin, .bcc-admin-native) #wpbody-content small {
+    font-size: 12px;
+    line-height: 1.5;
+}
+
+body:is(.bcc-admin, .bcc-admin-native) #wpbody-content :is(code, kbd) {
+    padding: 3px 6px;
+    border-radius: var(--bcc-radius-sm);
     background: var(--bcc-bg-code);
     color: var(--bcc-text-strong);
-    border-radius: var(--bcc-radius-sm);
+    font-family: var(--bcc-font-mono);
+    font-size: 12px;
+    overflow-wrap: anywhere;
+    white-space: normal;
 }
 
-body.bcc-admin #wpbody-content pre {
+body:is(.bcc-admin, .bcc-admin-native) #wpbody-content pre {
+    max-width: 100%;
+    padding: 16px;
+    overflow: auto;
+    border: 1px solid var(--bcc-border);
+    border-radius: var(--bcc-radius-md);
     background: var(--bcc-bg-raised);
     color: var(--bcc-text);
-    border: 1px solid var(--bcc-border);
-    border-radius: var(--bcc-radius-sm);
+    font-family: var(--bcc-font-mono);
+    font-size: 12px;
+    line-height: 1.7;
 }
 
-body.bcc-admin #wpbody-content hr {
+body:is(.bcc-admin, .bcc-admin-native) #wpbody-content pre code {
+    padding: 0;
+    background: transparent;
+    white-space: pre;
+}
+
+body:is(.bcc-admin, .bcc-admin-native) #wpbody-content hr {
     border: 0;
     border-top: 1px solid var(--bcc-border);
 }
 
-body.bcc-admin #wpbody-content .description,
-body.bcc-admin #wpbody-content p.description {
-    color: var(--bcc-text-muted);
+body.bcc-admin #wpbody-content .bcc-page-lead {
+    max-width: 72ch;
+    margin: 0 0 24px;
+    color: var(--bcc-text-secondary);
+    font-size: 15px;
+    line-height: 1.7;
 }
 
-/* ── 3. Tables (.widefat, WP_List_Table) ───────────────────────────────── */
+/* 4. Workspace navigation: real registered pages, without a second sidebar. */
 
-body.bcc-admin #wpbody-content .widefat {
-    background: var(--bcc-bg-card);
+body.bcc-admin #wpcontent .bcc-workspace-header {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 16px 24px;
+    box-sizing: border-box;
+    max-width: 1600px;
+    margin: 24px 28px 0 0;
+    padding: 20px 24px;
     border: 1px solid var(--bcc-border);
+    border-radius: var(--bcc-radius-lg);
+    background: var(--bcc-bg-card);
     box-shadow: var(--bcc-shadow-sm);
     color: var(--bcc-text);
+    font-family: var(--bcc-font);
+    font-size: 14px;
+    line-height: 1.6;
 }
 
-body.bcc-admin #wpbody-content .widefat thead th,
-body.bcc-admin #wpbody-content .widefat thead td,
-body.bcc-admin #wpbody-content .widefat tfoot th,
-body.bcc-admin #wpbody-content .widefat tfoot td {
+body.bcc-admin .bcc-workspace-brand {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    min-width: 0;
+    color: var(--bcc-text-strong);
+    font-size: 18px;
+    font-weight: 700;
+    line-height: 1.4;
+}
+
+body.bcc-admin .bcc-workspace-brand :is(small, span) {
+    color: var(--bcc-text-secondary);
+    font-size: 12px;
+    font-weight: 500;
+    letter-spacing: 0.025em;
+}
+
+body.bcc-admin .bcc-workspace-nav,
+body.bcc-admin .bcc-workspace-nav ul {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+}
+
+body.bcc-admin .bcc-workspace-nav {
+    flex: 1 1 auto;
+}
+
+body.bcc-admin .bcc-workspace-nav li {
+    margin: 0;
+}
+
+body.bcc-admin #wpcontent .bcc-workspace-nav a {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    box-sizing: border-box;
+    min-height: 44px;
+    padding: 9px 13px;
+    border: 1px solid transparent;
+    border-radius: var(--bcc-radius-md);
+    color: var(--bcc-text-secondary);
+    font-size: 14px;
+    font-weight: 600;
+    line-height: 1.4;
+    text-decoration: none;
+}
+
+body.bcc-admin #wpcontent .bcc-workspace-nav a:hover {
     background: var(--bcc-bg-raised);
     color: var(--bcc-text-strong);
-    border-color: var(--bcc-border);
 }
 
-body.bcc-admin #wpbody-content .widefat td,
-body.bcc-admin #wpbody-content .widefat th {
-    color: var(--bcc-text);
-    border-color: var(--bcc-border);
+body.bcc-admin #wpcontent .bcc-workspace-nav a[aria-current],
+body.bcc-admin #wpcontent .bcc-workspace-nav a.is-current {
+    background: var(--bcc-shell-bg);
+    box-shadow: inset 0 -3px 0 var(--bcc-action);
+    color: var(--bcc-shell-text);
 }
 
-body.bcc-admin #wpbody-content .striped > tbody > :nth-child(odd),
-body.bcc-admin #wpbody-content ul.striped > :nth-child(odd),
-body.bcc-admin #wpbody-content .alternate {
-    background: rgba(15, 13, 9, 0.025);
+body.bcc-admin .bcc-workspace-pages {
+    display: flex;
+    flex: 1 1 100%;
+    flex-wrap: wrap;
+    gap: 4px;
+    padding-top: 12px;
+    border-top: 1px solid var(--bcc-border);
 }
 
-body.bcc-admin #wpbody-content .widefat tbody tr:hover {
-    background: var(--bcc-bg-card-hover);
+body.bcc-admin #wpcontent .bcc-workspace-pages a {
+    display: inline-flex;
+    align-items: center;
+    box-sizing: border-box;
+    min-height: 36px;
+    padding: 6px 10px;
+    border-radius: var(--bcc-radius-sm);
+    color: var(--bcc-text-secondary);
+    font-size: 13px;
+    line-height: 1.5;
+    text-decoration: none;
 }
 
-body.bcc-admin #wpbody-content .tablenav,
-body.bcc-admin #wpbody-content .subsubsub {
-    color: var(--bcc-text-muted);
+body.bcc-admin #wpcontent .bcc-workspace-pages a:hover {
+    background: var(--bcc-bg-raised);
+    color: var(--bcc-text-strong);
 }
 
-/* ── 4. Cards, boxes, notices ──────────────────────────────────────────── */
+body.bcc-admin #wpcontent .bcc-workspace-pages a[aria-current] {
+    background: var(--bcc-info-bg);
+    color: var(--bcc-accent);
+    font-weight: 700;
+}
 
-body.bcc-admin #wpbody-content .card,
-body.bcc-admin #wpbody-content .postbox,
-body.bcc-admin #wpbody-content .bcc-card {
-    background: var(--bcc-bg-card);
-    border: 1px solid var(--bcc-border);
+body.bcc-admin .bcc-tool-switcher {
+    position: relative;
+    flex: 0 0 auto;
+    min-width: 0;
+}
+
+body.bcc-admin .bcc-tool-switcher > summary {
+    box-sizing: border-box;
+    min-height: 44px;
+    padding: 10px 15px;
+    border: 1px solid var(--bcc-border-control);
     border-radius: var(--bcc-radius-md);
+    background: var(--bcc-bg-input);
+    color: var(--bcc-text-strong);
+    font-size: 14px;
+    font-weight: 600;
+    line-height: 1.5;
+    cursor: pointer;
+}
+
+body.bcc-admin .bcc-tool-switcher > summary:hover,
+body.bcc-admin .bcc-tool-switcher[open] > summary {
+    background: var(--bcc-bg-raised);
+}
+
+body.bcc-admin .bcc-tool-switcher__panel {
+    position: absolute;
+    z-index: 90;
+    top: calc(100% + 8px);
+    right: 0;
+    box-sizing: border-box;
+    width: 360px;
+    max-width: calc(100vw - 64px);
+    max-height: min(65vh, 560px);
+    padding: 16px;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    border: 1px solid var(--bcc-border-strong);
+    border-radius: var(--bcc-radius-lg);
+    background: var(--bcc-bg-card);
+    box-shadow: var(--bcc-shadow-lg);
+}
+
+body.bcc-admin .bcc-tool-switcher__panel label {
+    display: block;
+    margin-bottom: 6px;
+    color: var(--bcc-text-secondary);
+    font-size: 13px;
+    font-weight: 600;
+}
+
+body.bcc-admin .bcc-tool-switcher__panel input {
+    box-sizing: border-box;
+    width: 100%;
+    min-height: 44px;
+    max-width: 100%;
+    margin: 0 0 12px;
+    padding: 9px 12px;
+    border: 1px solid var(--bcc-border-control);
+    border-radius: var(--bcc-radius-md);
+    background: var(--bcc-bg-input);
+    color: var(--bcc-text-strong);
+    font-family: var(--bcc-font);
+    font-size: 14px;
+    line-height: 1.5;
+}
+
+body.bcc-admin .bcc-tool-switcher__panel input::placeholder {
+    color: var(--bcc-text-muted);
+    opacity: 1;
+}
+
+body.bcc-admin .bcc-tool-switcher__panel ul {
+    margin: 0;
+    padding: 0;
+    list-style: none;
+}
+
+body.bcc-admin .bcc-tool-switcher__panel li {
+    margin: 0;
+}
+
+body.bcc-admin .bcc-tool-switcher__panel [hidden] {
+    display: none;
+}
+
+body.bcc-admin .bcc-tool-switcher__panel small {
+    display: block;
+    margin: -3px 12px 8px;
+    color: var(--bcc-text-muted);
+    font-size: 12px;
+}
+
+body.bcc-admin #wpcontent .bcc-tool-switcher__panel a {
+    display: block;
+    box-sizing: border-box;
+    min-height: 44px;
+    padding: 10px 12px;
+    border-radius: var(--bcc-radius-sm);
+    color: var(--bcc-text);
+    font-size: 14px;
+    line-height: 1.6;
+    text-decoration: none;
+    overflow-wrap: anywhere;
+}
+
+body.bcc-admin #wpcontent .bcc-tool-switcher__panel a:hover,
+body.bcc-admin #wpcontent .bcc-tool-switcher__panel a[aria-current] {
+    background: var(--bcc-bg-raised);
+    color: var(--bcc-text-strong);
+}
+
+body.bcc-admin #wpcontent .bcc-tool-empty {
+    margin: 8px 0 0;
+    color: var(--bcc-text-muted);
+    font-size: 13px;
+}
+
+/* 5. Panels, grouped fields and progressive help. */
+
+body.bcc-admin #wpbody-content :is(.card, .bcc-card, .bcc-panel),
+body:is(.bcc-admin, .bcc-admin-native) #wpbody-content .postbox {
+    box-sizing: border-box;
+    min-width: 0;
+    border: 1px solid var(--bcc-border);
+    border-radius: var(--bcc-radius-lg);
+    background: var(--bcc-bg-card);
     box-shadow: var(--bcc-shadow-sm);
     color: var(--bcc-text);
-    max-width: none;
 }
 
-body.bcc-admin #wpbody-content .notice,
-body.bcc-admin #wpbody-content div.updated,
-body.bcc-admin #wpbody-content div.error {
-    background: var(--bcc-bg-card);
-    color: var(--bcc-text);
+body.bcc-admin #wpbody-content :is(.card, .bcc-card, .bcc-panel) {
+    max-width: 100%;
+    margin: 20px 0;
+    padding: 24px;
+}
+
+body:is(.bcc-admin, .bcc-admin-native) #wpbody-content .postbox .postbox-header {
+    border-bottom-color: var(--bcc-border);
+}
+
+body:is(.bcc-admin, .bcc-admin-native) #wpbody-content .postbox h2 {
+    margin: 0;
+    font-size: 14px;
+    font-weight: 650;
+    letter-spacing: normal;
+}
+
+body.bcc-admin #wpbody-content .bcc-panel > :first-child {
+    margin-top: 0;
+}
+
+body.bcc-admin #wpbody-content .bcc-panel > :last-child {
+    margin-bottom: 0;
+}
+
+body.bcc-admin .bcc-toolbar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: flex-end;
+    gap: 12px;
+    box-sizing: border-box;
+    min-width: 0;
+    margin: 16px 0;
+    padding: 16px;
     border: 1px solid var(--bcc-border);
-    border-left-width: 4px;
-    box-shadow: none;
+    border-radius: var(--bcc-radius-md);
+    background: var(--bcc-bg-card);
 }
 
-body.bcc-admin #wpbody-content .notice-success,
-body.bcc-admin #wpbody-content div.updated { border-left-color: var(--bcc-success); }
-body.bcc-admin #wpbody-content .notice-warning { border-left-color: var(--bcc-highlight); }
-body.bcc-admin #wpbody-content .notice-error,
-body.bcc-admin #wpbody-content div.error { border-left-color: var(--bcc-danger); }
-body.bcc-admin #wpbody-content .notice-info { border-left-color: var(--bcc-info); }
-
-/* ── 5. Tabs ───────────────────────────────────────────────────────────── */
-
-body.bcc-admin #wpbody-content .nav-tab-wrapper,
-body.bcc-admin #wpbody-content h2.nav-tab-wrapper {
-    border-bottom-color: var(--bcc-border-strong);
+body.bcc-admin .bcc-toolbar > * {
+    min-width: 0;
+    max-width: 100%;
 }
 
-body.bcc-admin #wpbody-content .nav-tab {
-    background: var(--bcc-bg-raised);
-    border-color: var(--bcc-border);
+body.bcc-admin .bcc-form-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 260px), 1fr));
+    align-items: start;
+    gap: 20px 24px;
+    min-width: 0;
+}
+
+body.bcc-admin .bcc-field {
+    min-width: 0;
+}
+
+body.bcc-admin .bcc-field > label {
+    display: block;
+    margin-bottom: 7px;
+    color: var(--bcc-text-strong);
+    font-size: 14px;
+    font-weight: 600;
+    line-height: 1.5;
+}
+
+body.bcc-admin .bcc-field > :is(input:not([type="checkbox"]):not([type="radio"]), select, textarea) {
+    box-sizing: border-box;
+    width: 100%;
+}
+
+body.bcc-admin #wpbody-content .bcc-field .description {
+    margin: 8px 0 0;
+}
+
+body.bcc-admin .bcc-form-actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 10px;
+    margin-top: 24px;
+    padding-top: 20px;
+    border-top: 1px solid var(--bcc-border);
+}
+
+body.bcc-admin .bcc-help {
+    margin: 20px 0;
+    border: 1px solid var(--bcc-border);
+    border-radius: var(--bcc-radius-md);
+    background: var(--bcc-bg-card);
     color: var(--bcc-text-secondary);
 }
 
-body.bcc-admin #wpbody-content .nav-tab:hover,
-body.bcc-admin #wpbody-content .nav-tab:focus {
+body.bcc-admin .bcc-help > summary {
+    box-sizing: border-box;
+    min-height: 44px;
+    padding: 12px 16px;
+    color: var(--bcc-text-strong);
+    font-size: 14px;
+    font-weight: 600;
+    line-height: 1.5;
+    cursor: pointer;
+}
+
+body.bcc-admin .bcc-help[open] > summary {
+    border-bottom: 1px solid var(--bcc-border);
+}
+
+body.bcc-admin .bcc-help > :not(summary) {
+    margin: 16px;
+}
+
+body:is(.bcc-admin, .bcc-admin-native) #wpbody-content .form-table th {
+    padding: 20px 24px 20px 0;
+    color: var(--bcc-text-strong);
+    font-size: 14px;
+    font-weight: 600;
+    line-height: 1.5;
+}
+
+body:is(.bcc-admin, .bcc-admin-native) #wpbody-content .form-table td {
+    padding: 16px 0;
+    font-size: 14px;
+    line-height: 1.6;
+}
+
+/* 6. Data tables. Scrolling belongs to the labelled region, not the page. */
+
+body:is(.bcc-admin, .bcc-admin-native) #wpbody-content .widefat {
+    border: 1px solid var(--bcc-border);
+    border-radius: var(--bcc-radius-md);
+    background: var(--bcc-bg-card);
+    box-shadow: var(--bcc-shadow-sm);
+    color: var(--bcc-text);
+}
+
+body:is(.bcc-admin, .bcc-admin-native) #wpbody-content .widefat :is(th, td) {
+    border-color: var(--bcc-border);
+    color: var(--bcc-text);
+    font-size: 14px;
+    line-height: 1.6;
+    overflow-wrap: anywhere;
+}
+
+body.bcc-admin #wpbody-content .widefat :is(th, td) {
+    padding: 14px 16px;
+}
+
+body:is(.bcc-admin, .bcc-admin-native) #wpbody-content .widefat :is(thead, tfoot) :is(th, td) {
+    background: var(--bcc-bg-raised);
+    color: var(--bcc-text-strong);
+    font-size: 13px;
+    font-weight: 600;
+}
+
+body:is(.bcc-admin, .bcc-admin-native) #wpbody-content .striped > tbody > :nth-child(odd),
+body:is(.bcc-admin, .bcc-admin-native) #wpbody-content ul.striped > :nth-child(odd),
+body:is(.bcc-admin, .bcc-admin-native) #wpbody-content .alternate {
+    background: var(--bcc-bg-input);
+}
+
+body:is(.bcc-admin, .bcc-admin-native) #wpbody-content .widefat tbody tr:hover {
+    background: var(--bcc-bg-card-hover);
+}
+
+body.bcc-admin .bcc-table-region {
+    box-sizing: border-box;
+    width: 100%;
+    min-width: 0;
+    max-width: 100%;
+    margin: 16px 0 0;
+    overflow-x: auto;
+    overscroll-behavior-x: contain;
+    border: 1px solid var(--bcc-border);
+    border-radius: var(--bcc-radius-md);
+    background: var(--bcc-bg-card);
+    scrollbar-color: var(--bcc-border-control) var(--bcc-bg-raised);
+}
+
+body.bcc-admin #wpbody-content .bcc-table-region > table {
+    width: 100%;
+    min-width: 100%;
+    margin: 0;
+    border: 0;
+    border-radius: 0;
+    box-shadow: none;
+    table-layout: auto;
+}
+
+body.bcc-admin .bcc-table-region > table > :is(thead, tfoot) th {
+    white-space: nowrap;
+}
+
+body.bcc-admin #wpbody-content .bcc-table-hint {
+    margin: 8px 0 16px;
+    color: var(--bcc-text-muted);
+    font-size: 12px;
+    line-height: 1.5;
+}
+
+body:is(.bcc-admin, .bcc-admin-native) #wpbody-content :is(.tablenav, .subsubsub) {
+    color: var(--bcc-text-secondary);
+    font-size: 13px;
+}
+
+body.bcc-admin #wpbody-content .tablenav {
+    height: auto;
+    min-height: 44px;
+    margin: 12px 0;
+}
+
+body.bcc-admin #wpbody-content .tablenav .actions {
+    padding-top: 4px;
+    padding-bottom: 4px;
+}
+
+body:is(.bcc-admin, .bcc-admin-native) #wpbody-content .subsubsub a {
+    display: inline-flex;
+    align-items: center;
+    min-height: 36px;
+}
+
+/* 7. Controls. All boundaries and focus indicators work without a glow. */
+
+body:is(.bcc-admin, .bcc-admin-native) #wpbody-content :is(.button, .button-secondary) {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    box-sizing: border-box;
+    min-height: 44px;
+    max-width: 100%;
+    padding: 9px 16px;
+    border: 1px solid var(--bcc-border-control);
+    border-radius: var(--bcc-radius-md);
+    background: var(--bcc-bg-input);
+    box-shadow: none;
+    color: var(--bcc-text-strong);
+    font-family: var(--bcc-font);
+    font-size: 14px;
+    font-weight: 600;
+    line-height: 1.5;
+    text-align: center;
+    text-decoration: none;
+    text-shadow: none;
+    vertical-align: middle;
+    white-space: normal;
+}
+
+body:is(.bcc-admin, .bcc-admin-native) #wpbody-content :is(.button, .button-secondary):hover {
+    border-color: var(--bcc-text-muted);
+    background: var(--bcc-bg-raised);
+    color: var(--bcc-text-strong);
+}
+
+/* Ink on safety orange is readable at control-text sizes. */
+body:is(.bcc-admin, .bcc-admin-native) #wpbody-content .button-primary {
+    border-color: var(--bcc-action-hover);
+    background: var(--bcc-action);
+    color: var(--bcc-text-strong);
+}
+
+body:is(.bcc-admin, .bcc-admin-native) #wpbody-content .button-primary:hover {
+    border-color: var(--bcc-action-hover);
+    background: var(--bcc-action-hover);
+    color: var(--bcc-text-strong);
+}
+
+body.bcc-admin #wpbody-content .button.bcc-btn-warning {
+    border-color: var(--bcc-warning);
+    background: var(--bcc-highlight);
+    color: var(--bcc-text-strong);
+}
+
+body.bcc-admin #wpbody-content .button.bcc-btn-warning:hover {
+    border-color: var(--bcc-warning);
+    background: var(--bcc-warning-bg);
+    color: var(--bcc-text-strong);
+}
+
+body.bcc-admin #wpbody-content .button.bcc-btn-danger,
+body.bcc-admin #wpbody-content .button.bcc-btn-danger:hover {
+    border-color: var(--bcc-danger);
+    background: var(--bcc-danger);
+    color: var(--bcc-text-inverse);
+}
+
+body:is(.bcc-admin, .bcc-admin-native) #wpbody-content :is(input[type="text"], input[type="number"], input[type="search"], input[type="url"], input[type="email"], input[type="password"], input[type="date"], input[type="datetime-local"], input[type="time"], select, textarea) {
+    box-sizing: border-box;
+    min-height: 44px;
+    max-width: 100%;
+    padding: 9px 12px;
+    border: 1px solid var(--bcc-border-control);
+    border-radius: var(--bcc-radius-md);
+    background-color: var(--bcc-bg-input);
+    color: var(--bcc-text-strong);
+    font-family: var(--bcc-font);
+    font-size: 14px;
+    line-height: 1.5;
+}
+
+body:is(.bcc-admin, .bcc-admin-native) #wpbody-content select {
+    padding-right: 30px;
+}
+
+body:is(.bcc-admin, .bcc-admin-native) #wpbody-content textarea {
+    width: 100%;
+    min-height: 112px;
+    resize: vertical;
+}
+
+body:is(.bcc-admin, .bcc-admin-native) #wpbody-content input::placeholder,
+body:is(.bcc-admin, .bcc-admin-native) #wpbody-content textarea::placeholder {
+    color: var(--bcc-text-muted);
+    opacity: 1;
+}
+
+body:is(.bcc-admin, .bcc-admin-native) #wpbody-content :is(input[type="checkbox"], input[type="radio"]) {
+    border-color: var(--bcc-border-control);
+    background-color: var(--bcc-bg-input);
+    color: var(--bcc-accent);
+    accent-color: var(--bcc-accent);
+}
+
+body:is(.bcc-admin, .bcc-admin-native) #wpbody-content :is(.widefat, .tablenav) .button,
+body.bcc-admin #wpbody-content .tablenav :is(input, select),
+body.bcc-admin #wpbody-content .button-small {
+    min-height: 36px;
+    padding-top: 6px;
+    padding-bottom: 6px;
+    font-size: 13px;
+}
+
+body:is(.bcc-admin, .bcc-admin-native) #wpbody-content :is(.button:disabled, .button.disabled, .button[aria-disabled="true"]) {
+    border-color: var(--bcc-border-strong);
+    background: var(--bcc-bg-raised);
+    color: var(--bcc-text-muted);
+    cursor: default;
+    opacity: 1;
+}
+
+body:is(.bcc-admin, .bcc-admin-native) #wpbody-content :is(input, select, textarea):disabled,
+body:is(.bcc-admin, .bcc-admin-native) #wpbody-content :is(input, textarea)[readonly] {
+    background-color: var(--bcc-bg-raised);
+    color: var(--bcc-text-secondary);
+    opacity: 1;
+}
+
+body:is(.bcc-admin, .bcc-admin-native) #wpbody-content [aria-invalid="true"] {
+    border-color: var(--bcc-danger);
+}
+
+body:is(.bcc-admin, .bcc-admin-native) #wpbody-content :is(a, button, input, select, textarea, summary, [tabindex]):focus-visible {
+    outline: 3px solid var(--bcc-accent);
+    outline-offset: 2px;
+    box-shadow: none;
+}
+
+body.bcc-admin #wpcontent .bcc-workspace-header :is(a, summary, input):focus-visible {
+    outline: 3px solid var(--bcc-accent);
+    outline-offset: 2px;
+    box-shadow: none;
+}
+
+body.bcc-admin #wpcontent .bcc-workspace-nav a:is([aria-current], .is-current):focus-visible {
+    outline-color: var(--bcc-highlight);
+    outline-offset: -4px;
+}
+
+body:is(.bcc-admin, .bcc-admin-native) #wpbody-content :is(.button-link-delete, .submitdelete),
+body:is(.bcc-admin, .bcc-admin-native) #wpbody-content :is(.button-link-delete, .submitdelete):hover {
+    color: var(--bcc-danger);
+}
+
+/* 8. Page tabs remain links and may wrap on small screens. */
+
+body:is(.bcc-admin, .bcc-admin-native) #wpbody-content :is(.nav-tab-wrapper, h2.nav-tab-wrapper) {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    margin: 16px 0 24px;
+    padding: 0 0 8px;
+    border-bottom: 1px solid var(--bcc-border-strong);
+}
+
+body:is(.bcc-admin, .bcc-admin-native) #wpbody-content .nav-tab {
+    display: inline-flex;
+    float: none;
+    align-items: center;
+    box-sizing: border-box;
+    min-height: 44px;
+    margin: 0;
+    padding: 9px 15px;
+    border: 1px solid var(--bcc-border);
+    border-radius: var(--bcc-radius-md);
+    background: var(--bcc-bg-raised);
+    color: var(--bcc-text-secondary);
+    font-size: 14px;
+    font-weight: 600;
+    line-height: 1.5;
+    white-space: normal;
+}
+
+body:is(.bcc-admin, .bcc-admin-native) #wpbody-content .nav-tab:hover {
     background: var(--bcc-bg-card-hover);
     color: var(--bcc-text-strong);
 }
 
-body.bcc-admin #wpbody-content .nav-tab-active,
-body.bcc-admin #wpbody-content .nav-tab-active:hover,
-body.bcc-admin #wpbody-content .nav-tab-active:focus {
-    background: var(--bcc-bg);
-    border-bottom-color: var(--bcc-bg);
-    color: var(--bcc-text-strong);
-    box-shadow: inset 0 3px 0 var(--bcc-action);
-}
-
-/* ── 6. Buttons + form controls ────────────────────────────────────────── */
-
-body.bcc-admin #wpbody-content .button,
-body.bcc-admin #wpbody-content .button-secondary {
-    background: var(--bcc-bg-card);
+body:is(.bcc-admin, .bcc-admin-native) #wpbody-content :is(.nav-tab-active, .nav-tab-active:hover) {
     border-color: var(--bcc-border-strong);
+    background: var(--bcc-bg-card);
+    box-shadow: inset 0 -3px 0 var(--bcc-action);
     color: var(--bcc-text-strong);
 }
 
-body.bcc-admin #wpbody-content .button:hover,
-body.bcc-admin #wpbody-content .button-secondary:hover {
-    background: var(--bcc-bg-raised);
-    border-color: var(--bcc-text-muted);
+/* 9. Notices: readable results; compact, unmistakable environment label. */
+
+body:is(.bcc-admin, .bcc-admin-native) #wpbody-content :is(.notice, div.updated, div.error) {
+    border: 1px solid var(--bcc-border);
+    border-left-width: 4px;
+    border-radius: var(--bcc-radius-md);
+    background: var(--bcc-bg-card);
+    box-shadow: none;
+    color: var(--bcc-text);
+}
+
+body:is(.bcc-admin, .bcc-admin-native) #wpbody-content :is(.notice-success, div.updated) {
+    border-left-color: var(--bcc-success);
+}
+
+body:is(.bcc-admin, .bcc-admin-native) #wpbody-content .notice-warning {
+    border-left-color: var(--bcc-warning);
+}
+
+body:is(.bcc-admin, .bcc-admin-native) #wpbody-content :is(.notice-error, div.error) {
+    border-left-color: var(--bcc-danger);
+}
+
+body:is(.bcc-admin, .bcc-admin-native) #wpbody-content .notice-info {
+    border-left-color: var(--bcc-info);
+}
+
+body.bcc-admin-shell #wpbody-content .bcc-env-banner {
+    display: inline-flex;
+    box-sizing: border-box;
+    max-width: calc(100% - 28px);
+    margin: 16px 28px 0 0;
+    padding: 6px 12px;
+    border: 1px solid var(--bcc-border-strong);
+    border-left: 4px solid var(--bcc-info);
+    border-radius: var(--bcc-radius-sm);
+    background: var(--bcc-info-bg);
+    box-shadow: none;
     color: var(--bcc-text-strong);
+    vertical-align: top;
 }
 
-/* Primary = safety orange with INK text (white on orange fails contrast). */
-body.bcc-admin #wpbody-content .button-primary {
-    background: var(--bcc-action);
-    border-color: var(--bcc-action-hover);
-    color: var(--bcc-text-strong);
-    text-shadow: none;
+body.bcc-admin-shell #wpbody-content .bcc-env-banner p {
+    margin: 0;
+    font-family: var(--bcc-font);
+    font-size: 12px;
+    line-height: 1.6;
+    overflow-wrap: anywhere;
 }
 
-body.bcc-admin #wpbody-content .button-primary:hover,
-body.bcc-admin #wpbody-content .button-primary:focus {
-    background: var(--bcc-action-hover);
-    border-color: var(--bcc-action-hover);
-    color: var(--bcc-text-strong);
+body.bcc-admin-shell #wpbody-content .bcc-env-banner strong {
+    font-weight: 700;
+    letter-spacing: 0.035em;
 }
 
-body.bcc-admin #wpbody-content .button:focus,
-body.bcc-admin #wpbody-content input:focus,
-body.bcc-admin #wpbody-content select:focus,
-body.bcc-admin #wpbody-content textarea:focus {
-    border-color: var(--bcc-border-focus);
-    box-shadow: var(--bcc-shadow-glow);
-    outline: none;
-}
-
-body.bcc-admin #wpbody-content .button-link-delete,
-body.bcc-admin #wpbody-content .submitdelete {
+body.bcc-admin-shell #wpbody-content .bcc-env-banner.notice-error {
+    border-color: var(--bcc-danger);
+    border-left-width: 4px;
+    background: var(--bcc-danger-bg);
     color: var(--bcc-danger);
 }
 
-body.bcc-admin #wpbody-content input[type="text"],
-body.bcc-admin #wpbody-content input[type="number"],
-body.bcc-admin #wpbody-content input[type="search"],
-body.bcc-admin #wpbody-content input[type="url"],
-body.bcc-admin #wpbody-content input[type="email"],
-body.bcc-admin #wpbody-content input[type="password"],
-body.bcc-admin #wpbody-content select,
-body.bcc-admin #wpbody-content textarea {
-    background-color: var(--bcc-bg-input);
-    border-color: var(--bcc-border-strong);
-    color: var(--bcc-text-strong);
+body.bcc-admin-shell #wpbody-content .bcc-env-banner.notice-warning {
+    border-color: var(--bcc-warning);
+    border-left-width: 4px;
+    background: var(--bcc-warning-bg);
+    color: var(--bcc-warning);
 }
 
-body.bcc-admin #wpbody-content .form-table th {
-    color: var(--bcc-text-strong);
-}
+/* 10. Existing shared status components. Never communicate by colour alone. */
 
-/* ── 7. Shared components ──────────────────────────────────────────────── */
-
-/* Status pill — markup from BCC\Core\Admin\AdminUi::badge(). */
 body.bcc-admin .bcc-badge {
     display: inline-block;
-    padding: 1px 9px;
+    padding: 2px 9px;
     border: 1px solid transparent;
     border-radius: var(--bcc-radius-pill);
     font-size: 12px;
     font-weight: 600;
     line-height: 1.6;
-    letter-spacing: 0.02em;
-    white-space: nowrap;
+    overflow-wrap: anywhere;
 }
 
-body.bcc-admin .bcc-badge--ok    { background: var(--bcc-success-bg); border-color: rgba(32, 121, 78, 0.35);  color: var(--bcc-success); }
-body.bcc-admin .bcc-badge--warn  { background: var(--bcc-warning-bg); border-color: rgba(138, 98, 0, 0.35);  color: var(--bcc-warning); }
-body.bcc-admin .bcc-badge--bad   { background: var(--bcc-danger-bg);  border-color: rgba(178, 58, 36, 0.35); color: var(--bcc-danger); }
-body.bcc-admin .bcc-badge--info  { background: var(--bcc-info-bg);    border-color: rgba(31, 95, 158, 0.35); color: var(--bcc-info); }
-body.bcc-admin .bcc-badge--muted { background: var(--bcc-bg-code);    border-color: var(--bcc-border);       color: var(--bcc-text-muted); }
+body.bcc-admin .bcc-badge--ok {
+    border-color: rgba(32, 121, 78, 0.35);
+    background: var(--bcc-success-bg);
+    color: var(--bcc-success);
+}
 
-/* Row tints for flagged table rows. */
-body.bcc-admin #wpbody-content tr.bcc-row--bad  > td { background: var(--bcc-danger-bg); }
-body.bcc-admin #wpbody-content tr.bcc-row--warn > td { background: var(--bcc-warning-bg); }
+body.bcc-admin .bcc-badge--warn {
+    border-color: rgba(138, 98, 0, 0.35);
+    background: var(--bcc-warning-bg);
+    color: var(--bcc-warning);
+}
 
-/* Big status banner (System Health header). */
+body.bcc-admin .bcc-badge--bad {
+    border-color: rgba(178, 58, 36, 0.35);
+    background: var(--bcc-danger-bg);
+    color: var(--bcc-danger);
+}
+
+body.bcc-admin .bcc-badge--info {
+    border-color: rgba(31, 95, 158, 0.35);
+    background: var(--bcc-info-bg);
+    color: var(--bcc-info);
+}
+
+body.bcc-admin .bcc-badge--muted {
+    border-color: var(--bcc-border);
+    background: var(--bcc-bg-code);
+    color: var(--bcc-text-secondary);
+}
+
+body.bcc-admin #wpbody-content tr.bcc-row--bad > td {
+    background: var(--bcc-danger-bg);
+}
+
+body.bcc-admin #wpbody-content tr.bcc-row--warn > td {
+    background: var(--bcc-warning-bg);
+}
+
 body.bcc-admin .bcc-status-banner {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
-    gap: 16px;
-    margin: 16px 0;
-    padding: 14px 20px;
+    gap: 12px 16px;
+    margin: 20px 0;
+    padding: 16px 20px;
     border: 1px solid var(--bcc-border);
-    border-left-width: 6px;
+    border-left-width: 4px;
     border-radius: var(--bcc-radius-md);
     background: var(--bcc-bg-card);
     color: var(--bcc-text-strong);
+    font-size: 14px;
+    overflow-wrap: anywhere;
 }
 
-body.bcc-admin .bcc-status-banner--ok  { border-left-color: var(--bcc-success); background: var(--bcc-success-bg); }
-body.bcc-admin .bcc-status-banner--bad { border-left-color: var(--bcc-danger);  background: var(--bcc-danger-bg); }
+body.bcc-admin .bcc-status-banner--ok {
+    border-left-color: var(--bcc-success);
+    background: var(--bcc-success-bg);
+}
 
-/* Section divider used between Developer panels. */
+body.bcc-admin .bcc-status-banner--bad {
+    border-left-color: var(--bcc-danger);
+    background: var(--bcc-danger-bg);
+}
+
 body.bcc-admin .bcc-section-title {
     margin-top: 32px;
     padding-top: 24px;
     border-top: 1px solid var(--bcc-border);
 }
 
-body.bcc-admin .bcc-muted { color: var(--bcc-text-muted); }
+body.bcc-admin .bcc-muted {
+    color: var(--bcc-text-muted);
+}
 
+/* 11. Dashboard launchpad: task links only, no invented metrics. */
+
+body:is(.bcc-admin, .bcc-admin-native) #wpbody-content .bcc-launchpad {
+    box-sizing: border-box;
+    min-width: 0;
+    margin: 0 0 24px;
+    padding: 24px;
+    border: 1px solid var(--bcc-border);
+    border-radius: var(--bcc-radius-lg);
+    background: var(--bcc-bg-card);
+    box-shadow: var(--bcc-shadow-sm);
+}
+
+body:is(.bcc-admin, .bcc-admin-native) #wpbody-content .bcc-launchpad > :first-child {
+    margin-top: 0;
+}
+
+body:is(.bcc-admin, .bcc-admin-native) .bcc-launchpad__grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 240px), 1fr));
+    gap: 16px;
+    margin-top: 20px;
+}
+
+body:is(.bcc-admin, .bcc-admin-native) .bcc-launchpad__group {
+    min-width: 0;
+    padding: 20px;
+    border: 1px solid var(--bcc-border);
+    border-radius: var(--bcc-radius-md);
+    background: var(--bcc-bg-input);
+}
+
+body:is(.bcc-admin, .bcc-admin-native) #wpbody-content .bcc-launchpad__group h3 {
+    margin: 0 0 12px;
+    color: var(--bcc-text-secondary);
+    font-size: 12px;
+    font-weight: 700;
+    letter-spacing: 0.055em;
+    text-transform: uppercase;
+}
+
+body:is(.bcc-admin, .bcc-admin-native) .bcc-launchpad__links {
+    margin: 0;
+    padding: 0;
+    list-style: none;
+}
+
+body:is(.bcc-admin, .bcc-admin-native) .bcc-launchpad__links li {
+    margin: 0;
+}
+
+body:is(.bcc-admin, .bcc-admin-native) #wpbody-content .bcc-launchpad__links a {
+    display: flex;
+    align-items: center;
+    box-sizing: border-box;
+    min-height: 44px;
+    padding: 8px 0;
+    border-top: 1px solid var(--bcc-border);
+    font-size: 14px;
+    font-weight: 600;
+    line-height: 1.5;
+    text-decoration: none;
+    overflow-wrap: anywhere;
+}
+
+body:is(.bcc-admin, .bcc-admin-native) .bcc-launchpad__links li:first-child a {
+    border-top: 0;
+}
+
+body:is(.bcc-admin, .bcc-admin-native) #wpbody-content .bcc-launchpad__links a:hover {
+    text-decoration: underline;
+}
+
+/* 12. Responsive content; WP still owns folded/menu-open positioning. */
+
+@media screen and (max-width: 782px) {
+    body:is(.bcc-admin, .bcc-admin-native) #wpcontent {
+        padding-left: 16px;
+    }
+
+    body:is(.bcc-admin, .bcc-admin-native) #wpbody-content > :is(.wrap, .bcc-admin-wrap),
+    body.bcc-admin #wpcontent .bcc-workspace-header {
+        margin: 16px 16px 0 0;
+    }
+
+    body.bcc-admin #wpcontent .bcc-workspace-header {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr) auto;
+        align-items: center;
+        gap: 12px;
+        padding: 16px;
+    }
+
+    body.bcc-admin .bcc-workspace-brand {
+        flex: 1 1 130px;
+        font-size: 16px;
+    }
+
+    body.bcc-admin .bcc-workspace-nav {
+        display: none;
+    }
+
+    body.bcc-admin .bcc-tool-switcher {
+        flex: 0 0 auto;
+        margin-left: auto;
+    }
+
+    body.bcc-admin .bcc-tool-switcher[open] {
+        grid-column: 1 / -1;
+        flex-basis: 100%;
+    }
+
+    body.bcc-admin .bcc-workspace-pages {
+        grid-column: 1 / -1;
+        flex-wrap: nowrap;
+        min-width: 0;
+        max-width: 100%;
+        padding: 8px 6px 6px;
+        overflow-x: auto;
+        overscroll-behavior-x: contain;
+        scroll-padding-inline: 6px;
+        scrollbar-color: var(--bcc-border-control) var(--bcc-bg-raised);
+    }
+
+    body.bcc-admin #wpcontent .bcc-workspace-pages a {
+        flex: 0 0 auto;
+        min-height: 44px;
+        padding: 8px 10px;
+        white-space: nowrap;
+    }
+
+    body.bcc-admin .bcc-tool-switcher__panel {
+        position: static;
+        width: 100%;
+        max-width: 100%;
+        max-height: 55vh;
+        margin-top: 10px;
+        box-shadow: none;
+    }
+
+    body.bcc-admin #wpbody-content :is(.card, .bcc-card, .bcc-panel),
+    body:is(.bcc-admin, .bcc-admin-native) #wpbody-content .bcc-launchpad {
+        padding: 20px;
+    }
+
+    body:is(.bcc-admin, .bcc-admin-native) #wpbody-content .form-table th {
+        width: auto;
+        padding: 16px 0 8px;
+    }
+
+    body:is(.bcc-admin, .bcc-admin-native) #wpbody-content .form-table td {
+        padding: 0 0 16px;
+    }
+
+    body.bcc-admin-shell #wpbody-content .bcc-env-banner {
+        max-width: calc(100% - 16px);
+        margin-right: 16px;
+    }
+}
+
+/* WordPress moves its 46px toolbar allowance onto #wpbody below 600px.
+   Our preceding workspace takes that allowance so the header is not covered. */
+@media screen and (max-width: 600px) {
+    body.bcc-admin #wpcontent .bcc-workspace-header {
+        margin-top: 62px;
+    }
+
+    body.bcc-admin .bcc-workspace-header ~ #wpbody {
+        padding-top: 0;
+    }
+}
+
+@media screen and (max-width: 480px) {
+    body.bcc-admin #wpbody-content :is(.card, .bcc-card, .bcc-panel),
+    body:is(.bcc-admin, .bcc-admin-native) #wpbody-content .bcc-launchpad {
+        padding: 16px;
+    }
+
+    body.bcc-admin .bcc-form-grid {
+        grid-template-columns: minmax(0, 1fr);
+        gap: 18px;
+    }
+
+    body.bcc-admin .bcc-toolbar {
+        padding: 12px;
+    }
+
+    body.bcc-admin .bcc-toolbar .bcc-field {
+        flex: 1 1 100%;
+    }
+
+    body.bcc-admin .bcc-form-actions > .button {
+        flex: 1 1 auto;
+    }
+
+    body.bcc-admin .bcc-launchpad__group {
+        padding: 16px;
+    }
+}
+
+/* Respect the user's motion preference, including decorative pseudo-elements. */
 @media (prefers-reduced-motion: reduce) {
-    body.bcc-admin * {
-        transition: none !important;
+    body.bcc-admin-shell *,
+    body.bcc-admin-shell *::before,
+    body.bcc-admin-shell *::after,
+    body.bcc-admin *,
+    body.bcc-admin *::before,
+    body.bcc-admin *::after {
         animation: none !important;
+        transition: none !important;
+        scroll-behavior: auto !important;
     }
 }

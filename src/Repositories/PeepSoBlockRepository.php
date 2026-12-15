@@ -230,24 +230,16 @@ final class PeepSoBlockRepository
         }
         $ids = array_slice(array_keys($unique), 0, 500);
 
-        global $wpdb;
-        $table = self::table();
-        $ph    = implode(',', array_fill(0, count($ids), '%d'));
-
         // Both directions in one query: rows where the viewer blocks a
         // candidate OR a candidate blocks the viewer. Explicit columns
         // so the direction can be folded back to "the other user".
-        $sql = $wpdb->prepare(
-            "SELECT blk_user_id, blk_blocked_id FROM {$table}
-              WHERE (blk_user_id = %d AND blk_blocked_id IN ({$ph}))
-                 OR (blk_blocked_id = %d AND blk_user_id IN ({$ph}))",
-            ...array_merge([$userId], $ids, [$userId], $ids)
-        );
+        $sql = self::mutualSetSql($userId, $ids);
 
-        if (!self::runProbe($sql)) {
+        if (!is_string($sql) || !self::runProbe($sql)) {
             return null;
         }
 
+        global $wpdb;
         // ⚠ The shape is DECLARED rather than left as bare `object`:
         // PHPStan rejects property access on an undeclared `object`, and
         // the original `get_results()` call only type-checked because the
@@ -266,6 +258,83 @@ final class PeepSoBlockRepository
             }
         }
         return $out;
+    }
+
+    /**
+     * Strict bounded mutual pairs for a required content-safety decision.
+     * The legacy reader above keeps its input and result semantics.
+     *
+     * @param list<int> $otherIds
+     * @return array<int,true>|null null means the whole batch is unresolved
+     */
+    public static function getMutuallyBlockedSetStrictOrUnknown(int $userId, array $otherIds): ?array
+    {
+        if ($userId <= 0 || count($otherIds) > 100
+            || array_filter($otherIds, static fn(mixed $id): bool => self::strictBlockId($id) !== $id) !== []) {
+            return null;
+        }
+        $ids = array_values(array_diff(array_unique($otherIds), [$userId]));
+        if ($ids === []) {
+            return [];
+        }
+        $maximum = 2 * count($ids);
+        $sql = self::mutualSetSql($userId, $ids, $maximum + 1);
+        if (!is_string($sql) || $sql === '') {
+            return null;
+        }
+        $rows = self::trustedRows($sql);
+        global $wpdb;
+        if ($rows === null || !is_array($wpdb->last_result) || count($rows) > $maximum) {
+            return null;
+        }
+        $out = [];
+        $pairs = [];
+        foreach ($rows as $row) {
+            $from = self::strictBlockId($row->blk_user_id ?? null);
+            $to = self::strictBlockId($row->blk_blocked_id ?? null);
+            if ($from === null || $to === null || $from === $to
+                || !(($from === $userId && in_array($to, $ids, true))
+                    || ($to === $userId && in_array($from, $ids, true)))) {
+                return null;
+            }
+            $key = $from . ':' . $to;
+            if (isset($pairs[$key])) {
+                return null;
+            }
+            $pairs[$key] = true;
+            $out[$from === $userId ? $to : $from] = true;
+        }
+        return $out;
+    }
+
+    /** @param non-empty-list<int> $ids */
+    private static function mutualSetSql(int $userId, array $ids, ?int $limit = null): ?string
+    {
+        global $wpdb;
+        $table = self::table();
+        $ph = implode(',', array_fill(0, count($ids), '%d'));
+        $tail = $limit === null ? '' : ' LIMIT %d';
+        $args = array_merge([$userId], $ids, [$userId], $ids);
+        if ($limit !== null) {
+            $args[] = $limit;
+        }
+        return $wpdb->prepare(
+            "SELECT blk_user_id, blk_blocked_id FROM {$table}
+              WHERE (blk_user_id = %d AND blk_blocked_id IN ({$ph}))
+                 OR (blk_blocked_id = %d AND blk_user_id IN ({$ph})){$tail}",
+            ...$args
+        );
+    }
+
+    private static function strictBlockId(mixed $raw): ?int
+    {
+        if (is_int($raw)) {
+            return $raw > 0 ? $raw : null;
+        }
+        if (!is_string($raw) || !ctype_digit($raw) || (string) (int) $raw !== $raw || (int) $raw <= 0) {
+            return null;
+        }
+        return (int) $raw;
     }
 
     /**

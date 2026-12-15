@@ -34,6 +34,36 @@ final class RequestContextTest extends TestCase
         self::assertSame('abc-123_DEF.456', RequestContext::requestId());
     }
 
+    public function testPreferredHeaderWinsOverLegacyHeader(): void
+    {
+        self::assertTrue(RequestContext::setRequestIdFromHeaders('preferred-123', 'legacy-456'));
+        self::assertSame('preferred-123', RequestContext::requestId());
+    }
+
+    public function testLegacyHeaderIsUsedWhenPreferredHeaderSanitisesToEmpty(): void
+    {
+        self::assertTrue(RequestContext::setRequestIdFromHeaders("\n\t <>", 'legacy-456'));
+        self::assertSame('legacy-456', RequestContext::requestId());
+    }
+
+    public function testPreferredHeaderIsSanitisedBeforeAdoption(): void
+    {
+        self::assertTrue(RequestContext::setRequestIdFromHeaders("pref erred!va\nlue", 'legacy-456'));
+        self::assertSame('preferredvalue', RequestContext::requestId());
+    }
+
+    public function testLegacyHeaderFallbackAppliesTheLengthCap(): void
+    {
+        self::assertTrue(RequestContext::setRequestIdFromHeaders('', str_repeat('b', 200)));
+        self::assertSame(64, strlen(RequestContext::requestId()));
+    }
+
+    public function testRejectsBothHeadersWhenTheySanitiseToEmpty(): void
+    {
+        self::assertFalse(RequestContext::setRequestIdFromHeaders("\n\t <>", ' < >'));
+        self::assertFalse(RequestContext::hasRequestId());
+    }
+
     public function testSanitisesUnsafeCharactersFromClientId(): void
     {
         // Control chars / spaces / newlines (log-injection vectors) are stripped.
