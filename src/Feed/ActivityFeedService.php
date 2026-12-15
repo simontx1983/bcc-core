@@ -918,7 +918,7 @@ final class ActivityFeedService
             ];
         }
 
-        if ($module === 'blog') {
+        if (self::isBlogModule($module)) {
             $postId = (int) $row->act_external_id;
             if ($postId <= 0) {
                 return ['excerpt' => ''];
