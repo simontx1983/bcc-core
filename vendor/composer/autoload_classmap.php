@@ -78,6 +78,7 @@ return array(
     'BCC\\Core\\NullServices\\NullWalletSignalWrite' => $baseDir . '/src/NullServices/NullWalletSignalWrite.php',
     'BCC\\Core\\Observability\\DegradationAlerter' => $baseDir . '/src/Observability/DegradationAlerter.php',
     'BCC\\Core\\Observability\\DegradationMetrics' => $baseDir . '/src/Observability/DegradationMetrics.php',
+    'BCC\\Core\\Observability\\ReadModelLag' => $baseDir . '/src/Observability/ReadModelLag.php',
     'BCC\\Core\\PeepSo\\OrphanedPostRepair' => $baseDir . '/src/PeepSo/OrphanedPostRepair.php',
     'BCC\\Core\\PeepSo\\PeepSo' => $baseDir . '/src/PeepSo/PeepSo.php',
     'BCC\\Core\\PeepSo\\PeepSoAddPostGuard' => $baseDir . '/src/PeepSo/PeepSoAddPostGuard.php',
