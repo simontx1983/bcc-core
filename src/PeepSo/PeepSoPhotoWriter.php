@@ -9,8 +9,7 @@
  *   - the peepso_activities insert (act_module_id stamped to 4 by the
  *     `peepso_activity_insert_data` filter when $_POST['type']==='photo')
  *   - image processing pipeline: EXIF orientation, resize, thumbnail
- *     variants ('s_s', 's_m', 's_l'), Imagick metadata strip, JPEG
- *     compression
+ *     variants ('s_s', 's_m', 's_l'), JPEG compression
  *   - peepso_photos row (pho_post_id + pho_owner_id + pho_album_id +
  *     pho_filesystem_name + pho_thumbs JSON)
  *   - Amazon S3 upload when configured (pho_token + pho_stored)
@@ -30,7 +29,9 @@
  * `PeepSoPhotosModel::save_images($files, $post_id, $act_id)`. So this
  * writer:
  *
- *   1. validates the file (mime via wp_check_filetype_and_ext, size cap)
+ *   1. validates the file (mime via wp_check_filetype_and_ext, size cap),
+ *      then turns it upright and removes embedded metadata in place
+ *      ({@see \BCC\Core\Media\ImageNormaliser})
  *   2. stages the file in PeepSo's per-user `tmp/` dir under a hash
  *      filename matching `upload_photo`'s convention
  *   3. for GIF: also drops the original .gif alongside the .jpg (mirrors
@@ -57,6 +58,8 @@
  */
 
 namespace BCC\Core\PeepSo;
+
+use BCC\Core\Media\ImageNormaliser;
 
 if (!defined('ABSPATH')) {
     exit;
@@ -91,6 +94,7 @@ final class PeepSoPhotoWriter
      *   - ['ok' => false, 'reason' => 'too_large']         exceeds MAX_BYTES
      *   - ['ok' => false, 'reason' => 'invalid_upload']    is_uploaded_file() false (suspicious path)
      *   - ['ok' => false, 'reason' => 'unsupported_mime']  not in ALLOWED_MIME_TYPES
+     *   - ['ok' => false, 'reason' => 'invalid_upload']    also: the picture cannot be read, is too large in pixels, or cannot be turned upright
      *   - ['ok' => false, 'reason' => 'tmp_unavailable']   tmp dir missing + un-creatable
      *   - ['ok' => false, 'reason' => 'persist_failed']    move_uploaded_file failed OR add_post returned 0/false OR resolve query came back empty
      *
@@ -165,6 +169,14 @@ final class PeepSoPhotoWriter
             return ['ok' => false, 'reason' => 'unsupported_mime'];
         }
         $isGif = ($mime === 'image/gif');
+
+        // Turn the photo upright and drop embedded metadata (location,
+        // camera, text blocks) before PeepSo stores it. Rewritten in place,
+        // so the file is still a PHP upload for move_uploaded_file() below.
+        // Fails closed: a picture that cannot be read or cleaned is refused.
+        if (!ImageNormaliser::normalise($sourceTmp)) {
+            return ['ok' => false, 'reason' => 'invalid_upload'];
+        }
 
         // ─── Stage in PeepSo's tmp dir ───────────────────────────────
         // PeepSo's save_images expects files in get_tmp_dir() under
