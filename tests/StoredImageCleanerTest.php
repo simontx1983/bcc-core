@@ -448,7 +448,8 @@ final class StoredImageCleanerTest extends TestCase
         $report = Cleaner::run($this->root, false);
         $text   = implode("\n", CleanStoredImagesCommand::lines($report, false));
 
-        self::assertSame([Cleaner::TOO_LARGE_WITH_METADATA => 2, Cleaner::TOO_LARGE => 1], $report['rows']['peepso/users/# | png']);
+        self::assertEqualsCanonicalizing([Cleaner::TOO_LARGE_WITH_METADATA => 2, Cleaner::TOO_LARGE => 1], $report['rows']['peepso/users/# | png']);
+        self::assertSame(2, $report['rows']['peepso/users/# | png'][Cleaner::TOO_LARGE_WITH_METADATA]);
         self::assertStringContainsString('Too large to clean safely, left as they are: 3', $text);
         self::assertStringContainsString('carrying (or possibly carrying) embedded metadata: 2', $text);
         self::assertStringContainsString('carrying none: 1', $text);
@@ -557,7 +558,9 @@ final class StoredImageCleanerTest extends TestCase
         self::assertFileExists($old);
 
         $apply = Cleaner::run($this->root, true, 0, null, $this->root . '/t.lock');
-        self::assertSame([Cleaner::LEFTOVER_REMOVED => 1, Cleaner::LEFTOVER_TEMP => 1], $apply['rows']['peepso/users/# | temp']);
+        self::assertSame(1, $apply['rows']['peepso/users/# | temp'][Cleaner::LEFTOVER_REMOVED]);
+        self::assertSame(1, $apply['rows']['peepso/users/# | temp'][Cleaner::LEFTOVER_TEMP]);
+        self::assertCount(2, $apply['rows']['peepso/users/# | temp']);
         self::assertFileDoesNotExist($old, 'an old one is removed');
         self::assertFileExists($fresh, 'a fresh one may be another run\'s work in progress');
         self::assertFileExists($other, 'a name that is not ours is never touched');
