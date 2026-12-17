@@ -88,6 +88,9 @@ final class ImageNormaliser
      */
     private const TURN_BYTES_PER_PIXEL = 8;
 
+    /** On top of the pixels and the file's own size: the encoder, the strings it builds, and what the request already holds. */
+    private const TURN_MARGIN = 8_388_608;
+
     /** JPEG and WebP quality of the one re-encode a turned photo gets. */
     public const ROTATED_JPEG_QUALITY = 92;
 
@@ -140,7 +143,7 @@ final class ImageNormaliser
 
         // A turned photo: the pixels have to move, then the result is rewritten again.
         if ($clean['orientation'] !== 1) {
-            $turned = self::turn($clean['bytes'], $clean['kind'], $clean['orientation'], $clean['animated'], $width * $height);
+            $turned = self::turn($clean['bytes'], $clean['kind'], $clean['orientation'], $clean['animated'], $width * $height, strlen($bytes));
             if ($turned === null) {
                 return false;
             }
@@ -161,14 +164,17 @@ final class ImageNormaliser
      * The lossless rewrite, on bytes.
      *
      * @param list<string>|null $injectIcc ICC segments to put back when the input lost its own (a re-encoded JPEG).
+     * @param bool $keepOrientation JPEG only: a file stored on its side keeps a one-tag Orientation block, so a
+     *                              stored file is cleaned without ever being turned (StoredImageCleaner). New
+     *                              uploads never use it: they are turned upright and carry no tag.
      * @return array{bytes: string, kind: string, orientation: int, icc: list<string>, animated: bool}|null null = unreadable or unknown
      */
-    public static function clean(string $bytes, ?array $injectIcc = null): ?array
+    public static function clean(string $bytes, ?array $injectIcc = null, bool $keepOrientation = false): ?array
     {
         $kind = self::kindOf($bytes);
 
         $result = match ($kind) {
-            self::KIND_JPEG => self::cleanJpeg($bytes, $injectIcc),
+            self::KIND_JPEG => self::cleanJpeg($bytes, $injectIcc, $keepOrientation),
             self::KIND_PNG  => self::cleanPng($bytes),
             self::KIND_WEBP => self::cleanWebp($bytes),
             self::KIND_GIF  => self::cleanGif($bytes),
@@ -187,7 +193,8 @@ final class ImageNormaliser
         ];
     }
 
-    private static function kindOf(string $b): ?string
+    /** 'jpeg', 'png', 'webp' or 'gif' by the file's first bytes (never by its name); null for anything else. */
+    public static function kindOf(string $b): ?string
     {
         if (strncmp($b, "\xFF\xD8\xFF", 3) === 0) {
             return self::KIND_JPEG;
@@ -216,7 +223,7 @@ final class ImageNormaliser
      * @param list<string>|null $injectIcc
      * @return array{bytes: string, orientation: int, icc: list<string>, animated: bool}|null
      */
-    private static function cleanJpeg(string $b, ?array $injectIcc): ?array
+    private static function cleanJpeg(string $b, ?array $injectIcc, bool $keepOrientation): ?array
     {
         $n = strlen($b);
         if ($n < 4) {
@@ -323,10 +330,15 @@ final class ImageNormaliser
             return null;
         }
 
-        // A re-encoded photo lost its colour profile: put the original's back.
+        // Straight after the JFIF header: a stored file's one-tag Orientation block, then (for a
+        // re-encoded photo that lost it) the original's colour profile.
+        $extra = $keepOrientation && $orientation !== 1 ? self::orientationSegment($orientation) : '';
         if ($icc === [] && $injectIcc !== null && $injectIcc !== []) {
-            $kept = substr($kept, 0, $jfifEnd) . implode('', $injectIcc) . substr($kept, $jfifEnd);
-            $icc = $injectIcc;
+            $extra .= implode('', $injectIcc);
+            $icc    = $injectIcc;
+        }
+        if ($extra !== '') {
+            $kept = substr($kept, 0, $jfifEnd) . $extra . substr($kept, $jfifEnd);
         }
 
         return [
@@ -335,6 +347,17 @@ final class ImageNormaliser
             'icc'         => $icc,
             'animated'    => false,
         ];
+    }
+
+    /** An APP1 segment holding exactly one EXIF tag: Orientation (little-endian TIFF, one entry, no next directory). */
+    private static function orientationSegment(int $orientation): string
+    {
+        $tiff = 'II*' . "\0" . pack('V', 8)
+            . pack('v', 1) . pack('vvV', 0x0112, 3, 1) . pack('v', $orientation) . "\0\0"
+            . pack('V', 0);
+        $payload = "Exif\0\0" . $tiff;
+
+        return "\xFF\xE1" . pack('n', strlen($payload) + 2) . $payload;
     }
 
     /** The orientation tag (0x0112) of a TIFF block, 1 when absent or unreadable. */
@@ -558,8 +581,10 @@ final class ImageNormaliser
                         $pos++;
                         break;
                     }
-                    $blocks[] = substr($b, $pos + 1, $size);
-                    $pos     += 1 + $size;
+                    if (count($blocks) < 2) {
+                        $blocks[] = substr($b, $pos + 1, $size); // only the first two are ever read
+                    }
+                    $pos += 1 + $size;
                 }
                 $out .= self::gifExtension($label, $blocks);
                 continue;
@@ -652,7 +677,7 @@ final class ImageNormaliser
      * Decode, turn upright, re-encode once.
      *
      */
-    private static function turn(string $bytes, string $kind, int $orientation, bool $animated, int $pixels): ?string
+    private static function turn(string $bytes, string $kind, int $orientation, bool $animated, int $pixels, int $fileSize): ?string
     {
         // An animation would flatten to one frame, and a GIF has no orientation to turn by.
         if ($animated || $kind === self::KIND_GIF) {
@@ -664,7 +689,7 @@ final class ImageNormaliser
         if (function_exists('wp_raise_memory_limit')) {
             wp_raise_memory_limit('image');
         }
-        if (!self::memoryFits($pixels * self::TURN_BYTES_PER_PIXEL)) {
+        if (!self::memoryFits($pixels * self::TURN_BYTES_PER_PIXEL + $fileSize + self::TURN_MARGIN)) {
             return null;
         }
 
@@ -682,7 +707,7 @@ final class ImageNormaliser
      * Whether $needed more bytes fit under the memory limit as it stands now.
      * An unlimited or unreadable limit counts as fitting.
      */
-    private static function memoryFits(int $needed): bool
+    public static function memoryFits(int $needed): bool
     {
         $raw = ini_get('memory_limit');
         if ($raw === false || $raw === '' || $raw === '-1') {

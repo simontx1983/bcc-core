@@ -528,6 +528,25 @@ final class ImageNormaliserTest extends TestCase
         self::assertStringNotContainsString('PAD!', $clean['bytes']);
     }
 
+    public function testAnExtensionOfManyTinyBlocksIsWalkedWithoutBeingCollected(): void
+    {
+        $head  = "GIF89a\x01\x00\x01\x00\x80\x00\x00\xFF\xFF\xFF\x00\x00\x00";
+        $image = "\x2C\x00\x00\x00\x00\x01\x00\x01\x00\x00\x02\x02\x44\x01\x00";
+        // A comment of 300,000 one-byte sub-blocks.
+        $comment = "\x21\xFE" . str_repeat("\x01A", 300_000) . "\x00";
+        $in      = $head . $comment . $image . "\x3B";
+
+        gc_collect_cycles();
+        memory_reset_peak_usage();
+        $base  = memory_get_peak_usage();
+        $clean = ImageNormaliser::clean($in);
+        $extra = memory_get_peak_usage() - $base;
+
+        self::assertNotNull($clean);
+        self::assertSame($head . $image . "\x3B", $clean['bytes']);
+        self::assertLessThan(3 * 1024 * 1024, $extra, 'the sub-blocks are not held in a list');
+    }
+
     public function testAGifBlockTooShortToBeEitherIsDropped(): void
     {
         $head  = "GIF89a\x01\x00\x01\x00\x80\x00\x00\xFF\xFF\xFF\x00\x00\x00";
@@ -704,6 +723,10 @@ final class ImageNormaliserTest extends TestCase
             ini_set('memory_limit', (string) (memory_get_usage() + 8 * 1024 * 1024));
             self::assertFalse(ImageNormaliser::normalise($path), 'refused cleanly');
             self::assertSame($with, file_get_contents($path), 'and the file is as it came');
+
+            // The file's size and a fixed margin count too: 24 MB of pixels fit in 28 MB free, 24 MB + the margin do not.
+            ini_set('memory_limit', (string) (memory_get_usage() + 28 * 1024 * 1024));
+            self::assertFalse(ImageNormaliser::normalise($path), 'the margin is part of the need');
 
             // Control: with room, the same file turns.
             ini_set('memory_limit', (string) (memory_get_usage() + 400 * 1024 * 1024));
