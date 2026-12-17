@@ -93,7 +93,7 @@ final class ImageNormaliser
         }
 
         $bytes = @file_get_contents($path);
-        if (!is_string($bytes) || $bytes === '') {
+        if (!is_string($bytes)) {
             return false;
         }
 
