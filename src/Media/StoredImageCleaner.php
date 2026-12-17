@@ -92,7 +92,7 @@ final class StoredImageCleaner
     /** True when old and new pixels can be compared on this host (GD or Imagick). */
     public static function canComparePixels(): bool
     {
-        return (function_exists('imagecreatefromstring') && function_exists('imagegd')) || class_exists('\Imagick');
+        return (function_exists('imagecreatefromstring') && function_exists('imagepng')) || class_exists('\Imagick');
     }
 
     /**
@@ -246,13 +246,15 @@ final class StoredImageCleaner
                 // fall through to GD
             }
         }
-        if (function_exists('imagecreatefromstring') && function_exists('imagegd')) {
+        if (function_exists('imagecreatefromstring') && function_exists('imagepng')) {
             $image = @imagecreatefromstring($bytes);
             if ($image === false) {
                 return null;
             }
+            // An uncompressed PNG of the decoded pixels (alpha kept): equal pixels give equal bytes.
+            imagesavealpha($image, true);
             ob_start();
-            $ok  = imagegd($image);
+            $ok  = imagepng($image, null, 0);
             $raw = (string) ob_get_clean();
             unset($image);
 

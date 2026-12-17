@@ -103,8 +103,9 @@ final class StoredImageCleanerTest extends TestCase
     {
         $image = imagecreatefromstring($jpeg);
         self::assertNotFalse($image);
+        imagesavealpha($image, true);
         ob_start();
-        imagegd($image);
+        imagepng($image, null, 0);
 
         return (string) ob_get_clean();
     }
