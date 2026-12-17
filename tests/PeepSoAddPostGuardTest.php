@@ -545,12 +545,15 @@ final class PeepSoAddPostGuardTest extends TestCase
         self::assertTrue(mkdir($dir));
         $GLOBALS['__photo_tmp_dir'] = $dir;
         $source = $dir . DIRECTORY_SEPARATOR . 'upload.jpg';
-        file_put_contents($source, 'jpeg bytes');
+        // A real (8x8) JPEG: the photo writer now rewrites the upload and refuses bytes it cannot read.
+        $jpeg = base64_decode('/9j/4AAQSkZJRgABAQEAYABgAAD/2wBDAAYEBAUEBAYFBQUGBgYHCQ4JCQgICRINDQoOFRIWFhUSFBQXGiEcFxgfGRQUHScdHyIjJSUlFhwpLCgkKyEkJST/2wBDAQYGBgkICREJCREkGBQYJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCT/wAARCAAIAAgDASIAAhEBAxEB/8QAFQABAQAAAAAAAAAAAAAAAAAAAAb/xAAUEAEAAAAAAAAAAAAAAAAAAAAA/8QAFAEBAAAAAAAAAAAAAAAAAAAAB//EABQRAQAAAAAAAAAAAAAAAAAAAAD/2gAMAwEAAhEDEQA/AJQAnix//9k=', true);
+        self::assertIsString($jpeg);
+        file_put_contents($source, $jpeg);
 
         try {
             return PeepSoPhotoWriter::createSelfPhotoPost(
                 self::AUTHOR,
-                ['error' => UPLOAD_ERR_OK, 'tmp_name' => $source, 'size' => 10, 'name' => 'upload.jpg'],
+                ['error' => UPLOAD_ERR_OK, 'tmp_name' => $source, 'size' => strlen($jpeg), 'name' => 'upload.jpg'],
                 'cap',
                 1234,
                 'members_only'
