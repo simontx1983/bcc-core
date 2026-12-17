@@ -24,6 +24,9 @@
  *  - Pixels are checked from the header BEFORE any decode: at most
  *    MAX_PIXELS (24,000,000) and MAX_SIDE (10,000) on a side, the same figures
  *    every upload route already enforces.
+ *  - A GIF's frames are checked as the file is read: each frame within MAX_SIDE
+ *    and MAX_PIXELS, placed inside the screen, and all frames together within
+ *    MAX_GIF_TOTAL_PIXELS.
  *  - The only lossy step is the re-encode of a turned photo: JPEG quality
  *    ROTATED_JPEG_QUALITY (92), WebP the same; PNG is lossless.
  *  - The colour profile (ICC) is KEPT: it describes colours, not the person or
@@ -56,6 +59,15 @@ final class ImageNormaliser
 
     /** Longest side allowed, in pixels. */
     public const MAX_SIDE = 10_000;
+
+    /**
+     * The most pixels an animated GIF may hold across ALL its frames. A GIF's
+     * header gives only the screen; each frame carries its own size, so the sum
+     * is what a later decode could be asked to hold. An ordinary animation from
+     * a GIF picker (a few hundred frames of a few hundred pixels a side) is far
+     * under it.
+     */
+    public const MAX_GIF_TOTAL_PIXELS = 100_000_000;
 
     /** JPEG and WebP quality of the one re-encode a turned photo gets. */
     public const ROTATED_JPEG_QUALITY = 92;
@@ -242,8 +254,9 @@ final class ImageNormaliser
             } elseif ($marker === 0xE2 && strncmp($payload, "ICC_PROFILE\0", 12) === 0 && strlen($payload) > 14) {
                 $keep  = "\xFF\xE2" . pack('n', $len) . $payload;
                 $icc[] = $keep;
-            } elseif ($marker === 0xEE && strncmp($payload, 'Adobe', 5) === 0) {
-                $keep = "\xFF\xEE" . pack('n', $len) . $payload;
+            } elseif ($marker === 0xEE && strncmp($payload, 'Adobe', 5) === 0 && strlen($payload) >= 12) {
+                // Adobe's colour-transform marker at its fixed 12 bytes; anything after them is dropped.
+                $keep = "\xFF\xEE" . pack('n', 14) . substr($payload, 0, 12);
             }
 
             if ($marker === 0xDA) {
@@ -472,8 +485,11 @@ final class ImageNormaliser
         if ($n < 13) {
             return null;
         }
-        $flags = ord($b[10]);
-        $pos   = 13;
+        $screenW = self::uint('v', substr($b, 6, 2));
+        $screenH = self::uint('v', substr($b, 8, 2));
+        $budget  = 0;
+        $flags   = ord($b[10]);
+        $pos     = 13;
         if (($flags & 0x80) !== 0) {
             $pos += 3 * (1 << (($flags & 0x07) + 1));
         }
@@ -497,39 +513,46 @@ final class ImageNormaliser
                 if ($pos + 2 > $n) {
                     return null;
                 }
-                $label = ord($b[$pos + 1]);
-                $start = $pos;
-                $pos  += 2;
-                $first = true;
-                $id    = '';
+                $label  = ord($b[$pos + 1]);
+                $pos   += 2;
+                $blocks = [];
                 while (true) { // sub-blocks up to a zero-length terminator
                     if ($pos >= $n) {
                         return null;
                     }
                     $size = ord($b[$pos]);
-                    if ($first) {
-                        $id = substr($b, $pos + 1, $size);
-                    }
-                    $first = false;
-                    $pos  += 1 + $size;
-                    if ($pos > $n) {
+                    if ($pos + 1 + $size > $n) {
                         return null;
                     }
                     if ($size === 0) {
+                        $pos++;
                         break;
                     }
+                    $blocks[] = substr($b, $pos + 1, $size);
+                    $pos     += 1 + $size;
                 }
-                $keep = $label === 0xF9
-                    || ($label === 0xFF && ($id === 'NETSCAPE2.0' || $id === 'ANIMEXTS1.0'));
-                if ($keep) {
-                    $out .= substr($b, $start, $pos - $start);
-                }
+                $out .= self::gifExtension($label, $blocks);
                 continue;
             }
 
             if ($intro === 0x2C) { // image descriptor
                 if ($pos + 10 > $n) {
                     return null;
+                }
+                $left   = self::uint('v', substr($b, $pos + 1, 2));
+                $top    = self::uint('v', substr($b, $pos + 3, 2));
+                $fw     = self::uint('v', substr($b, $pos + 5, 2));
+                $fh     = self::uint('v', substr($b, $pos + 7, 2));
+                $budget += $fw * $fh;
+                if (
+                    $fw > self::MAX_SIDE
+                    || $fh > self::MAX_SIDE
+                    || $fw * $fh > self::MAX_PIXELS
+                    || $left + $fw > $screenW
+                    || $top + $fh > $screenH
+                    || $budget > self::MAX_GIF_TOTAL_PIXELS
+                ) {
+                    return null; // a frame the screen does not account for, or more than the limits allow
                 }
                 $local = ord($b[$pos + 9]);
                 $start = $pos;
@@ -562,6 +585,37 @@ final class ImageNormaliser
         return $sawEnd && $sawImage ? ['bytes' => $out, 'orientation' => 1, 'icc' => [], 'animated' => true] : null;
     }
 
+    /**
+     * The one extension block a GIF keeps, rebuilt at its fixed size: the
+     * graphic control (4 bytes: flags, delay, transparent index) and the loop
+     * count (the application id and the 3-byte "1, count" block). Bytes past
+     * those sizes are dropped, and a block that is too short to be either is
+     * dropped whole. Every other extension (comment, plain text, XMP, any other
+     * application) yields ''.
+     *
+     * @param list<string> $blocks the extension's data sub-blocks, terminator excluded
+     */
+    private static function gifExtension(int $label, array $blocks): string
+    {
+        $first = $blocks[0] ?? '';
+
+        if ($label === 0xF9 && strlen($first) >= 4) {
+            return "\x21\xF9\x04" . substr($first, 0, 4) . "\0";
+        }
+
+        if (
+            $label === 0xFF
+            && ($first === 'NETSCAPE2.0' || $first === 'ANIMEXTS1.0')
+            && isset($blocks[1])
+            && strlen($blocks[1]) >= 3
+            && $blocks[1][0] === "\x01"
+        ) {
+            return "\x21\xFF\x0B" . $first . "\x03" . substr($blocks[1], 0, 3) . "\0";
+        }
+
+        return '';
+    }
+
     // ── Turning a photo stored on its side ─────────────────────────────
 
     /**
@@ -573,6 +627,12 @@ final class ImageNormaliser
         // An animation would flatten to one frame, and a GIF has no orientation to turn by.
         if ($animated || $kind === self::KIND_GIF) {
             return null;
+        }
+
+        // A decode of a large photo holds the picture and its turned copy; ask for
+        // the room WordPress itself asks for before editing an image.
+        if (function_exists('wp_raise_memory_limit')) {
+            wp_raise_memory_limit('image');
         }
 
         if (function_exists('imagecreatefromstring') && function_exists('imagerotate')) {

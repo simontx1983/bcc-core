@@ -375,6 +375,195 @@ final class ImageNormaliserTest extends TestCase
         self::assertStringNotContainsString('XMP Data', $clean['bytes']);
     }
 
+
+    // ── GIF: every frame is held to the limits ─────────────────────────
+
+    /**
+     * A GIF of $screenW x $screenH whose frames are [left, top, width, height].
+     * The picture data is a stub: the frame's own header is what the limits read.
+     *
+     * @param list<array{int, int, int, int}> $frames
+     */
+    private static function gifFrames(int $screenW, int $screenH, array $frames): string
+    {
+        $out = "GIF89a" . pack('vv', $screenW, $screenH) . "\x80\x00\x00\xFF\xFF\xFF\x00\x00\x00"
+            . "\x21\xFF\x0BNETSCAPE2.0\x03\x01\x00\x00\x00";
+        foreach ($frames as [$left, $top, $w, $h]) {
+            $out .= "\x21\xF9\x04\x00\x0A\x00\x00\x00"
+                . "\x2C" . pack('vvvv', $left, $top, $w, $h) . "\x00\x02\x02\x44\x01\x00";
+        }
+
+        return $out . "\x3B";
+    }
+
+    public function testAFrameLargerThanItsSmallScreenIsRefused(): void
+    {
+        // The screen says 10x10 (what getimagesize() reports); the frame says 9,000 x 9,000.
+        self::assertNull(ImageNormaliser::clean(self::gifFrames(10, 10, [[0, 0, 9000, 9000]])));
+    }
+
+    /** @return array<string, array{int, int, list<array{int, int, int, int}>}> */
+    public static function framesOverTheLimitsProvider(): array
+    {
+        return [
+            'a frame longer than a side may be'     => [12000, 100, [[0, 0, 11000, 1]]],
+            'a frame over the pixel limit'          => [9000, 9000, [[0, 0, 9000, 9000]]],
+            'a frame hanging out to the right'      => [10, 10, [[5, 0, 10, 10]]],
+            'a frame hanging out below'             => [10, 10, [[0, 5, 10, 10]]],
+            'a later frame bigger than the screen'  => [100, 100, [[0, 0, 100, 100], [0, 0, 100, 100], [0, 0, 5000, 5000]]],
+        ];
+    }
+
+    /** @param list<array{int, int, int, int}> $frames */
+    #[DataProvider('framesOverTheLimitsProvider')]
+    public function testAFrameOverTheLimitsIsRefused(int $screenW, int $screenH, array $frames): void
+    {
+        self::assertNull(ImageNormaliser::clean(self::gifFrames($screenW, $screenH, $frames)));
+    }
+
+    public function testManyFramesAreHeldToOneTotalBudget(): void
+    {
+        $each = ImageNormaliser::MAX_GIF_TOTAL_PIXELS / 25; // 4,000,000: a 2000x2000 frame
+        self::assertSame(4_000_000, $each);
+        $frame = [0, 0, 2000, 2000];
+
+        // Exactly the budget passes (25 frames); one frame more is refused.
+        self::assertNotNull(ImageNormaliser::clean(self::gifFrames(2000, 2000, array_fill(0, 25, $frame))));
+        self::assertNull(ImageNormaliser::clean(self::gifFrames(2000, 2000, array_fill(0, 26, $frame))));
+    }
+
+    public function testTheFileRoutePathRefusesAnOverBudgetGifAndStoresNothingDifferent(): void
+    {
+        $bytes = self::gifFrames(10, 10, [[0, 0, 9000, 9000]]);
+        $path  = $this->tempFile($bytes);
+
+        self::assertFalse(ImageNormaliser::normalise($path));
+        self::assertSame($bytes, file_get_contents($path), 'a refused file is left as it came');
+    }
+
+    /** @return array<string, array{int, int, int}> screen width, height, frames */
+    public static function ordinaryAnimationsProvider(): array
+    {
+        return [
+            'a reaction clip, 480x270, 200 frames' => [480, 270, 200],
+            'a sticker, 512x512, 90 frames'        => [512, 512, 90],
+            'a meme, 500x500, 60 frames'           => [500, 500, 60],
+            'a small loop, 320x180, 300 frames'    => [320, 180, 300],
+            'a long clip, 498x280, 400 frames'     => [498, 280, 400],
+        ];
+    }
+
+    #[DataProvider('ordinaryAnimationsProvider')]
+    public function testOrdinaryAnimationsFromAGifPickerStillPass(int $w, int $h, int $count): void
+    {
+        $bytes = self::gifFrames($w, $h, array_fill(0, $count, [0, 0, $w, $h]));
+        $path  = $this->tempFile($bytes);
+
+        self::assertTrue(ImageNormaliser::normalise($path));
+        self::assertSame($bytes, file_get_contents($path), 'an already-clean animation is not changed by a byte');
+    }
+
+    #[RequiresPhpExtension('imagick')]
+    public function testARealAnimatedGifSurvivesFrameForFrame(): void
+    {
+        $gif = new \Imagick();
+        $gif->setFormat('gif');
+        foreach ([[255, 0, 0], [0, 255, 0], [0, 0, 255], [255, 255, 0]] as $i => [$r, $g, $b]) {
+            $frame = new \Imagick();
+            $frame->newImage(240, 135, new \ImagickPixel(sprintf('rgb(%d,%d,%d)', $r, $g, $b)));
+            $frame->setImageFormat('gif');
+            $frame->setImageDelay(8);
+            $gif->addImage($frame);
+        }
+        $gif->setImageIterations(0);
+        $bytes = $gif->getImagesBlob();
+        self::assertNotSame('', $bytes);
+        $path = $this->tempFile($bytes);
+
+        self::assertTrue(ImageNormaliser::normalise($path));
+
+        $after = new \Imagick();
+        $after->readImageBlob((string) file_get_contents($path));
+        self::assertSame(4, $after->getNumberImages(), 'every frame is still there');
+        $after = $after->coalesceImages();
+        $after->setIteratorIndex(2);
+        $px = $after->getImagePixelColor(10, 10)->getColor();
+        self::assertSame([0, 0, 255], [$px['r'], $px['g'], $px['b']], 'and the third frame is still blue');
+    }
+
+    public function testATurnAsksWordPressForTheImageMemoryLimitFirstAndAnUprightPhotoDoesNot(): void
+    {
+        if (!extension_loaded('gd') && !extension_loaded('imagick')) {
+            self::markTestSkipped('needs an image library to turn a photo');
+        }
+        $GLOBALS['__bcc_raised'] = [];
+        if (!function_exists('wp_raise_memory_limit')) {
+            eval('function wp_raise_memory_limit($context = "admin") { $GLOBALS["__bcc_raised"][] = $context; return false; }');
+        }
+
+        self::assertTrue(ImageNormaliser::normalise($this->tempFile(self::jpegWithMetadata(1))));
+        self::assertSame([], $GLOBALS['__bcc_raised'], 'an upright photo is never decoded, so no memory is asked for');
+
+        self::assertTrue(ImageNormaliser::normalise($this->tempFile(self::quadJpeg(6))));
+        self::assertSame(['image'], $GLOBALS['__bcc_raised']);
+    }
+
+    // ── fixed sizes: an extension or marker keeps no more than its own bytes ──
+
+    public function testAGifGraphicControlAndLoopBlockAreHeldToTheirFixedSizes(): void
+    {
+        $head = "GIF89a\x01\x00\x01\x00\x80\x00\x00\xFF\xFF\xFF\x00\x00\x00";
+        $image = "\x2C\x00\x00\x00\x00\x01\x00\x01\x00\x00\x02\x02\x44\x01\x00";
+        // GCE with 3 extra bytes and a loop block with an extra second sub-block and a long first one.
+        $gce  = "\x21\xF9\x0A\x00\x0A\x00\x00" . "SECRET" . "\x00";
+        $loop = "\x21\xFF\x0BNETSCAPE2.0\x07\x01\x00\x00" . "LEAK" . "\x04PAD!\x00";
+        $in   = $head . $loop . $gce . $image . "\x3B";
+
+        $clean = ImageNormaliser::clean($in);
+
+        self::assertNotNull($clean);
+        self::assertSame(self::gif(false), $clean['bytes']);
+        self::assertStringNotContainsString('SECRET', $clean['bytes']);
+        self::assertStringNotContainsString('LEAK', $clean['bytes']);
+        self::assertStringNotContainsString('PAD!', $clean['bytes']);
+    }
+
+    public function testAGifBlockTooShortToBeEitherIsDropped(): void
+    {
+        $head  = "GIF89a\x01\x00\x01\x00\x80\x00\x00\xFF\xFF\xFF\x00\x00\x00";
+        $image = "\x2C\x00\x00\x00\x00\x01\x00\x01\x00\x00\x02\x02\x44\x01\x00";
+        $in    = $head . "\x21\xF9\x02\x00\x0A\x00" . "\x21\xFF\x0BNETSCAPE2.0\x00" . $image . "\x3B";
+
+        $clean = ImageNormaliser::clean($in);
+
+        self::assertNotNull($clean);
+        self::assertSame($head . $image . "\x3B", $clean['bytes']);
+    }
+
+    public function testAJpegAdobeMarkerIsKeptAtItsFixedTwelveBytes(): void
+    {
+        $base  = self::baseJpeg();
+        $adobe = 'Adobe' . "\x00\x64\x00\x00\x00\x00" . "\x01";
+        $with  = "\xFF\xD8" . self::segment(0xEE, $adobe . 'TRAILING-LEAK') . substr($base, 2);
+
+        $clean = ImageNormaliser::clean($with);
+
+        self::assertNotNull($clean);
+        self::assertStringContainsString("\xFF\xEE\x00\x0E" . $adobe, $clean['bytes'], 'the transform marker stays, at 12 bytes');
+        self::assertStringNotContainsString('TRAILING-LEAK', $clean['bytes']);
+    }
+
+    public function testAnAdobeMarkerTooShortToCarryATransformIsDropped(): void
+    {
+        $base = self::baseJpeg();
+        $with = "\xFF\xD8" . self::segment(0xEE, 'Adobe') . substr($base, 2);
+
+        $clean = ImageNormaliser::clean($with);
+
+        self::assertNotNull($clean);
+        self::assertStringNotContainsString('Adobe', $clean['bytes']);
+    }
+
     // ── every route's allowed type goes through the same rewrite ───────
 
     /** @return array<string, array{callable(): string}> */
