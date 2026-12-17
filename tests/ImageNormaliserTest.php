@@ -314,7 +314,9 @@ final class ImageNormaliserTest extends TestCase
             return substr($base, 0, $sof + 5) . pack('nn', $h, $w) . substr($base, $sof + 9);
         };
 
-        self::assertFalse(ImageNormaliser::normalise($this->tempFile($with(10_001, 10))), 'side over 10,000');
+        self::assertFalse(ImageNormaliser::normalise($this->tempFile($with(10_001, 10))), 'height over 10,000');
+        self::assertFalse(ImageNormaliser::normalise($this->tempFile($with(10, 10_001))), 'width over 10,000');
+        self::assertTrue(ImageNormaliser::normalise($this->tempFile($with(10, 10_000))), '10,000 on a side is allowed');
         self::assertFalse(ImageNormaliser::normalise($this->tempFile($with(5_000, 5_000))), '25,000,000 pixels is over 24,000,000');
         self::assertTrue(ImageNormaliser::normalise($this->tempFile($with(4_000, 6_000))), '24,000,000 pixels is allowed');
         self::assertSame(24_000_000, ImageNormaliser::MAX_PIXELS);
@@ -464,30 +466,111 @@ final class ImageNormaliserTest extends TestCase
         self::assertSame(1, $clean['orientation'], 'the tag is gone, so the pixels carry the turn');
     }
 
-    #[RequiresPhpExtension('gd')]
-    public function testAQuarterTurnPutsTheMarkersWhereTheEyeExpectsThem(): void
+    /** A 16x8 JPEG in four flat colours (top-left red, top-right green, bottom-left blue, bottom-right yellow), tagged $orientation. */
+    private static function quadJpeg(int $orientation): string
     {
-        // Stored 16x8: white top-left, black bottom-right. Orientation 6 means "turn 90 degrees clockwise to view":
-        // the white block ends top-RIGHT and the black one bottom-LEFT.
-        $path = $this->tempFile(self::wideJpeg(6));
-        self::assertTrue(ImageNormaliser::normalise($path));
-        $im = imagecreatefromstring((string) file_get_contents($path));
-        self::assertNotFalse($im);
-        $w = imagesx($im);
-        $h = imagesy($im);
-        $red = static fn (int $x, int $y): int => (imagecolorat($im, $x, $y) >> 16) & 255;
-        self::assertGreaterThan(200, $red($w - 2, 1), 'white block top-right');
-        self::assertLessThan(60, $red(1, $h - 2), 'black block bottom-left');
+        $im = imagecreatetruecolor(16, 8);
+        foreach ([[0, 0, 7, 3, [255, 0, 0]], [8, 0, 15, 3, [0, 255, 0]], [0, 4, 7, 7, [0, 0, 255]], [8, 4, 15, 7, [255, 255, 0]]] as [$x1, $y1, $x2, $y2, $rgb]) {
+            $c = imagecolorallocate($im, $rgb[0], $rgb[1], $rgb[2]);
+            self::assertNotFalse($c);
+            imagefilledrectangle($im, $x1, $y1, $x2, $y2, $c);
+        }
+        ob_start();
+        imagejpeg($im, null, 100);
+        $jpeg = (string) ob_get_clean();
 
-        // Orientation 8 is the other way: white bottom-left, black top-right.
-        $path = $this->tempFile(self::wideJpeg(8));
-        self::assertTrue(ImageNormaliser::normalise($path));
-        $im = imagecreatefromstring((string) file_get_contents($path));
+        return "\xFF\xD8" . self::segment(0xE1, "Exif\0\0" . self::exifTiff($orientation)) . substr($jpeg, 2);
+    }
+
+    /** The colour of the stored 16x8 picture at (x, y). @return array{int, int, int} */
+    private static function quadColour(int $x, int $y): array
+    {
+        return [[[255, 0, 0], [0, 255, 0]], [[0, 0, 255], [255, 255, 0]]][$y >= 4 ? 1 : 0][$x >= 8 ? 1 : 0];
+    }
+
+    /**
+     * Where the eye wants each pixel: the upright picture U(x, y) is the stored picture S read at the point the
+     * EXIF orientation table gives. Checks the middle of each quarter of the upright picture.
+     */
+    private static function assertUpright(string $bytes, int $orientation): void
+    {
+        $im = imagecreatefromstring($bytes);
         self::assertNotFalse($im);
-        $w = imagesx($im);
-        $h = imagesy($im);
-        self::assertGreaterThan(200, ((imagecolorat($im, 1, $h - 2) >> 16) & 255), 'white block bottom-left');
-        self::assertLessThan(60, ((imagecolorat($im, $w - 2, 1) >> 16) & 255), 'black block top-right');
+        $uw = imagesx($im);
+        $uh = imagesy($im);
+        $w  = 16;
+        $h  = 8;
+        self::assertSame($orientation >= 5 ? [8, 16] : [16, 8], [$uw, $uh], "orientation $orientation size");
+
+        foreach ([[1, 1], [3, 1], [1, 3], [3, 3]] as [$qx, $qy]) {
+            $x = intdiv($uw * $qx, 4);
+            $y = intdiv($uh * $qy, 4);
+            [$sx, $sy] = match ($orientation) {
+                1       => [$x, $y],
+                2       => [$w - 1 - $x, $y],
+                3       => [$w - 1 - $x, $h - 1 - $y],
+                4       => [$x, $h - 1 - $y],
+                5       => [$y, $x],
+                6       => [$y, $h - 1 - $x],
+                7       => [$w - 1 - $y, $h - 1 - $x],
+                default => [$w - 1 - $y, $x],
+            };
+            $want = self::quadColour($sx, $sy);
+            $c    = imagecolorat($im, $x, $y);
+            $got  = [($c >> 16) & 255, ($c >> 8) & 255, $c & 255];
+            foreach ([0, 1, 2] as $i) {
+                self::assertEqualsWithDelta($want[$i], $got[$i], 60, "orientation $orientation at ($x,$y) channel $i");
+            }
+        }
+    }
+
+    #[RequiresPhpExtension('gd')]
+    #[DataProvider('turnProvider')]
+    public function testEveryOrientationPutsEachPartOfThePictureWhereTheEyeExpectsItWithGd(int $orientation, int $w = 0, int $h = 0): void
+    {
+        $path = $this->tempFile(self::quadJpeg($orientation));
+
+        self::assertTrue(ImageNormaliser::normalise($path));
+        self::assertUpright((string) file_get_contents($path), $orientation);
+    }
+
+    #[RequiresPhpExtension('gd')]
+    #[RequiresPhpExtension('imagick')]
+    #[DataProvider('turnProvider')]
+    public function testEveryOrientationPutsEachPartOfThePictureWhereTheEyeExpectsItWithImagick(int $orientation, int $w = 0, int $h = 0): void
+    {
+        $clean = ImageNormaliser::clean(self::quadJpeg($orientation));
+        self::assertNotNull($clean);
+        $m   = new \ReflectionMethod(ImageNormaliser::class, 'turnWithImagick');
+        $out = $m->invoke(null, $clean['bytes'], 'jpeg', $orientation);
+        self::assertIsString($out);
+        self::assertUpright($out, $orientation);
+    }
+
+    public function testTheLimitsAndTheTurnQualityAreTheOnesTheDesignStates(): void
+    {
+        self::assertSame(24_000_000, ImageNormaliser::MAX_PIXELS);
+        self::assertSame(10_000, ImageNormaliser::MAX_SIDE);
+        self::assertSame(92, ImageNormaliser::ROTATED_JPEG_QUALITY);
+    }
+
+    #[RequiresPhpExtension('gd')]
+    public function testATurnedPhotoIsReEncodedAtTheStatedQuality(): void
+    {
+        $path = $this->tempFile(self::quadJpeg(3));
+        self::assertTrue(ImageNormaliser::normalise($path));
+
+        // Same picture turned and encoded by GD directly at 92 and at 50: the stored file must match the 92 one.
+        $src = imagecreatefromstring((string) ImageNormaliser::clean(self::quadJpeg(3))['bytes']);
+        self::assertNotFalse($src);
+        $turned = imagerotate($src, 180.0, 0);
+        self::assertNotFalse($turned);
+        ob_start();
+        imagejpeg($turned, null, 92);
+        $at92 = (string) ob_get_clean();
+        $stored = ImageNormaliser::clean($at92);
+        self::assertNotNull($stored);
+        self::assertSame($stored['bytes'], (string) file_get_contents($path));
     }
 
     #[RequiresPhpExtension('gd')]
@@ -499,21 +582,6 @@ final class ImageNormaliserTest extends TestCase
 
         self::assertTrue(ImageNormaliser::normalise($path));
         self::assertStringContainsString('FAKE-PROFILE-BYTES', (string) file_get_contents($path));
-    }
-
-    #[RequiresPhpExtension('imagick')]
-    public function testAPhotoStoredOnItsSideIsTurnedUprightWithImagickToo(): void
-    {
-        if (!extension_loaded('gd')) {
-            self::markTestSkipped('The fixture is built with GD.');
-        }
-        $path = $this->tempFile(self::wideJpeg(6));
-        // Hide GD from the class is not possible in-process; call the Imagick path through reflection.
-        $m = new \ReflectionMethod(ImageNormaliser::class, 'turnWithImagick');
-        $out = $m->invoke(null, (string) (ImageNormaliser::clean((string) file_get_contents($path)))['bytes'], 'jpeg', 6);
-        self::assertIsString($out);
-        [$w, $h] = self::describe($out);
-        self::assertSame([8, 16], [$w, $h]);
     }
 
     public function testATurnedPhotoIsRefusedWhenNoImageLibraryCanTurnIt(): void
