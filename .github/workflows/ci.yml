@@ -29,7 +29,9 @@ jobs:
           # pdo_sqlite runs the §F-02 visibility clause for real in
           # PostVisibilityLevelSqlAgreementTest, which FAILS rather than
           # skips in Actions when it is missing.
-          extensions: mbstring, gmp, pdo_sqlite
+          # gd runs the image-normaliser tests (ImageNormaliserTest) for real:
+          # without it they skip, and a green check proves nothing about them.
+          extensions: mbstring, gmp, pdo_sqlite, gd
           tools: composer:v2
           coverage: none
 

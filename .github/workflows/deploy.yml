@@ -154,6 +154,24 @@ jobs:
           [ -n "$HK" ] || { echo "::error::DEPLOY_HOST_KEY secret is not set - refusing to keyscan (trust-on-first-use). Capture it once with ssh-keyscan and store it as the secret."; exit 1; }
           printf '%s\n' "$HK" > ~/.ssh/known_hosts
 
+      # The runner's first connection to the server sometimes times out before
+      # anything is sent. Try it up to 3 times, copying nothing, and stop here
+      # with a clear message if it never opens, instead of failing part-way
+      # through the copy. This step does not retry the rsync itself.
+      - name: Wait for the server to accept a connection (3 tries, nothing is copied)
+        run: |
+          ok=0
+          for try in 1 2 3; do
+            if ssh -i ~/.ssh/deploy_key -p "${{ secrets.DEPLOY_PORT }}" \
+                 -o UserKnownHostsFile=~/.ssh/known_hosts -o StrictHostKeyChecking=yes \
+                 -o ConnectTimeout=20 -o BatchMode=yes \
+                 "${{ secrets.DEPLOY_USER }}@${{ secrets.DEPLOY_HOST }}" true; then
+              ok=1; break
+            fi
+            echo "connection try $try of 3 did not open"; sleep 20
+          done
+          [ "$ok" = 1 ] || { echo "::error::the server never accepted a connection in 3 tries; nothing was copied"; exit 1; }
+
       - name: Deploy (plugin-scoped rsync, delayed delete + updates)
         run: |
           SUBPATH="${{ steps.t.outputs.subpath }}"
