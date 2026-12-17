@@ -632,6 +632,84 @@ final class StoredImageCleanerTest extends TestCase
         }
     }
 
+    /**
+     * Two frames, one colour each, with a comment block (the kind a camera app or an editor
+     * leaves) put in right after the header and the colour table.
+     *
+     * @param list<string> $colours one colour per frame
+     */
+    private static function animatedGifWithComment(array $colours = ['red', 'blue']): string
+    {
+        $im = new \Imagick();
+        foreach ($colours as $colour) {
+            $frame = new \Imagick();
+            $frame->newImage(6, 6, new \ImagickPixel($colour), 'gif');
+            $frame->setImageDelay(10);
+            $im->addImage($frame);
+        }
+        $im->setImageFormat('gif');
+        $im->setImageIterations(0);
+        $gif = $im->getImagesBlob();
+        $im->clear();
+
+        // Header (6) + screen descriptor (7) + the global colour table, when the flag says there is one.
+        $flags = ord($gif[10]);
+        $table = ($flags & 0x80) !== 0 ? 3 * (1 << (($flags & 0x07) + 1)) : 0;
+        $at    = 13 + $table;
+
+        return substr($gif, 0, $at) . "\x21\xFE\x08FakeCam!\x00" . substr($gif, $at);
+    }
+
+    private static function frameCount(string $gif): int
+    {
+        $im = new \Imagick();
+        $im->readImageBlob($gif);
+        $n = $im->getNumberImages();
+        $im->clear();
+
+        return $n;
+    }
+
+    /**
+     * ⭐ An animated GIF on a host where Imagick can see every frame: the cleaner removes the
+     * comment, keeps both frames, and only then replaces the file. (GD alone keeps such a
+     * picture as it is; that case is the two tests above.)
+     */
+    public function testAnAnimatedGifIsCleanedWhenImagickComparesEveryFrame(): void
+    {
+        if (!class_exists('\Imagick')) {
+            self::markTestSkipped('Needs Imagick: only it compares every frame of an animation.');
+        }
+        $gif = self::animatedGifWithComment();
+        self::assertStringContainsString('FakeCam', $gif, 'premise: the fixture carries the comment');
+        self::assertSame(2, self::frameCount($gif), 'premise: the fixture has two frames');
+        $path = $this->put('peepso/users/1/a.gif', $gif);
+
+        self::assertSame(Cleaner::WOULD_CHANGE, Cleaner::process($path, false)['outcome']);
+        self::assertSame($gif, file_get_contents($path), 'a dry run changes nothing');
+
+        self::assertSame(Cleaner::CHANGED, Cleaner::process($path, true)['outcome']);
+        $after = (string) file_get_contents($path);
+        self::assertStringNotContainsString('FakeCam', $after);
+        self::assertSame(2, self::frameCount($after), 'both frames are still there');
+        self::assertTrue(Cleaner::pixelsEqual($gif, $after, true), 'every frame decodes to the same pixels');
+
+        self::assertSame(Cleaner::CLEAN, Cleaner::process($path, true)['outcome'], 'a second run finds nothing to do');
+    }
+
+    /** The comparison is what lets the file be replaced, so it must see the SECOND frame (anti-vacuity). */
+    public function testTheAnimationComparisonSeesAFrameAfterTheFirst(): void
+    {
+        if (!class_exists('\Imagick')) {
+            self::markTestSkipped('Needs Imagick: only it compares every frame of an animation.');
+        }
+        $same      = self::animatedGifWithComment(['red', 'blue']);
+        $otherLast = self::animatedGifWithComment(['red', 'green']);
+
+        self::assertTrue(Cleaner::pixelsEqual($same, $same . 'trailing', true));
+        self::assertFalse(Cleaner::pixelsEqual($same, $otherLast, true), 'the first frames agree; the second does not');
+    }
+
     // ── the command's arguments ────────────────────────────────────────
 
     /** @return array<string, array{list<string>, array<string, mixed>}> */
