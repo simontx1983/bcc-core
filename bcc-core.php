@@ -120,6 +120,12 @@ add_action('admin_notices', function () {
 
 add_action('plugins_loaded', [\BCC\Core\ServiceLocator::class, 'freeze'], PHP_INT_MAX);
 
+// WP-CLI only: the one-time clean-up of pictures stored before uploads were
+// cleaned. Nothing else reaches it (no route, cron, migration or admin page).
+if (defined('WP_CLI') && WP_CLI) {
+    \WP_CLI::add_command('bcc-core clean-images', \BCC\Core\CLI\CleanStoredImagesCommand::class);
+}
+
 // ── Logger secret pre-seed ──────────────────────────────────────
 // Logger::ensureInit() writes `bcc_log_file_secret` to wp_options on the
 // first log call.  If that first call happens inside a transaction that

@@ -131,3 +131,15 @@ if (!class_exists('PeepSoUser')) {
         public function get_cover(int $size = 0): string { return ''; }
     }
 }
+
+// Referenced from src/CLI/CleanStoredImagesCommand.php (WP-CLI is only there under `wp`).
+if (!class_exists('WP_CLI')) {
+    class WP_CLI
+    {
+        public static function log(string $message): void {}
+        public static function success(string $message): void {}
+        public static function error(string $message, bool|int $exit = true): void {}
+        public static function halt(int $return_code): never { exit($return_code); }
+        public static function add_command(string $name, mixed $callable, array $args = []): bool { return true; }
+    }
+}
