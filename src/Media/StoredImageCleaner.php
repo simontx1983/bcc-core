@@ -140,7 +140,8 @@ final class StoredImageCleaner
      * Every candidate picture under $contentDir, by name, outside the skipped trees,
      * and every leftover temp file of an earlier run.
      *
-     * @param array{links: int}|null $skipped filled while walking: the links that were skipped
+     * @param array<string, int>|null $skipped filled while walking: the links that were skipped
+     * @param-out array{links: int} $skipped
      * @return \Generator<int, array{path: string, relative: string, temp: bool}>
      */
     public static function files(string $contentDir, ?array &$skipped = null): \Generator

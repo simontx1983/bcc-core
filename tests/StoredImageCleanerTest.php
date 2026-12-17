@@ -461,7 +461,7 @@ final class StoredImageCleanerTest extends TestCase
 
         $done = Cleaner::process($path, true);
 
-        self::assertContains($done['outcome'], [Cleaner::TOO_LARGE, Cleaner::TOO_LARGE_WITH_METADATA]);
+        self::assertSame(Cleaner::TOO_LARGE_WITH_METADATA, $done['outcome'], 'what cannot be told counts as carrying it');
         self::assertSame(strlen($bytes), filesize($path));
     }
 
@@ -546,11 +546,13 @@ final class StoredImageCleanerTest extends TestCase
         $old   = $this->put('peepso/users/1/.bcc-clean-0123456789ab.tmp', 'x');
         $fresh = $this->put('peepso/users/1/.bcc-clean-ba9876543210.tmp', 'x');
         $other = $this->put('peepso/users/1/.bcc-clean-notmine.tmp', 'x');
-        $elsewhere = $this->put('themes/t/.bcc-clean-0123456789ab.tmp', 'x');
+        $elsewhere = $this->put('brand-new-dir/.bcc-clean-0123456789ab.tmp', 'x');
         touch($old, time() - 7200);
+        touch($elsewhere, time() - 7200);
 
         $count = Cleaner::run($this->root, false);
         self::assertSame([Cleaner::LEFTOVER_TEMP => 2], $count['rows']['peepso/users/# | temp']);
+        self::assertArrayNotHasKey('# | temp', $count['rows'], 'a temp file outside the folders this command writes to is not ours to count');
         self::assertSame(0, $count['files'], 'a temp file is not a picture');
         self::assertFileExists($old);
 
@@ -595,6 +597,18 @@ final class StoredImageCleanerTest extends TestCase
 
         self::assertSame(1, $report['unwritable']);
         self::assertStringContainsString('Folders that cannot be written', implode("\n", CleanStoredImagesCommand::lines($report, false)));
+    }
+
+    #[RequiresPhpExtension('gd')]
+    public function testGdAloneNeverVouchesForAnAnimation(): void
+    {
+        if (class_exists('\Imagick')) {
+            self::markTestSkipped('Imagick sees every frame; this case is for a host with GD only.');
+        }
+        $a = self::photo(1, false);
+
+        self::assertTrue(Cleaner::pixelsEqual($a, $a . 'trailing'), 'a still picture is compared');
+        self::assertNull(Cleaner::pixelsEqual($a, $a . 'trailing', true), 'the first frame is not the whole animation');
     }
 
     #[RequiresPhpExtension('gd')]
