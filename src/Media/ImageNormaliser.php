@@ -707,7 +707,7 @@ final class ImageNormaliser
      * Whether $needed more bytes fit under the memory limit as it stands now.
      * An unlimited or unreadable limit counts as fitting.
      */
-    private static function memoryFits(int $needed): bool
+    public static function memoryFits(int $needed): bool
     {
         $raw = ini_get('memory_limit');
         if ($raw === false || $raw === '' || $raw === '-1') {

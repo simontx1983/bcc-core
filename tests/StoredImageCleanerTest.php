@@ -137,6 +137,10 @@ final class StoredImageCleanerTest extends TestCase
         self::assertSame('peepso/users/#/photos/thumbs', Cleaner::directoryPattern('peepso/users/1234/photos/thumbs/x.jpg'));
         self::assertSame('peepso/users/#/#', Cleaner::directoryPattern('peepso/users/1234/0123456789abcdef0123/x.jpg'));
         self::assertSame('uploads/#/#', Cleaner::directoryPattern('uploads/2026/12/cover-a.jpg'));
+        // Only folder names on a fixed list are shown: an id, a hash, a handle or a name never is.
+        foreach (['u1234', 'grp-77', 'ab12cd34', 'jane.doe', 'janedoe', 'ABC'] as $part) {
+            self::assertSame('peepso/users/#', Cleaner::directoryPattern('peepso/users/' . $part . '/x.jpg'), $part);
+        }
     }
 
     // ── what is looked at ──────────────────────────────────────────────
@@ -152,17 +156,6 @@ final class StoredImageCleanerTest extends TestCase
         $found = array_map(static fn (array $f): string => $f['relative'], iterator_to_array(Cleaner::files($this->root . '/peepso'), false));
 
         self::assertSame([], $found, 'nothing is reached through a link');
-    }
-
-    public function testAFileOverTheSizeCeilingIsNotReadOrChanged(): void
-    {
-        $bytes = "\xFF\xD8\xFF" . str_repeat("\0", ImageNormaliser::MAX_BYTES);
-        $path  = $this->put('peepso/users/1/big.jpg', $bytes);
-
-        $done = Cleaner::process($path, true);
-
-        self::assertSame(Cleaner::TOO_LARGE, $done['outcome']);
-        self::assertSame(strlen($bytes), filesize($path));
     }
 
     public function testItFindsPicturesEverywhereUnderTheContentFolderExceptPluginThemeAndCacheTrees(): void
@@ -381,6 +374,245 @@ final class StoredImageCleanerTest extends TestCase
         self::assertSame(2, $seen, 'the third file is never looked at');
         self::assertSame('a write failed', $report['stopped']);
         self::assertSame(1, $report['changed']);
+    }
+
+
+    // ── a picture too large to compare is never decoded ───────────────
+
+    /** A tiny PNG whose header declares $w x $h; with $text it carries a text chunk. */
+    private static function pngDeclaring(int $w, int $h, bool $text): string
+    {
+        $chunk = static fn (string $type, string $data): string => pack('N', strlen($data)) . $type . $data . pack('N', crc32($type . $data));
+        $png   = "\x89PNG\r\n\x1A\n" . $chunk('IHDR', pack('NNCCCCC', $w, $h, 8, 2, 0, 0, 0));
+        if ($text) {
+            $png .= $chunk('tEXt', "Comment\0" . self::NOTE);
+        }
+
+        return $png . $chunk('IDAT', (string) gzcompress("\0\xFF\x00\x00")) . $chunk('IEND', '');
+    }
+
+    /** @return array<string, array{int, int}> */
+    public static function oversizeProvider(): array
+    {
+        return [
+            'a side over the ceiling' => [12000, 12000],
+            'an area over the ceiling' => [9000, 9000],
+            'a long thin one'         => [10001, 2],
+        ];
+    }
+
+    #[DataProvider('oversizeProvider')]
+    public function testASmallFileDeclaringAHugePictureIsNeverDecoded(int $w, int $h): void
+    {
+        $bytes = self::pngDeclaring($w, $h, true);
+        $path  = $this->put('peepso/users/1/huge.png', $bytes);
+        $compared = 0;
+
+        foreach ([false, true] as $apply) {
+            $done = Cleaner::process($path, $apply, static function () use (&$compared): bool {
+                $compared++;
+
+                return true;
+            });
+
+            self::assertSame(Cleaner::TOO_LARGE_WITH_METADATA, $done['outcome']);
+            self::assertSame($bytes, file_get_contents($path), 'left as it is');
+        }
+        self::assertSame(0, $compared, 'no decode, no comparison');
+    }
+
+    public function testTheMemoryLeftDecidesWhetherAPictureIsDecoded(): void
+    {
+        $bytes = self::pngDeclaring(5000, 4000, false); // within the side and area limits: 20 million pixels
+        $path  = $this->put('peepso/users/1/big.png', $bytes);
+        $limit = (string) ini_get('memory_limit');
+        try {
+            if (@ini_set('memory_limit', '200M') === false) {
+                self::markTestSkipped('The memory limit cannot be lowered here.');
+            }
+            $done = Cleaner::process($path, true);
+        } finally {
+            ini_set('memory_limit', $limit);
+        }
+
+        self::assertSame(Cleaner::TOO_LARGE, $done['outcome'], 'no metadata in it, and not enough memory to compare');
+        self::assertSame($bytes, file_get_contents($path));
+    }
+
+    public function testTooLargeIsCountedOnItsOwnLineSplitByMetadata(): void
+    {
+        $this->put('peepso/users/1/a.png', self::pngDeclaring(12000, 12000, true));
+        $this->put('peepso/users/2/b.png', self::pngDeclaring(12000, 12000, true));
+        $this->put('peepso/users/3/c.png', self::pngDeclaring(12000, 12000, false));
+
+        $report = Cleaner::run($this->root, false);
+        $text   = implode("\n", CleanStoredImagesCommand::lines($report, false));
+
+        self::assertSame([Cleaner::TOO_LARGE_WITH_METADATA => 2, Cleaner::TOO_LARGE => 1], $report['rows']['peepso/users/# | png']);
+        self::assertStringContainsString('Too large to clean safely, left as they are: 3', $text);
+        self::assertStringContainsString('carrying (or possibly carrying) embedded metadata: 2', $text);
+        self::assertStringContainsString('carrying none: 1', $text);
+    }
+
+    public function testAFileOverTheByteCeilingIsLeftAsItIsAndCountedAsTooLarge(): void
+    {
+        $bytes = "\xFF\xD8\xFF" . str_repeat("\0", ImageNormaliser::MAX_BYTES);
+        $path  = $this->put('peepso/users/1/big.jpg', $bytes);
+
+        $done = Cleaner::process($path, true);
+
+        self::assertContains($done['outcome'], [Cleaner::TOO_LARGE, Cleaner::TOO_LARGE_WITH_METADATA]);
+        self::assertSame(strlen($bytes), filesize($path));
+    }
+
+    // ── a file a member replaces meanwhile is left alone ───────────────
+
+    #[RequiresPhpExtension('gd')]
+    public function testAFileTheMemberReplacedWhileItWasBeingCleanedIsKept(): void
+    {
+        $path   = $this->put('peepso/users/1/a.jpg', self::photo(1));
+        $theirs = self::photo(1, false) . 'the new picture';
+
+        $done = Cleaner::process($path, true, static function () use ($path, $theirs): bool {
+            file_put_contents($path, $theirs); // the member uploads a new avatar right now
+
+            return true;
+        });
+
+        self::assertSame(Cleaner::KEPT_ORIGINAL, $done['outcome']);
+        self::assertSame($theirs, file_get_contents($path), 'the new picture is still there');
+        self::assertSame([], glob($this->root . '/peepso/users/1/.bcc-clean-*') ?: [], 'and no temp file is left');
+    }
+
+    #[RequiresPhpExtension('gd')]
+    public function testAFileWhoseTimeChangedWhileItWasBeingCleanedIsKept(): void
+    {
+        $original = self::photo(1);
+        $path     = $this->put('peepso/users/1/a.jpg', $original);
+        touch($path, 1_700_000_000);
+
+        $done = Cleaner::process($path, true, static function () use ($path): bool {
+            touch($path, 1_700_000_500); // the same bytes, written again
+
+            return true;
+        });
+
+        self::assertSame(Cleaner::KEPT_ORIGINAL, $done['outcome']);
+        self::assertSame($original, file_get_contents($path));
+    }
+
+    #[RequiresPhpExtension('gd')]
+    public function testOnlyOneApplyRunAtATime(): void
+    {
+        $path = $this->put('peepso/users/1/a.jpg', self::photo(1));
+        $before = file_get_contents($path);
+        $lock   = $this->root . '/test.lock';
+        $other  = fopen($lock, 'cb');
+        self::assertNotFalse($other);
+        self::assertTrue(flock($other, LOCK_EX | LOCK_NB), 'the other run holds the lock');
+
+        try {
+            $blocked = Cleaner::run($this->root, true, 0, null, $lock);
+            $count   = Cleaner::run($this->root, false, 0, null, $lock);
+        } finally {
+            flock($other, LOCK_UN);
+            fclose($other);
+        }
+        $untouched = file_get_contents($path);
+        $after     = Cleaner::run($this->root, true, 0, null, $lock);
+
+        self::assertSame(Cleaner::STOP_LOCKED, $blocked['stopped']);
+        self::assertSame(0, $blocked['files']);
+        self::assertSame($before, $untouched, 'a blocked run changes nothing');
+        self::assertSame('', $count['stopped'], 'a count needs no lock');
+        self::assertSame(1, $after['changed'], 'and the lock is free again once the other run ends');
+    }
+
+    // ── the command refuses an apply it cannot place ───────────────────
+
+    public function testApplyIsRefusedWhenTheEnvironmentIsNotNamed(): void
+    {
+        $token = CleanStoredImagesCommand::token('unknown');
+
+        self::assertNotNull(CleanStoredImagesCommand::applyRefusal('unknown', $token, $token), 'even with the right token');
+        self::assertNotNull(CleanStoredImagesCommand::applyRefusal('staging', 'wrong', CleanStoredImagesCommand::token('staging')));
+        self::assertNull(CleanStoredImagesCommand::applyRefusal('staging', CleanStoredImagesCommand::token('staging'), CleanStoredImagesCommand::token('staging')));
+    }
+
+    // ── leftovers, links and folders that cannot be written ────────────
+
+    public function testLeftoverTempFilesAreCountedAndOnlyOldOnesAreRemoved(): void
+    {
+        $old   = $this->put('peepso/users/1/.bcc-clean-0123456789ab.tmp', 'x');
+        $fresh = $this->put('peepso/users/1/.bcc-clean-ba9876543210.tmp', 'x');
+        $other = $this->put('peepso/users/1/.bcc-clean-notmine.tmp', 'x');
+        $elsewhere = $this->put('themes/t/.bcc-clean-0123456789ab.tmp', 'x');
+        touch($old, time() - 7200);
+
+        $count = Cleaner::run($this->root, false);
+        self::assertSame([Cleaner::LEFTOVER_TEMP => 2], $count['rows']['peepso/users/# | temp']);
+        self::assertSame(0, $count['files'], 'a temp file is not a picture');
+        self::assertFileExists($old);
+
+        $apply = Cleaner::run($this->root, true, 0, null, $this->root . '/t.lock');
+        self::assertSame([Cleaner::LEFTOVER_REMOVED => 1, Cleaner::LEFTOVER_TEMP => 1], $apply['rows']['peepso/users/# | temp']);
+        self::assertFileDoesNotExist($old, 'an old one is removed');
+        self::assertFileExists($fresh, 'a fresh one may be another run\'s work in progress');
+        self::assertFileExists($other, 'a name that is not ours is never touched');
+        self::assertFileExists($elsewhere, 'nor one outside the folders this command writes to');
+    }
+
+    public function testASkippedLinkIsCounted(): void
+    {
+        $this->put('elsewhere/real.jpg', 'x');
+        mkdir($this->root . '/peepso', 0777, true);
+        if (!@symlink($this->root . '/elsewhere', $this->root . '/peepso/link')) {
+            self::markTestSkipped('This host cannot create a symbolic link.');
+        }
+
+        $report = Cleaner::run($this->root . '/peepso', false);
+
+        self::assertSame(1, $report['links']);
+        self::assertStringContainsString('Links skipped, never followed: 1', implode("\n", CleanStoredImagesCommand::lines($report, false)));
+    }
+
+    public function testAFolderThatCannotBeWrittenIsCounted(): void
+    {
+        $this->put('peepso/users/1/a.jpg', 'x');
+        $dir = $this->root . '/peepso/users/1';
+        @chmod($dir, 0555);
+        clearstatcache();
+        if (is_writable($dir)) {
+            @chmod($dir, 0777);
+            self::markTestSkipped('This host lets the process write to a read-only folder.');
+        }
+
+        try {
+            $report = Cleaner::run($this->root, false);
+        } finally {
+            chmod($dir, 0777);
+        }
+
+        self::assertSame(1, $report['unwritable']);
+        self::assertStringContainsString('Folders that cannot be written', implode("\n", CleanStoredImagesCommand::lines($report, false)));
+    }
+
+    #[RequiresPhpExtension('gd')]
+    public function testAnAnimatedPictureIsKeptWhenOnlyGdCouldLookAtIt(): void
+    {
+        if (class_exists('\Imagick')) {
+            self::markTestSkipped('Imagick sees every frame; this case is for a host with GD only.');
+        }
+        $gif  = "GIF89a\x01\x00\x01\x00\x80\x00\x00\xFF\xFF\xFF\x00\x00\x00"
+            . "\x21\xFE\x08FakeCam!\x00" . "\x2C\x00\x00\x00\x00\x01\x00\x01\x00\x00\x02\x02\x44\x01\x00" . "\x3B";
+        $path = $this->put('peepso/users/1/a.gif', $gif);
+
+        foreach ([false, true] as $apply) {
+            $done = Cleaner::process($path, $apply);
+
+            self::assertSame(Cleaner::KEPT_ORIGINAL, $done['outcome'], 'a picture whose every frame cannot be compared stays as it is');
+            self::assertSame($gif, file_get_contents($path));
+        }
     }
 
     // ── the command's arguments ────────────────────────────────────────

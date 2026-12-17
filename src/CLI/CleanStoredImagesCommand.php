@@ -62,8 +62,9 @@ final class CleanStoredImagesCommand
         $apply = $parsed['apply'];
 
         if ($apply) {
-            if ($parsed['confirm'] !== $token) {
-                self::fail('--apply needs --confirm=<token> from a count run on this environment.', self::EXIT_INVALID_ARGS);
+            $refusal = self::applyRefusal($env, $parsed['confirm'], $token);
+            if ($refusal !== null) {
+                self::fail($refusal, self::EXIT_INVALID_ARGS);
             }
             if (!StoredImageCleaner::canComparePixels()) {
                 self::fail('Neither GD nor Imagick is available, so the pixels cannot be compared. Nothing was changed.', self::EXIT_FAILED);
@@ -71,6 +72,10 @@ final class CleanStoredImagesCommand
         }
 
         \WP_CLI::log(sprintf('Environment: %s', $env));
+        if ($apply && class_exists(\BCC\Core\Log\Logger::class)) {
+            // Written BEFORE the work, so a run that is killed still leaves a trace.
+            \BCC\Core\Log\Logger::info('[bcc-core] clean-images starting', ['environment' => $env, 'limit' => $parsed['limit']]);
+        }
         $report = StoredImageCleaner::run(WP_CONTENT_DIR, $apply, $parsed['limit']);
 
         foreach (self::lines($report, $apply) as $line) {
@@ -80,7 +85,11 @@ final class CleanStoredImagesCommand
         if (!$apply) {
             \WP_CLI::log('');
             \WP_CLI::log('COUNT ONLY — nothing was written.');
-            \WP_CLI::log(sprintf('To apply: wp bcc-core clean-images --apply --confirm=%s [--limit=<n>]', $token));
+            if ($env === 'unknown') {
+                \WP_CLI::log('BCC_ENV does not name this environment, so --apply would be refused here.');
+            } else {
+                \WP_CLI::log(sprintf('To apply: wp bcc-core clean-images --apply --confirm=%s [--limit=<n>]', $token));
+            }
             \WP_CLI::success('Counted.');
 
             return;
@@ -93,7 +102,10 @@ final class CleanStoredImagesCommand
                 'stopped' => $report['stopped'],
             ]);
         }
-        if ($report['stopped'] === 'a write failed') {
+        if ($report['stopped'] === StoredImageCleaner::STOP_LOCKED) {
+            self::fail('Nothing was changed: ' . $report['stopped'] . '.', self::EXIT_FAILED);
+        }
+        if ($report['stopped'] === StoredImageCleaner::STOP_WRITE_FAILED) {
             self::fail('Stopped on the first write error. Files already changed stay changed; a re-run continues.', self::EXIT_FAILED);
         }
         \WP_CLI::success(sprintf('Changed %d file(s).', $report['changed']));
@@ -139,7 +151,29 @@ final class CleanStoredImagesCommand
         return ['ok' => true, 'apply' => $apply, 'confirm' => $confirm, 'limit' => $limit];
     }
 
-    /** Bound to the environment, so a staging token cannot apply on production. */
+    /**
+     * Why --apply must not run, or null when it may. An environment that is not named cannot be told
+     * apart from another, so its token would be the same on every host: the count may run there, the
+     * apply may not.
+     */
+    public static function applyRefusal(string $env, ?string $confirm, string $token): ?string
+    {
+        if ($env === 'unknown') {
+            return '--apply needs BCC_ENV to name this environment. Nothing was changed; a count may still run.';
+        }
+        if ($confirm !== $token) {
+            return '--apply needs --confirm=<token> from a count run on this environment.';
+        }
+
+        return null;
+    }
+
+    /**
+     * Bound to the environment, so a staging token cannot apply on production. It is NOT bound to the
+     * counts: members can upload between the count and the apply, and a changed count would then block
+     * a run for no reason. What protects each file is the per-file proof (same pixels, same file as
+     * read), not the token.
+     */
     public static function token(string $env): string
     {
         return substr(hash('sha256', 'bcc-core clean-images|' . $env), 0, 16);
@@ -155,7 +189,7 @@ final class CleanStoredImagesCommand
     /**
      * The counts as lines: one per "directory pattern | kind", then totals. No file name, no id.
      *
-     * @param array{rows: array<string, array<string, int>>, bytes: int, files: int, changed: int, stopped: string} $report
+     * @param array{rows: array<string, array<string, int>>, bytes: int, files: int, changed: int, stopped: string, links?: int, unwritable?: int} $report
      * @return list<string>
      */
     public static function lines(array $report, bool $apply): array
@@ -174,8 +208,24 @@ final class CleanStoredImagesCommand
         ksort($totals);
         $lines[] = '';
         $lines[] = sprintf('Pictures found: %d. Bytes in the member-made ones: %s.', $report['files'], number_format($report['bytes']));
+        $tooLarge = [
+            StoredImageCleaner::TOO_LARGE_WITH_METADATA => $totals[StoredImageCleaner::TOO_LARGE_WITH_METADATA] ?? 0,
+            StoredImageCleaner::TOO_LARGE               => $totals[StoredImageCleaner::TOO_LARGE] ?? 0,
+        ];
+        unset($totals[StoredImageCleaner::TOO_LARGE_WITH_METADATA], $totals[StoredImageCleaner::TOO_LARGE]);
         foreach ($totals as $outcome => $count) {
             $lines[] = sprintf('  %s: %d', $outcome, $count);
+        }
+        if (array_sum($tooLarge) > 0) {
+            $lines[] = sprintf('Too large to clean safely, left as they are: %d', array_sum($tooLarge));
+            $lines[] = sprintf('  carrying (or possibly carrying) embedded metadata: %d', $tooLarge[StoredImageCleaner::TOO_LARGE_WITH_METADATA]);
+            $lines[] = sprintf('  carrying none: %d', $tooLarge[StoredImageCleaner::TOO_LARGE]);
+        }
+        if (($report['links'] ?? 0) > 0) {
+            $lines[] = sprintf('Links skipped, never followed: %d', $report['links']);
+        }
+        if (($report['unwritable'] ?? 0) > 0) {
+            $lines[] = sprintf('Folders that cannot be written (--apply stops at the first): %d', $report['unwritable']);
         }
         if ($report['stopped'] !== '') {
             $lines[] = 'Stopped early: ' . $report['stopped'] . '.';
