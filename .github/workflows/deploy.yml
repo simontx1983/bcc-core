@@ -43,6 +43,7 @@ concurrency:
 
 jobs:
   deploy:
+    name: deploy (try 1)
     # workflow_dispatch always runs; workflow_run only for a GREEN push to main.
     if: >-
       github.event_name == 'workflow_dispatch' ||
@@ -53,9 +54,16 @@ jobs:
     # 6-hour default.
     timeout-minutes: 15
     environment: ${{ github.event.inputs.environment || 'staging' }}
+    # A try that fails does not fail the run by itself: the result job at the
+    # end does, unless one try went all the way through.
+    continue-on-error: true
     env:
       PLUGIN: bcc-core
-    steps:
+      TRY: "1"
+    outputs:
+      ok: ${{ steps.conn.outputs.ok }}
+      deployed: ${{ steps.done.outputs.deployed }}
+    steps: &deploy_steps
       - name: Resolve target
         id: t
         run: |
@@ -155,22 +163,38 @@ jobs:
           printf '%s\n' "$HK" > ~/.ssh/known_hosts
 
       # The runner's first connection to the server sometimes times out before
-      # anything is sent. Try it up to 3 times, copying nothing, and stop here
-      # with a clear message if it never opens, instead of failing part-way
-      # through the copy. This step does not retry the rsync itself.
-      - name: Wait for the server to accept a connection (3 tries, nothing is copied)
+      # anything is sent, and the system retries the connect itself for about
+      # 135 seconds, so trying again on the SAME runner (same address) does not
+      # help. One short try here; if the server is not reached, this job stops
+      # before anything is copied and the next job below tries on a fresh runner.
+      # ok is a word, not a digit: an expression treats '' (the output of a job
+      # that was skipped) as equal to '0'.
+      - name: Connection check (one try, nothing is copied)
+        id: conn
         run: |
-          ok=0
-          for try in 1 2 3; do
-            if ssh -i ~/.ssh/deploy_key -p "${{ secrets.DEPLOY_PORT }}" \
-                 -o UserKnownHostsFile=~/.ssh/known_hosts -o StrictHostKeyChecking=yes \
-                 -o ConnectTimeout=20 -o BatchMode=yes \
-                 "${{ secrets.DEPLOY_USER }}@${{ secrets.DEPLOY_HOST }}" true; then
-              ok=1; break
-            fi
-            echo "connection try $try of 3 did not open"; sleep 20
-          done
-          [ "$ok" = 1 ] || { echo "::error::the server never accepted a connection in 3 tries; nothing was copied"; exit 1; }
+          set +e
+          err=$(ssh -i ~/.ssh/deploy_key -p "${{ secrets.DEPLOY_PORT }}" \
+                  -o UserKnownHostsFile=~/.ssh/known_hosts -o StrictHostKeyChecking=yes \
+                  -o ConnectTimeout=20 -o BatchMode=yes \
+                  "${{ secrets.DEPLOY_USER }}@${{ secrets.DEPLOY_HOST }}" true 2>&1)
+          rc=$?
+          set -e
+          if [ "$rc" -eq 0 ]; then
+            ok=reached
+          elif echo "$err" | grep -qiE 'timed out|connection refused|no route to host|network is unreachable|connection reset'; then
+            ok=unreached
+          else
+            ok=other
+            echo "$err"
+          fi
+          echo "ok=$ok" >> "$GITHUB_OUTPUT"
+          echo "try $TRY: connection check: $ok"
+
+      - name: Stop here when the server was not reached (nothing was copied)
+        if: steps.conn.outputs.ok != 'reached'
+        run: |
+          echo "::warning::try $TRY: the server did not accept a connection; nothing was copied"
+          exit 1
 
       - name: Deploy (plugin-scoped rsync, delayed delete + updates)
         run: |
@@ -320,3 +344,72 @@ jobs:
           fi
           echo "deploy guard: no dev-only paths under \$T"
           REMOTE
+
+      # Last step: runs only if every step before it passed. The result job reads it.
+      - name: Mark this try as fully done
+        id: done
+        run: echo "deployed=1" >> "$GITHUB_OUTPUT"
+
+  # A fresh runner (a different address) for each further try. It starts only when
+  # the connection check of the try before it said "unreached": a failure after
+  # that point (output "reached", or no output because the job died earlier)
+  # never starts another copy. Each try repeats every guard above, including the
+  # checked-out-commit check against expected_sha, and, for production, waits for
+  # the environment's approval again. The token rights and secrets are unchanged.
+  deploy_try2:
+    name: deploy (try 2)
+    needs: deploy
+    if: ${{ !cancelled() && needs.deploy.outputs.ok == 'unreached' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    continue-on-error: true
+    environment: ${{ github.event.inputs.environment || 'staging' }}
+    env:
+      PLUGIN: bcc-core
+      TRY: "2"
+    outputs:
+      ok: ${{ steps.conn.outputs.ok }}
+      deployed: ${{ steps.done.outputs.deployed }}
+    steps: *deploy_steps
+
+  deploy_try3:
+    name: deploy (try 3)
+    needs: deploy_try2
+    if: ${{ !cancelled() && needs.deploy_try2.outputs.ok == 'unreached' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    continue-on-error: true
+    environment: ${{ github.event.inputs.environment || 'staging' }}
+    env:
+      PLUGIN: bcc-core
+      TRY: "3"
+    outputs:
+      ok: ${{ steps.conn.outputs.ok }}
+      deployed: ${{ steps.done.outputs.deployed }}
+    steps: *deploy_steps
+
+  # The run is green only if one try went all the way through. (A failed job
+  # marked continue-on-error counts as "success" in needs.<job>.result, so the
+  # tries' own result cannot be used here.)
+  result:
+    name: deploy (result)
+    needs: [deploy, deploy_try2, deploy_try3]
+    if: >-
+      ${{ always() &&
+      (github.event_name == 'workflow_dispatch' ||
+      (github.event.workflow_run.conclusion == 'success' &&
+       github.event.workflow_run.event == 'push')) }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Pass only if one try went all the way through
+        env:
+          D1: ${{ needs.deploy.outputs.deployed }}
+          D2: ${{ needs.deploy_try2.outputs.deployed }}
+          D3: ${{ needs.deploy_try3.outputs.deployed }}
+        run: |
+          if [ "$D1" = 1 ] || [ "$D2" = 1 ] || [ "$D3" = 1 ]; then
+            echo "a try went all the way through"
+          else
+            echo "::error::no try went all the way through"
+            exit 1
+          fi
