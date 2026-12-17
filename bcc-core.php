@@ -654,6 +654,7 @@ add_filter('bcc_system_health', function (array $health): array {
             'password_reset_requested_send_failed', // 2026-05-30 — /auth/forgot-password reset-link email
             'validator_owner_replaced_send_failed', // 2026-12-03 — a node-key validator owner the owner key replaced was not emailed
             'validator_team_changed_send_failed',   // The owner was not emailed about a team change.
+            'sign_in_method_added_send_failed',     // The member was not emailed that a way to sign in was added to the account.
         ],
         // auth_mail — BccMailer HTML transactional email failures.
         // Used by auth flows that send signup / verification email.

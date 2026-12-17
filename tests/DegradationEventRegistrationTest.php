@@ -130,6 +130,11 @@ final class DegradationEventRegistrationTest extends TestCase
         self::assertContains('validator_team_changed_send_failed', self::registered()['account_security_mail'] ?? []);
     }
 
+    public function testSignInMethodAddedMailFailuresAreShownOnTheHealthPage(): void
+    {
+        self::assertContains('sign_in_method_added_send_failed', self::registered()['account_security_mail'] ?? []);
+    }
+
     /**
      * S-074: the mailer's failure events are passed as variables, so the scan
      * above cannot see them. Every event a BccMailer::send() caller can record
