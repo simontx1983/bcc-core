@@ -31,6 +31,12 @@
  *    ROTATED_JPEG_QUALITY (92), WebP the same; PNG is lossless.
  *  - The colour profile (ICC) is KEPT: it describes colours, not the person or
  *    the place, and dropping it shifts the colours of a wide-gamut phone photo.
+ *    A profile is put back after a turn for a JPEG only. A PNG or WebP that has
+ *    to be turned (it carries an orientation tag, which no camera writes into
+ *    one) comes out without its profile.
+ *  - A file over MAX_BYTES is refused before it is read. A turn that the free
+ *    memory cannot hold (TURN_BYTES_PER_PIXEL a pixel) is refused before the
+ *    decode, as the other limits are, rather than dying with a fatal error.
  *
  * ── FAIL CLOSED ────────────────────────────────────────────────────────
  * normalise() returns false when it cannot guarantee a clean, upright file: an
@@ -69,6 +75,19 @@ final class ImageNormaliser
      */
     public const MAX_GIF_TOTAL_PIXELS = 100_000_000;
 
+    /**
+     * The largest file read into memory: twice the biggest upload any caller
+     * allows (8 MiB), so a caller with a higher cap fails closed here instead
+     * of loading a file its own limit never anticipated.
+     */
+    public const MAX_BYTES = 16_777_216;
+
+    /**
+     * Bytes of memory a turn needs per pixel. GD holds the decoded picture, the
+     * turned copy and the encoder's output at once: about 8 bytes a pixel measured.
+     */
+    private const TURN_BYTES_PER_PIXEL = 8;
+
     /** JPEG and WebP quality of the one re-encode a turned photo gets. */
     public const ROTATED_JPEG_QUALITY = 92;
 
@@ -104,6 +123,11 @@ final class ImageNormaliser
             return false;
         }
 
+        $size = @filesize($path);
+        if (!is_int($size) || $size > self::MAX_BYTES) {
+            return false;
+        }
+
         $bytes = @file_get_contents($path);
         if (!is_string($bytes)) {
             return false;
@@ -116,7 +140,7 @@ final class ImageNormaliser
 
         // A turned photo: the pixels have to move, then the result is rewritten again.
         if ($clean['orientation'] !== 1) {
-            $turned = self::turn($clean['bytes'], $clean['kind'], $clean['orientation'], $clean['animated']);
+            $turned = self::turn($clean['bytes'], $clean['kind'], $clean['orientation'], $clean['animated'], $width * $height);
             if ($turned === null) {
                 return false;
             }
@@ -199,7 +223,9 @@ final class ImageNormaliser
             return null;
         }
 
-        $kept        = [];   // list of raw segments, in file order, without the scan data
+        $kept        = '';   // the kept segments and scan data, in file order, as ONE string
+        $jfifEnd     = 0;    // where a leading JFIF segment ends (the colour profile goes after it)
+        $haveFirst   = false;
         $orientation = 1;
         $icc         = [];
         $sawScan     = false;
@@ -278,13 +304,18 @@ final class ImageNormaliser
                 if ($pos + 1 >= $n) {
                     return null; // the data ran off the end: truncated
                 }
-                $kept[]  = (string) $keep . substr($b, $start, $pos - $start);
-                $sawScan = true;
+                $kept     .= (string) $keep . substr($b, $start, $pos - $start);
+                $haveFirst = true;
+                $sawScan   = true;
                 continue;
             }
 
             if ($keep !== null) {
-                $kept[] = $keep;
+                if (!$haveFirst && strncmp($keep, "\xFF\xE0", 2) === 0) {
+                    $jfifEnd = strlen($keep);
+                }
+                $haveFirst = true;
+                $kept     .= $keep;
             }
         }
 
@@ -294,13 +325,12 @@ final class ImageNormaliser
 
         // A re-encoded photo lost its colour profile: put the original's back.
         if ($icc === [] && $injectIcc !== null && $injectIcc !== []) {
-            $at = (isset($kept[0]) && strncmp($kept[0], "\xFF\xE0", 2) === 0) ? 1 : 0;
-            array_splice($kept, $at, 0, $injectIcc);
+            $kept = substr($kept, 0, $jfifEnd) . implode('', $injectIcc) . substr($kept, $jfifEnd);
             $icc = $injectIcc;
         }
 
         return [
-            'bytes'       => "\xFF\xD8" . implode('', $kept) . "\xFF\xD9",
+            'bytes'       => "\xFF\xD8" . $kept . "\xFF\xD9",
             'orientation' => $orientation,
             'icc'         => $icc,
             'animated'    => false,
@@ -359,7 +389,7 @@ final class ImageNormaliser
      */
     private static function cleanPng(string $b): ?array
     {
-        static $keepTypes = ['IHDR', 'PLTE', 'tRNS', 'IDAT', 'IEND', 'gAMA', 'cHRM', 'sRGB', 'iCCP', 'sBIT', 'bKGD', 'pHYs', 'acTL', 'fcTL', 'fdAT'];
+        static $keepTypes = ['IHDR', 'PLTE', 'tRNS', 'IDAT', 'IEND', 'gAMA', 'cHRM', 'sRGB', 'iCCP', 'sBIT', 'bKGD', 'pHYs', 'cICP', 'mDCV', 'cLLI', 'acTL', 'fcTL', 'fdAT'];
 
         $n           = strlen($b);
         $pos         = 8;
@@ -622,7 +652,7 @@ final class ImageNormaliser
      * Decode, turn upright, re-encode once.
      *
      */
-    private static function turn(string $bytes, string $kind, int $orientation, bool $animated): ?string
+    private static function turn(string $bytes, string $kind, int $orientation, bool $animated, int $pixels): ?string
     {
         // An animation would flatten to one frame, and a GIF has no orientation to turn by.
         if ($animated || $kind === self::KIND_GIF) {
@@ -634,6 +664,9 @@ final class ImageNormaliser
         if (function_exists('wp_raise_memory_limit')) {
             wp_raise_memory_limit('image');
         }
+        if (!self::memoryFits($pixels * self::TURN_BYTES_PER_PIXEL)) {
+            return null;
+        }
 
         if (function_exists('imagecreatefromstring') && function_exists('imagerotate')) {
             return self::turnWithGd($bytes, $kind, $orientation);
@@ -643,6 +676,38 @@ final class ImageNormaliser
         }
 
         return null;
+    }
+
+    /**
+     * Whether $needed more bytes fit under the memory limit as it stands now.
+     * An unlimited or unreadable limit counts as fitting.
+     */
+    private static function memoryFits(int $needed): bool
+    {
+        $raw = ini_get('memory_limit');
+        if ($raw === false || $raw === '' || $raw === '-1') {
+            return true;
+        }
+        $limit = function_exists('wp_convert_hr_to_bytes') ? (int) wp_convert_hr_to_bytes($raw) : self::bytesOf($raw);
+        if ($limit <= 0) {
+            return true;
+        }
+
+        return $needed <= $limit - memory_get_usage();
+    }
+
+    /** "128M" -> bytes, for a host where WordPress's own converter is not loaded. */
+    private static function bytesOf(string $shorthand): int
+    {
+        $value = (int) $shorthand;
+        $unit  = strtolower(substr(trim($shorthand), -1));
+
+        return match ($unit) {
+            'g'     => $value * 1024 * 1024 * 1024,
+            'm'     => $value * 1024 * 1024,
+            'k'     => $value * 1024,
+            default => $value,
+        };
     }
 
     private static function turnWithGd(string $bytes, string $kind, int $orientation): ?string

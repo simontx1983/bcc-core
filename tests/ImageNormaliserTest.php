@@ -564,6 +564,165 @@ final class ImageNormaliserTest extends TestCase
         self::assertStringNotContainsString('Adobe', $clean['bytes']);
     }
 
+
+    // ── every structure on the keep list is pinned: drop one and a test fails ──
+
+    private static function pngChunk(string $type, string $data): string
+    {
+        return pack('N', strlen($data)) . $type . $data . pack('N', crc32($type . $data));
+    }
+
+    /** A 1x1 palette PNG holding ONLY kept chunks, one of each kind the keep list names. */
+    private static function pngOfKeptChunksOnly(): string
+    {
+        $c = static fn (string $t, string $d): string => self::pngChunk($t, $d);
+
+        return "\x89PNG\r\n\x1A\n"
+            . $c('IHDR', pack('NNCCCCC', 1, 1, 8, 3, 0, 0, 0))
+            . $c('gAMA', pack('N', 45455))
+            . $c('iCCP', "profile\0\0" . gzcompress('a colour profile'))
+            . $c('pHYs', pack('NNC', 2835, 2835, 1))
+            . $c('cICP', "\x09\x10\x00\x01")
+            . $c('mDCV', str_repeat("\x01", 24))
+            . $c('cLLI', pack('NN', 10000, 400))
+            . $c('PLTE', "\xFF\x00\x00")
+            . $c('tRNS', "\x00")
+            . $c('IDAT', (string) gzcompress("\0\0"))
+            . $c('IEND', '');
+    }
+
+    /** @return array<string, array{string}> */
+    public static function keptPngChunks(): array
+    {
+        return array_combine(
+            ['IHDR', 'gAMA', 'iCCP', 'pHYs', 'cICP', 'mDCV', 'cLLI', 'PLTE', 'tRNS', 'IDAT', 'IEND'],
+            array_map(static fn (string $t): array => [$t], ['IHDR', 'gAMA', 'iCCP', 'pHYs', 'cICP', 'mDCV', 'cLLI', 'PLTE', 'tRNS', 'IDAT', 'IEND'])
+        );
+    }
+
+    #[DataProvider('keptPngChunks')]
+    public function testEveryKeptPngChunkSurvives(string $type): void
+    {
+        $in    = self::pngOfKeptChunksOnly();
+        $clean = ImageNormaliser::clean($in);
+
+        self::assertNotNull($clean);
+        self::assertStringContainsString($type, $clean['bytes'], $type . ' is on the keep list');
+        self::assertSame($in, $clean['bytes'], 'a PNG of kept chunks comes out byte for byte');
+    }
+
+    #[RequiresPhpExtension('gd')]
+    public function testAPalettePngKeepsItsTransparency(): void
+    {
+        $c  = static fn (string $t, string $d): string => self::pngChunk($t, $d);
+        $in = "\x89PNG\r\n\x1A\n" . $c('IHDR', pack('NNCCCCC', 1, 1, 8, 3, 0, 0, 0)) . $c('PLTE', "\xFF\x00\x00")
+            . $c('tRNS', "\x00") . $c('IDAT', (string) gzcompress("\0\0")) . $c('IEND', '');
+
+        $clean = ImageNormaliser::clean($in);
+        self::assertNotNull($clean);
+
+        $image = imagecreatefromstring($clean['bytes']);
+        self::assertNotFalse($image);
+        $pixel = imagecolorsforindex($image, imagecolorat($image, 0, 0));
+        self::assertSame(127, $pixel['alpha'], 'the one palette entry is fully transparent (tRNS)');
+    }
+
+    public function testAJpegRestartIntervalSegmentIsKept(): void
+    {
+        $base = self::baseJpeg();
+        $dri  = self::segment(0xDD, "\x00\x01");
+        // After the quantisation tables, before the frame header: where an encoder writes it.
+        $at   = (int) strpos($base, "\xFF\xC0");
+        self::assertGreaterThan(0, $at);
+        $with = substr($base, 0, $at) . $dri . substr($base, $at);
+
+        $clean = ImageNormaliser::clean($with);
+
+        self::assertNotNull($clean);
+        self::assertStringContainsString($dri, $clean['bytes'], 'DRI declares the restart markers; without it the scan cannot be decoded');
+        self::assertSame($with, $clean['bytes']);
+    }
+
+    /** A 2-frame animated WebP with a colour profile, an animation header and EXIF/XMP to drop. */
+    private static function animatedWebp(): string
+    {
+        $base = base64_decode(self::BASE_WEBP_B64, true);
+        self::assertIsString($base);
+        $vp8l  = substr($base, 12);
+        $chunk = static fn (string $t, string $d): string => $t . pack('V', strlen($d)) . $d . (strlen($d) & 1 ? "\0" : '');
+        $frame = static fn (): string => $chunk('ANMF', "\0\0\0\0\0\0\0\0\0\0\0\0" . "\x64\0\0\x00" . $vp8l);
+        $vp8x  = $chunk('VP8X', chr(0x20 | 0x08 | 0x04 | 0x02) . "\0\0\0" . "\0\0\0" . "\0\0\0");
+        $body  = 'WEBP' . $vp8x . $chunk('ICCP', 'a colour profile') . $chunk('ANIM', "\xFF\xFF\xFF\xFF\0\0")
+            . $frame() . $frame()
+            . $chunk('EXIF', "Exif\0\0" . self::exifTiff(1)) . $chunk('XMP ', '<x:xmpmeta>FakeCam</x:xmpmeta>');
+
+        return 'RIFF' . pack('V', strlen($body)) . $body;
+    }
+
+    public function testAnAnimatedWebpKeepsItsFramesAnimationHeaderAndProfile(): void
+    {
+        $clean = ImageNormaliser::clean(self::animatedWebp());
+
+        self::assertNotNull($clean);
+        self::assertTrue($clean['animated']);
+        self::assertSame(2, substr_count($clean['bytes'], 'ANMF'), 'both frames');
+        self::assertStringContainsString('ANIM', $clean['bytes']);
+        self::assertStringContainsString('ICCP' . pack('V', 16) . 'a colour profile', $clean['bytes']);
+        self::assertStringNotContainsString('FakeCam', $clean['bytes']);
+        self::assertStringNotContainsString('EXIF', $clean['bytes']);
+        // The extended header keeps the animation and profile flags and loses the EXIF and XMP ones.
+        self::assertSame(0x20 | 0x02, ord($clean['bytes'][20]));
+    }
+
+    public function testAGifAnimExtsLoopBlockIsKept(): void
+    {
+        $head  = "GIF89a\x01\x00\x01\x00\x80\x00\x00\xFF\xFF\xFF\x00\x00\x00";
+        $image = "\x2C\x00\x00\x00\x00\x01\x00\x01\x00\x00\x02\x02\x44\x01\x00";
+        $loop  = "\x21\xFF\x0BANIMEXTS1.0\x03\x01\x02\x00\x00";
+
+        $clean = ImageNormaliser::clean($head . $loop . $image . "\x3B");
+
+        self::assertNotNull($clean);
+        self::assertSame($head . $loop . $image . "\x3B", $clean['bytes'], 'the loop count stays, repeat count 2 included');
+    }
+
+    // ── what a turn needs, and the largest file ────────────────────────
+
+    #[RequiresPhpExtension('gd')]
+    public function testATurnThatTheFreeMemoryCannotHoldIsRefusedNotFatal(): void
+    {
+        $im = imagecreatetruecolor(2000, 1500);
+        ob_start();
+        imagejpeg($im, null, 70);
+        $jpeg = (string) ob_get_clean();
+        $with = "\xFF\xD8" . self::segment(0xE1, "Exif\0\0" . self::exifTiff(6)) . substr($jpeg, 2);
+        $path = $this->tempFile($with);
+
+        $before = (string) ini_get('memory_limit');
+        try {
+            // 3 MP * 8 bytes = 24 MB needed; leave only 8 MB free.
+            ini_set('memory_limit', (string) (memory_get_usage() + 8 * 1024 * 1024));
+            self::assertFalse(ImageNormaliser::normalise($path), 'refused cleanly');
+            self::assertSame($with, file_get_contents($path), 'and the file is as it came');
+
+            // Control: with room, the same file turns.
+            ini_set('memory_limit', (string) (memory_get_usage() + 400 * 1024 * 1024));
+            self::assertTrue(ImageNormaliser::normalise($path));
+            self::assertSame([1500, 2000], array_slice((array) getimagesize($path), 0, 2), 'turned upright');
+        } finally {
+            ini_set('memory_limit', $before);
+        }
+    }
+
+    public function testAFileOverTheByteCeilingIsRefusedBeforeItIsRead(): void
+    {
+        $bytes = self::baseJpeg() . str_repeat("\0", ImageNormaliser::MAX_BYTES);
+        $path  = $this->tempFile($bytes);
+
+        self::assertFalse(ImageNormaliser::normalise($path));
+        self::assertSame(strlen($bytes), filesize($path), 'left as it came');
+    }
+
     // ── every route's allowed type goes through the same rewrite ───────
 
     /** @return array<string, array{callable(): string}> */
@@ -770,7 +929,25 @@ final class ImageNormaliserTest extends TestCase
         $path = $this->tempFile($jpeg);
 
         self::assertTrue(ImageNormaliser::normalise($path));
-        self::assertStringContainsString('FAKE-PROFILE-BYTES', (string) file_get_contents($path));
+        $after = (string) file_get_contents($path);
+        self::assertStringContainsString('FAKE-PROFILE-BYTES', $after);
+        // The re-encode starts with its JFIF header; the profile goes straight after it, ahead of the tables.
+        self::assertSame("\xFF\xD8\xFF\xE0", substr($after, 0, 4));
+        $jfifEnd = 4 + ((ord($after[4]) << 8) | ord($after[5]));
+        self::assertSame("\xFF\xE2", substr($after, $jfifEnd, 2), 'the profile follows the JFIF header');
+    }
+
+    public function testAReturnedProfileGoesFirstWhenTheFileDoesNotStartWithJfif(): void
+    {
+        $base  = self::baseJpeg();                                    // starts with a JFIF header
+        $adobe = self::segment(0xEE, 'Adobe' . "\x00\x64\x00\x00\x00\x00\x01");
+        $in    = "\xFF\xD8" . $adobe . substr($base, 2);            // the Adobe marker first, JFIF second
+        $icc   = self::segment(0xE2, "ICC_PROFILE\0\x01\x01PROFILE");
+
+        $clean = ImageNormaliser::clean($in, [$icc]);
+
+        self::assertNotNull($clean);
+        self::assertStringStartsWith("\xFF\xD8" . $icc . $adobe, $clean['bytes']);
     }
 
     public function testATurnedPhotoIsRefusedWhenNoImageLibraryCanTurnIt(): void
