@@ -357,7 +357,7 @@ jobs:
   # checked-out-commit check against expected_sha, and, for production, waits for
   # the environment's approval again. The token rights and secrets are unchanged.
   deploy_try2:
-    name: deploy (try 2)
+    name: deploy (try 2, the first try could not connect and nothing was copied yet)
     needs: deploy
     if: ${{ !cancelled() && needs.deploy.outputs.ok == 'unreached' }}
     runs-on: ubuntu-latest
@@ -373,7 +373,7 @@ jobs:
     steps: *deploy_steps
 
   deploy_try3:
-    name: deploy (try 3)
+    name: deploy (try 3, the earlier tries could not connect and nothing was copied yet)
     needs: deploy_try2
     if: ${{ !cancelled() && needs.deploy_try2.outputs.ok == 'unreached' }}
     runs-on: ubuntu-latest
