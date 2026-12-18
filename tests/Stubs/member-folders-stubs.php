@@ -8,6 +8,13 @@
 
 declare(strict_types=1);
 
+if (!class_exists('wpdb')) {
+    class wpdb
+    {
+        public string $last_error = '';
+    }
+}
+
 if (!function_exists('get_userdata')) {
     function get_userdata($userId)
     {

@@ -145,7 +145,7 @@ final class MemberFileRemover
             return null;
         }
         $realRoot = realpath($root);
-        if ($realRoot === false || $realRoot === '' || !is_dir($realRoot)) {
+        if ($realRoot === false || !is_dir($realRoot)) {
             return null;
         }
         $realRoot = self::unify($realRoot);

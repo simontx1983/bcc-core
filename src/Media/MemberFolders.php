@@ -41,11 +41,8 @@ final class MemberFolders
     public static function usersRoot(): string
     {
         $base = '';
-        if (class_exists('PeepSo') && method_exists('PeepSo', 'get_peepso_dir')) {
-            $dir = \PeepSo::get_peepso_dir();
-            if (is_string($dir)) {
-                $base = $dir;
-            }
+        if (class_exists('PeepSo')) {
+            $base = \PeepSo::get_peepso_dir();
         }
         if ($base === '' && defined('WP_CONTENT_DIR')) {
             $base = rtrim((string) constant('WP_CONTENT_DIR'), '/\\') . '/peepso';
@@ -61,7 +58,7 @@ final class MemberFolders
     public static function isGone(int $userId): bool
     {
         global $wpdb;
-        if ($userId <= 0 || !function_exists('get_userdata') || !is_object($wpdb)) {
+        if ($userId <= 0 || !function_exists('get_userdata') || !($wpdb instanceof \wpdb)) {
             return false;
         }
         $wpdb->last_error = '';
@@ -69,7 +66,13 @@ final class MemberFolders
             return false;
         }
 
-        return (string) $wpdb->last_error === '';
+        return self::lastError($wpdb) === '';
+    }
+
+    /** Read apart from the write above, so the answer is what the lookup left behind. */
+    private static function lastError(\wpdb $db): string
+    {
+        return $db->last_error;
     }
 
     /**

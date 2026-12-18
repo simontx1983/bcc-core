@@ -40,9 +40,7 @@ final class MemberFoldersTest extends TestCase
         mkdir($this->users, 0777, true);
 
         $this->savedWpdb = $GLOBALS['wpdb'] ?? null;
-        $GLOBALS['wpdb'] = new class {
-            public string $last_error = '';
-        };
+        $GLOBALS['wpdb'] = new \wpdb();
         $GLOBALS['__bcc_mf_users'] = [];
         $GLOBALS['__bcc_mf_fail']  = false;
     }
