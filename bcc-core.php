@@ -496,6 +496,17 @@ add_filter(
     3
 );
 
+// PeepSo fetches its product catalogue from peepso.com on `init`, blocking
+// for up to 10 s, once an hour in whichever requests come first. Nothing
+// reads the result, so outside wp-admin that one GET is answered locally;
+// wp-admin still reaches peepso.com. See PeepSoCatalogueGate.
+add_filter(
+    'pre_http_request',
+    [\BCC\Core\PeepSo\PeepSoCatalogueGate::class, 'answerOutsideAdmin'],
+    10,
+    3
+);
+
 // ── System health filter contributors ──────────────────────────
 // Phase 3 of the post-stabilization observability initiative
 // (2026-05-09). Each plugin contributes a top-level block via

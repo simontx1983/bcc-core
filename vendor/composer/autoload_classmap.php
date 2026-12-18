@@ -89,6 +89,7 @@ return array(
     'BCC\\Core\\PeepSo\\PeepSo' => $baseDir . '/src/PeepSo/PeepSo.php',
     'BCC\\Core\\PeepSo\\PeepSoAddPostGuard' => $baseDir . '/src/PeepSo/PeepSoAddPostGuard.php',
     'BCC\\Core\\PeepSo\\PeepSoBlockWriter' => $baseDir . '/src/PeepSo/PeepSoBlockWriter.php',
+    'BCC\\Core\\PeepSo\\PeepSoCatalogueGate' => $baseDir . '/src/PeepSo/PeepSoCatalogueGate.php',
     'BCC\\Core\\PeepSo\\PeepSoCommentWriter' => $baseDir . '/src/PeepSo/PeepSoCommentWriter.php',
     'BCC\\Core\\PeepSo\\PeepSoFollowWriter' => $baseDir . '/src/PeepSo/PeepSoFollowWriter.php',
     'BCC\\Core\\PeepSo\\PeepSoGifWriter' => $baseDir . '/src/PeepSo/PeepSoGifWriter.php',
