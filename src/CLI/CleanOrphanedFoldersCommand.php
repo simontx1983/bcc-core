@@ -6,7 +6,8 @@
  * THIS IS ITS ONLY ENTRY POINT besides the account-delete step: no REST route,
  * cron hook, migration or admin handler reaches it, and a deploy runs nothing.
  *
- *     # Counts only: never an id, a file name or a path.
+ *     # Counts only: never an id or a file name. A path is printed only when the
+ *     # users folder could not be read: the one it looked for, on this console only.
  *     wp bcc-core clean-orphans
  *
  *     # Apply: needs the token the count printed (it is bound to BCC_ENV).
@@ -70,10 +71,20 @@ final class CleanOrphanedFoldersCommand
             // Written BEFORE the work, so a run that is killed still leaves a trace.
             \BCC\Core\Log\Logger::info('[bcc-core] clean-orphans starting', ['environment' => $env, 'limit' => $parsed['limit']]);
         }
-        $report = MemberFolders::run($apply, $parsed['limit']);
+        $root   = MemberFolders::usersRoot();
+        $report = MemberFolders::run($apply, $parsed['limit'], $root);
 
         foreach (self::lines($report, $apply) as $line) {
             \WP_CLI::log($line);
+        }
+
+        // Zero counts from a folder that was never read are not "nothing found": say so, and fail.
+        if (MemberFolders::couldNotLook($report['stopped'])) {
+            \WP_CLI::log(sprintf('Users folder looked for: %s', $root !== '' ? $root : '(none)'));
+            if ($apply && class_exists(\BCC\Core\Log\Logger::class)) {
+                \BCC\Core\Log\Logger::warning('[bcc-core] clean-orphans could not read the users folder', ['stopped' => $report['stopped']]);
+            }
+            self::fail('Nothing was counted or removed: ' . $report['stopped'] . '.', CleanStoredImagesCommand::EXIT_FAILED);
         }
 
         if (!$apply) {
@@ -114,13 +125,18 @@ final class CleanOrphanedFoldersCommand
     }
 
     /**
-     * The counts as lines. No id, no file name, no path.
+     * The counts as lines. No id, no file name, no path. A run that never looked inside the users
+     * folder gets one line saying why, not a row of zeros that reads as "nothing found".
      *
      * @param array{folders: int, kept: int, other: int, links: int, orphans: int, files: int, bytes: int, refused: int, removed: int, failed: int, stopped: string} $report
      * @return list<string>
      */
     public static function lines(array $report, bool $apply): array
     {
+        if (MemberFolders::couldNotLook($report['stopped'])) {
+            return ['Not counted: ' . $report['stopped'] . '.'];
+        }
+
         $lines   = [];
         $lines[] = sprintf('Member folders found: %d. Their member still exists: %d.', $report['folders'], $report['kept']);
         $lines[] = sprintf('Folders whose member is gone: %d (%d file(s), %s bytes).', $report['orphans'], $report['files'], number_format($report['bytes']));
