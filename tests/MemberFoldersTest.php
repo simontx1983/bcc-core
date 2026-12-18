@@ -211,6 +211,20 @@ final class MemberFoldersTest extends TestCase
         self::assertSame('precious', file_get_contents($outside . '/keep.jpg'));
     }
 
+    public function testACountSaysWhichFoldersItWouldLeaveWhole(): void
+    {
+        $this->put('41/a.jpg', '1');
+        $outside = $this->base . '/elsewhere';
+        mkdir($outside, 0777, true);
+        $this->linkDir($this->users . '/41/out', $outside);
+
+        $report = MemberFolders::run(false, 0, $this->users);
+
+        self::assertSame(1, $report['orphans']);
+        self::assertSame(1, $report['refused']);
+        self::assertSame(0, $report['files'], 'a folder that would be refused adds nothing to the counts of what would go');
+    }
+
     public function testALinkAmongTheMemberFoldersIsNeverFollowed(): void
     {
         $outside = $this->base . '/elsewhere';

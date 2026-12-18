@@ -138,6 +138,17 @@ final class MemberFileRemoverTest extends TestCase
         self::assertSame('precious', file_get_contents($this->outside . '/keep.jpg'));
     }
 
+    public function testALinkToAnotherMembersFolderInsideTheRootIsRefused(): void
+    {
+        $this->put('8/photos/a.jpg', 'neighbour');
+        mkdir($this->root . '/7', 0777, true);
+        $this->linkDir($this->root . '/7/photos', $this->root . '/8/photos');
+
+        self::assertSame(MemberFileRemover::REFUSED, MemberFileRemover::removeFile($this->root, $this->root . '/7/photos/a.jpg'));
+        self::assertSame(MemberFileRemover::REFUSED, MemberFileRemover::removeTree($this->root, $this->root . '/7/photos')['status']);
+        self::assertFileExists($this->root . '/8/photos/a.jpg', 'a link that stays inside the users folder still must not be followed');
+    }
+
     public function testALinkedRootFolderForTheMemberIsRefusedAsATree(): void
     {
         $this->linkDir($this->root . '/7', $this->outside);

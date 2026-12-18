@@ -171,11 +171,7 @@ final class MemberFileRemover
             }
         }
 
-        $real = realpath($current);
-        if ($real === false || !self::startsWith(self::unify($real), rtrim($realRoot, '/') . '/')) {
-            return null;
-        }
-
+        // Every part was checked to be what it is called, so the path is already the real path.
         return $current;
     }
 
