@@ -124,7 +124,25 @@ add_action('plugins_loaded', [\BCC\Core\ServiceLocator::class, 'freeze'], PHP_IN
 // cleaned. Nothing else reaches it (no route, cron, migration or admin page).
 if (defined('WP_CLI') && WP_CLI) {
     \WP_CLI::add_command('bcc-core clean-images', \BCC\Core\CLI\CleanStoredImagesCommand::class);
+    // The same for the picture folders of members who are already gone.
+    \WP_CLI::add_command('bcc-core clean-orphans', \BCC\Core\CLI\CleanOrphanedFoldersCommand::class);
 }
+
+// A member's picture folder goes with the member. WordPress has already removed the
+// account when this fires; MemberFolders refuses unless that is proven, and never
+// follows a link or leaves the users folder.
+add_action('deleted_user', static function ($userId): void {
+    $result = \BCC\Core\Media\MemberFolders::removeFor((int) $userId);
+    if (
+        in_array($result['status'], [\BCC\Core\Media\MemberFileRemover::REFUSED, \BCC\Core\Media\MemberFileRemover::FAILED], true)
+        && class_exists(\BCC\Core\Log\Logger::class)
+    ) {
+        \BCC\Core\Log\Logger::warning('[bcc-core] a deleted member\'s picture folder was not removed', [
+            'user_id' => (int) $userId,
+            'status'  => $result['status'],
+        ]);
+    }
+});
 
 // ── Logger secret pre-seed ──────────────────────────────────────
 // Logger::ensureInit() writes `bcc_log_file_secret` to wp_options on the
