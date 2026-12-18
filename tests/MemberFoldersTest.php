@@ -8,6 +8,9 @@ use BCC\Core\CLI\CleanOrphanedFoldersCommand;
 use BCC\Core\CLI\CleanStoredImagesCommand;
 use BCC\Core\Media\MemberFileRemover;
 use BCC\Core\Media\MemberFolders;
+use PHPUnit\Framework\Attributes\DataProvider;
+use PHPUnit\Framework\Attributes\PreserveGlobalState;
+use PHPUnit\Framework\Attributes\RunInSeparateProcess;
 use PHPUnit\Framework\TestCase;
 
 require_once __DIR__ . '/Stubs/member-folders-stubs.php';
@@ -19,6 +22,10 @@ require_once __DIR__ . '/Stubs/member-folders-stubs.php';
  * bytes, the ones that must go are not. The member lookup is a stub with two switches: who
  * exists, and whether the database fails (a failed read also answers "no such member", which must
  * never be taken for "gone").
+ *
+ * Where the users folder is, and the command's output, are checked in separate processes: those
+ * cases define WP_CONTENT_DIR, a PeepSo class and WP_CLI (Stubs/member-folders-process-stubs.php),
+ * none of which may leak into other suites.
  */
 final class MemberFoldersTest extends TestCase
 {
@@ -287,6 +294,179 @@ final class MemberFoldersTest extends TestCase
         self::assertSame(16, strlen(CleanOrphanedFoldersCommand::token('staging')));
         self::assertNotSame(CleanOrphanedFoldersCommand::token('staging'), CleanOrphanedFoldersCommand::token('production'), 'bound to the environment');
         self::assertNotSame(CleanOrphanedFoldersCommand::token('staging'), CleanStoredImagesCommand::token('staging'), 'not interchangeable with the other command');
+    }
+
+    // ── where the users folder is ───────────────────────────────────────
+
+    /**
+     * The bug: under WP-CLI PeepSo does not boot and answers a bare separator. Taken as a folder it
+     * gave "/users", and every count read zero. The stub follows the real PeepSo code path, and the
+     * first assertion checks that it really answers the separator: a stub answering '' would agree
+     * with the old code, which already handled ''.
+     */
+    #[RunInSeparateProcess]
+    #[PreserveGlobalState(false)]
+    public function testUnderWpCliTheWpContentFolderIsUsedNotTheBareSeparatorPeepSoAnswers(): void
+    {
+        $this->processWorld($this->base);
+
+        self::assertSame(DIRECTORY_SEPARATOR, \PeepSo::get_peepso_dir(), 'the stub answers what PeepSo answers unbooted');
+        self::assertSame($this->users, MemberFolders::usersRoot());
+
+        $this->put('41/a.jpg', '1');
+        $report = MemberFolders::run(false);
+        self::assertSame('', $report['stopped']);
+        self::assertSame(1, $report['folders'], 'the real users folder was read');
+    }
+
+    /** @return array<string, array{string}> */
+    public static function separatorsOnly(): array
+    {
+        return ['a slash (a Linux host)' => ['/'], 'a backslash (a Windows host)' => ['\\'], 'two slashes' => ['//']];
+    }
+
+    /** Whatever the host's separator, a PeepSo answer that is nothing but separators is not a folder. */
+    #[DataProvider('separatorsOnly')]
+    #[RunInSeparateProcess]
+    #[PreserveGlobalState(false)]
+    public function testAPeepSoAnswerOfOnlySeparatorsIsNeverTheFolder(string $answer): void
+    {
+        $this->processWorld($this->base);
+        $GLOBALS['__bcc_mf_peepso_filter'] = $answer;
+
+        self::assertSame($answer, \PeepSo::get_peepso_dir());
+        self::assertSame($this->users, MemberFolders::usersRoot());
+    }
+
+    #[RunInSeparateProcess]
+    #[PreserveGlobalState(false)]
+    public function testUnderWpCliTheStoredPeepSoFolderSettingIsUsed(): void
+    {
+        $this->processWorld($this->base);
+        $GLOBALS['__bcc_mf_options']['peepso_config'] = ['site_peepso_dir' => $this->base . '/elsewhere/peepso', 'other' => 'x'];
+
+        self::assertSame($this->base . '/elsewhere/peepso/users', MemberFolders::usersRoot());
+    }
+
+    /** @return array<string, array{mixed}> */
+    public static function settingsThatNameNoFolder(): array
+    {
+        return ['empty (PeepSo then uses its default)' => [''], 'only a separator' => ['/'], 'not a string' => [['x']]];
+    }
+
+    #[DataProvider('settingsThatNameNoFolder')]
+    #[RunInSeparateProcess]
+    #[PreserveGlobalState(false)]
+    public function testASettingThatNamesNoFolderFallsBackToWpContent(mixed $setting): void
+    {
+        $this->processWorld($this->base);
+        $GLOBALS['__bcc_mf_options']['peepso_config'] = ['site_peepso_dir' => $setting];
+
+        self::assertSame($this->users, MemberFolders::usersRoot());
+    }
+
+    /**
+     * On a web request PeepSo's own answer still comes first. It is made to differ from the stored
+     * setting (as a `peepso_working_directory` filter would), so the order is what is tested.
+     */
+    #[RunInSeparateProcess]
+    #[PreserveGlobalState(false)]
+    public function testARealPeepSoFolderIsStillUsedFirst(): void
+    {
+        $this->processWorld($this->base);
+        $GLOBALS['__bcc_mf_peepso_booted']            = true;
+        $GLOBALS['__bcc_mf_options']['peepso_config'] = ['site_peepso_dir' => $this->base . '/from-setting'];
+        $GLOBALS['__bcc_mf_peepso_filter']           = str_replace('/', '\\', $this->base) . '\\from-peepso\\';
+
+        self::assertSame($this->base . '/from-peepso/users', MemberFolders::usersRoot());
+    }
+
+    // ── a run that could not look says so ───────────────────────────────
+
+    public function testARunThatCannotReadTheUsersFolderSaysWhyInsteadOfCountingZero(): void
+    {
+        $missing = MemberFolders::run(false, 0, $this->base . '/nowhere');
+        self::assertSame(MemberFolders::STOP_NOT_FOUND, $missing['stopped']);
+        self::assertTrue(MemberFolders::couldNotLook($missing['stopped']));
+        self::assertSame(MemberFolders::STOP_NOT_FOUND, MemberFolders::run(true, 0, $this->base . '/nowhere', $this->base . '/run.lock')['stopped']);
+
+        $noRoot = MemberFolders::run(true, 0, '');
+        self::assertSame(MemberFolders::STOP_NO_ROOT, $noRoot['stopped']);
+        self::assertTrue(MemberFolders::couldNotLook($noRoot['stopped']));
+
+        self::assertSame(['Not counted: the users folder was not found.'], CleanOrphanedFoldersCommand::lines($missing, false));
+        self::assertSame(['Not counted: no users folder could be worked out.'], CleanOrphanedFoldersCommand::lines($noRoot, true));
+    }
+
+    public function testARunThatDidLookIsNotTakenForOneThatCouldNot(): void
+    {
+        foreach (['', MemberFolders::STOP_LIMIT, MemberFolders::STOP_LOCKED, 'the users folder holds more entries than one run reads'] as $stopped) {
+            self::assertFalse(MemberFolders::couldNotLook($stopped), $stopped);
+        }
+
+        $report = MemberFolders::run(false, 0, $this->users);
+        self::assertSame('', $report['stopped']);
+        self::assertStringContainsString('Member folders found: 0.', implode("\n", CleanOrphanedFoldersCommand::lines($report, false)), 'an empty folder that was read is "nothing found"');
+    }
+
+    /** `wp bcc-core clean-orphans` on a folder it cannot find: the reason and the folder it looked for, an error, never "Counted.". */
+    #[RunInSeparateProcess]
+    #[PreserveGlobalState(false)]
+    public function testTheCommandFailsAndNamesTheFolderWhenItCannotReadIt(): void
+    {
+        $content = $this->base . '/no-such-content';
+        $this->processWorld($content);
+
+        $exit = $this->invokeCommand();
+
+        $cli = $GLOBALS['__bcc_mf_cli'];
+        self::assertSame(CleanStoredImagesCommand::EXIT_FAILED, $exit);
+        self::assertContains('Not counted: the users folder was not found.', $cli['log']);
+        self::assertContains('Users folder looked for: ' . $content . '/peepso/users', $cli['log']);
+        self::assertSame(['Nothing was counted or removed: the users folder was not found.'], $cli['error']);
+        self::assertSame([], $cli['success'], 'never "Counted."');
+        self::assertNotContains('COUNT ONLY — nothing was removed.', $cli['log']);
+    }
+
+    /** The control for the case above: the same command on a folder it can read counts and says "Counted.". */
+    #[RunInSeparateProcess]
+    #[PreserveGlobalState(false)]
+    public function testTheCommandCountsWhenItCanReadTheFolder(): void
+    {
+        $this->processWorld($this->base);
+        $this->put('41/a.jpg', '1');
+
+        $exit = $this->invokeCommand();
+
+        $cli = $GLOBALS['__bcc_mf_cli'];
+        self::assertNull($exit);
+        self::assertContains('Member folders found: 1. Their member still exists: 0.', $cli['log']);
+        self::assertSame(['Counted.'], $cli['success']);
+        self::assertSame([], $cli['error']);
+    }
+
+    /** The separate-process world: wp-content at $contentDir, PeepSo present but not booted (WP-CLI). */
+    private function processWorld(string $contentDir): void
+    {
+        self::assertFalse(defined('WP_CONTENT_DIR'), 'this case must run in its own process');
+        define('WP_CONTENT_DIR', $contentDir);
+        require_once __DIR__ . '/Stubs/member-folders-process-stubs.php';
+        $GLOBALS['__bcc_mf_options']       = [];
+        $GLOBALS['__bcc_mf_peepso_booted'] = false;
+        $GLOBALS['__bcc_mf_peepso_filter'] = null;
+        $GLOBALS['__bcc_mf_cli']           = ['log' => [], 'error' => [], 'success' => []];
+    }
+
+    /** Runs the command; the exit code it halted with, or null when it returned. */
+    private function invokeCommand(): ?int
+    {
+        try {
+            (new CleanOrphanedFoldersCommand())([], []);
+        } catch (\BccMfCliHalt $halt) {
+            return $halt->exitCode;
+        }
+
+        return null;
     }
 
     private function put(string $relative, string $bytes): void

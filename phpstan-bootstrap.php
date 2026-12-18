@@ -12,7 +12,10 @@ if (!defined('ABSPATH')) {
 if (!class_exists('PeepSo')) {
     class PeepSo
     {
-        /** PeepSo's working folder (wp-content/peepso/ unless configured), trailing separator included. */
+        /**
+         * PeepSo's working folder (wp-content/peepso/ unless configured), trailing separator included.
+         * Under WP-CLI PeepSo does not boot and this answers a bare separator; see MemberFolders::usersRoot().
+         */
         public static function get_peepso_dir(): string { return ''; }
     }
 }
