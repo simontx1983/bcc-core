@@ -156,9 +156,6 @@ final class MemberFileRemover
             return null;
         }
         $relative = substr($wanted, strlen($givenSlash));
-        if ($relative === '') {
-            return null;
-        }
         $current = rtrim($realRoot, '/');
         foreach (explode('/', $relative) as $part) {
             if ($part === '' || $part === '.' || $part === '..') {
