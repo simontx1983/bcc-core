@@ -104,6 +104,7 @@ class ComposerStaticInitea7b703606a2e0006d221abf64e2ef6e
         'BCC\\Core\\PeepSo\\PeepSo' => __DIR__ . '/../..' . '/src/PeepSo/PeepSo.php',
         'BCC\\Core\\PeepSo\\PeepSoAddPostGuard' => __DIR__ . '/../..' . '/src/PeepSo/PeepSoAddPostGuard.php',
         'BCC\\Core\\PeepSo\\PeepSoBlockWriter' => __DIR__ . '/../..' . '/src/PeepSo/PeepSoBlockWriter.php',
+        'BCC\\Core\\PeepSo\\PeepSoCatalogueGate' => __DIR__ . '/../..' . '/src/PeepSo/PeepSoCatalogueGate.php',
         'BCC\\Core\\PeepSo\\PeepSoCommentWriter' => __DIR__ . '/../..' . '/src/PeepSo/PeepSoCommentWriter.php',
         'BCC\\Core\\PeepSo\\PeepSoFollowWriter' => __DIR__ . '/../..' . '/src/PeepSo/PeepSoFollowWriter.php',
         'BCC\\Core\\PeepSo\\PeepSoGifWriter' => __DIR__ . '/../..' . '/src/PeepSo/PeepSoGifWriter.php',
