@@ -9,6 +9,13 @@ if (!defined('ABSPATH')) {
 }
 
 // PeepSo plugin stubs (referenced from src/PeepSo/*.php)
+if (!class_exists('PeepSo')) {
+    class PeepSo
+    {
+        /** PeepSo's working folder (wp-content/peepso/ unless configured), trailing separator included. */
+        public static function get_peepso_dir(): string { return ''; }
+    }
+}
 if (!class_exists('PeepSoActivity')) {
     class PeepSoActivity
     {
