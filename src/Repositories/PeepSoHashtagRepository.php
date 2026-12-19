@@ -116,17 +116,60 @@ final class PeepSoHashtagRepository
     /** How many of the most-used tags are recounted publicly (F-168). */
     public const PUBLIC_CANDIDATES = 50;
 
-    /** Transient holding the publicly recounted ranking (the full MAX_LIMIT slice). */
-    public const PUBLIC_CACHE_KEY = 'bcc_core_trending_public_v1';
+    /**
+     * Transient holding the publicly recounted ranking (the full MAX_LIMIT
+     * slice), when it was counted, and the bust stamp it was counted under.
+     * `_v2` because that stored shape is new: neither version ever reads the
+     * other's entry, during a rollout or a rollback.
+     */
+    public const PUBLIC_CACHE_KEY = 'bcc_core_trending_public_v2';
 
-    /** Seconds the public ranking is cached. */
+    /** Seconds a ranking stays fresh. */
     public const PUBLIC_CACHE_TTL = 600;
 
     /**
-     * Seconds a DEGRADED public ranking is cached: one counted while the
-     * non-open group lookup could not answer (a fail-closed undercount).
+     * Seconds a DEGRADED ranking stays fresh: one counted while the non-open
+     * group lookup could not answer (a fail-closed undercount).
      */
     public const DEGRADED_CACHE_TTL = 60;
+
+    /**
+     * Seconds a ranking is kept after it stops being fresh. In that window
+     * one request recounts while every other request is served the stale
+     * copy, so an expiry never sends every concurrent request into the
+     * aggregate at once.
+     */
+    public const STALE_GRACE = 300;
+
+    /**
+     * Transient holding the bust stamp: a new unique value at every
+     * bustPublicTrendingCache(). A ranking is stored with the stamp read
+     * BEFORE it was counted, and served only while that is still the stamp.
+     * It sits in the same store as the ranking, so wherever a ranking can be
+     * cached, its stamp is checked against a bust that is cached too.
+     */
+    public const PUBLIC_BUST_KEY = 'bcc_core_trending_public_bust';
+
+    /**
+     * The refresh lock: whoever adds this key recounts a stale ranking.
+     * Not released after the recount. A success leaves a fresh ranking,
+     * so nobody needs the lock, and a failure keeps the lock for
+     * REFRESH_LOCK_TTL, so a failing database sees one recount per
+     * REFRESH_LOCK_TTL instead of one per request. Same shape as
+     * bcc-trust's AdminDashboardRepository overview lock. Without a
+     * persistent object cache, `wp_cache_add` cannot see another request's
+     * lock, so every request that finds the ranking stale recounts, as
+     * every request that found it expired did before this lock existed.
+     */
+    public const REFRESH_LOCK       = 'trending_public_refresh';
+    public const REFRESH_LOCK_GROUP = 'bcc_core:hashtags';
+    public const REFRESH_LOCK_TTL   = 30;
+
+    /**
+     * Counts one recount may run. A bust that lands mid-count voids that
+     * count, and the next one counts against the new group privacy.
+     */
+    private const RECOUNT_ATTEMPTS = 2;
 
     /**
      * Trending hashtags counted over posts ANYONE can see (F-168).
@@ -162,11 +205,25 @@ final class PeepSoHashtagRepository
      *     ladder, across EVERY activity row backing the post. One row above
      *     10 hides the post.
      *
-     * Cached for PUBLIC_CACHE_TTL seconds as one ranking; `$limit` only
-     * slices it. A failed read returns [] and is NOT cached: trending fails
-     * closed (an empty rail) and recovers on the next request. A ranking
-     * counted while the non-open group lookup could not answer is served
-     * (fail-closed undercount) and cached only for DEGRADED_CACHE_TTL.
+     * Counted as one ranking; `$limit` only slices it. The ranking is fresh
+     * for PUBLIC_CACHE_TTL seconds (DEGRADED_CACHE_TTL for a ranking counted
+     * while the non-open group lookup could not answer: a fail-closed
+     * undercount, served but soon recounted).
+     *
+     * Once it is stale, ONE request (the one that takes REFRESH_LOCK)
+     * recounts, and the others are served the stale copy for up to
+     * STALE_GRACE seconds. With no copy (the first read, a copy past its
+     * grace, or after a bust), the request counts at once, without the
+     * lock: an empty rail would be cached downstream (the frontend's
+     * shared page data), so there is nothing to serve in its place.
+     *
+     * A failed read is never cached. With no copy, trending fails closed
+     * (an empty rail) and recovers on the next request; with a stale copy,
+     * that copy is served if no bust has happened since it was counted.
+     *
+     * A bust (a group's privacy changed) is enforced at once: its stamp
+     * voids every ranking counted before it, including one whose count was
+     * still running when the bust landed (see recountAndStore()).
      *
      * @return list<object{ht_name: string, ht_count: int}>
      */
@@ -174,36 +231,27 @@ final class PeepSoHashtagRepository
     {
         $limit = max(1, min(self::MAX_LIMIT, $limit));
 
-        $cached = get_transient(self::PUBLIC_CACHE_KEY);
-        if (is_array($cached)) {
-            $ranking = self::rankingFromCache($cached);
+        $copy = self::storedRanking();
+        if ($copy !== null) {
+            $freshFor = $copy['cacheable'] ? self::PUBLIC_CACHE_TTL : self::DEGRADED_CACHE_TTL;
+            if (time() - $copy['built_at'] < $freshFor
+                || wp_cache_add(self::REFRESH_LOCK, 1, self::REFRESH_LOCK_GROUP, self::REFRESH_LOCK_TTL) === false
+            ) {
+                return array_slice($copy['ranking'], 0, $limit);
+            }
+
+            // This request holds the lock and recounts.
+            $ranking = self::recountAndStore();
             if ($ranking !== null) {
                 return array_slice($ranking, 0, $limit);
             }
+            // The recount's read failed: the stale copy, unless a bust
+            // landed after it was read above.
+            return self::bustStamp() === $copy['bust'] ? array_slice($copy['ranking'], 0, $limit) : [];
         }
 
-        $cacheable = true;
-        $ranking   = self::computePublicRanking($cacheable);
-        if ($ranking === null) {
-            return [];
-        }
-        $toCache = [];
-        foreach ($ranking as $r) {
-            $toCache[] = [$r->ht_name, $r->ht_count];
-        }
-        // A ranking counted while the non-open group lookup could not answer
-        // ran with the gate's fail-closed predicate, which also dropped OPEN
-        // groups' public_all posts. It is cached only briefly: long enough
-        // that a persistent lookup failure cannot make every anonymous request
-        // rerun the aggregate, short enough not to pin the undercount for
-        // PUBLIC_CACHE_TTL.
-        set_transient(
-            self::PUBLIC_CACHE_KEY,
-            $toCache,
-            $cacheable ? self::PUBLIC_CACHE_TTL : self::DEGRADED_CACHE_TTL
-        );
-
-        return array_slice($ranking, 0, $limit);
+        $ranking = self::recountAndStore();
+        return $ranking === null ? [] : array_slice($ranking, 0, $limit);
     }
 
     /**
@@ -216,10 +264,104 @@ final class PeepSoHashtagRepository
      * whose only posts are now hidden) for up to PUBLIC_CACHE_TTL seconds.
      * A group opening up is the same in reverse. Public and static for the
      * same reason as that bust: the hook registers against the class.
+     *
+     * The stamp is written FIRST, then the copy deleted. A recount running
+     * now finds the new stamp when it finishes and does not store. One that
+     * already checked writes a copy carrying the old stamp, which
+     * storedRanking() never serves.
      */
     public static function bustPublicTrendingCache(): void
     {
+        set_transient(self::PUBLIC_BUST_KEY, uniqid('', true));
         delete_transient(self::PUBLIC_CACHE_KEY);
+    }
+
+    /** The current bust stamp; '' before the first bust (or after the store dropped it). */
+    private static function bustStamp(): string
+    {
+        $stamp = get_transient(self::PUBLIC_BUST_KEY);
+        return is_string($stamp) ? $stamp : '';
+    }
+
+    /**
+     * Count the ranking and store it, unless a bust lands while it counts.
+     *
+     * The stamp is read BEFORE counting. If it has changed when the count
+     * ends, the count used the group privacy from before the bust: it is
+     * neither stored nor returned, and the next attempt counts again. A
+     * bust during every attempt fails closed (an empty rail, nothing stored).
+     *
+     * @return list<object{ht_name: string, ht_count: int}>|null null = a read failed (nothing stored)
+     */
+    private static function recountAndStore(): ?array
+    {
+        for ($attempt = 0; $attempt < self::RECOUNT_ATTEMPTS; $attempt++) {
+            $stamp     = self::bustStamp();
+            $cacheable = true;
+            $ranking   = self::computePublicRanking($cacheable);
+            if ($ranking === null) {
+                return null;
+            }
+            if (self::bustStamp() !== $stamp) {
+                continue;
+            }
+
+            $toCache = [];
+            foreach ($ranking as $r) {
+                $toCache[] = [$r->ht_name, $r->ht_count];
+            }
+            // A degraded ranking (see DEGRADED_CACHE_TTL) is fresh only
+            // briefly: long enough that a persistent lookup failure cannot
+            // make every anonymous request rerun the aggregate, short enough
+            // not to pin the undercount for PUBLIC_CACHE_TTL.
+            set_transient(
+                self::PUBLIC_CACHE_KEY,
+                [
+                    'ranking'   => $toCache,
+                    'built_at'  => time(),
+                    'cacheable' => $cacheable,
+                    'bust'      => $stamp,
+                ],
+                ($cacheable ? self::PUBLIC_CACHE_TTL : self::DEGRADED_CACHE_TTL) + self::STALE_GRACE
+            );
+            return $ranking;
+        }
+
+        return [];
+    }
+
+    /**
+     * The stored ranking, or null when there is none this code may serve:
+     * none stored, another shape (another version's entry), or one counted
+     * under an older bust stamp (a write that raced a bust).
+     *
+     * @return array{ranking: list<object{ht_name: string, ht_count: int}>, built_at: int, cacheable: bool, bust: string}|null
+     */
+    private static function storedRanking(): ?array
+    {
+        $stored = get_transient(self::PUBLIC_CACHE_KEY);
+        if (!is_array($stored)
+            || !isset($stored['ranking'], $stored['built_at'], $stored['cacheable'], $stored['bust'])
+            || !is_array($stored['ranking'])
+            || !is_int($stored['built_at'])
+            || !is_bool($stored['cacheable'])
+            || !is_string($stored['bust'])
+        ) {
+            return null;
+        }
+        if ($stored['bust'] !== self::bustStamp()) {
+            return null;
+        }
+        $ranking = self::rankingFromCache($stored['ranking']);
+        if ($ranking === null) {
+            return null;
+        }
+        return [
+            'ranking'   => $ranking,
+            'built_at'  => $stored['built_at'],
+            'cacheable' => $stored['cacheable'],
+            'bust'      => $stored['bust'],
+        ];
     }
 
     /**

@@ -7,10 +7,17 @@
  * $GLOBALS['__pt'] drives them:
  *   transients  key => value (delete_transient() removes it)
  *   ttl         key => seconds the last set_transient() asked for
+ *   sets        list<array{0: string, 1: mixed}> every set_transient() call,
+ *               in order (key, value)
  *   results     list of scripted query outcomes, consumed one per query():
  *               a list<object> (rows), false (query() fails), or
- *               ['error' => '...'] (query() "succeeds" but sets last_error)
+ *               ['error' => '...'] (query() "succeeds" but sets last_error),
+ *               or a Closure run when its query arrives (to act mid-query,
+ *               e.g. a bust) that returns one of those
  *   sql         list<string> every statement query() received, rendered
+ *
+ * wp_cache_add() (the refresh lock) is backed by the shared in-memory
+ * object cache (object-cache-stubs.php): it adds only a key not present.
  *
  * Required from setUp() of a #[RunTestsInSeparateProcesses] class, never at
  * file scope.
@@ -19,6 +26,21 @@
 declare(strict_types=1);
 
 namespace {
+    require_once __DIR__ . '/object-cache-stubs.php';
+
+    if (!function_exists('wp_cache_add')) {
+        /** @param mixed $value */
+        function wp_cache_add(string $key, $value, string $group = '', int $ttl = 0): bool
+        {
+            $k = $group . ':' . $key;
+            if (array_key_exists($k, \BccTestPersistentCache::$store)) {
+                return false;
+            }
+            \BccTestPersistentCache::$store[$k] = $value;
+            return true;
+        }
+    }
+
     if (!function_exists('get_transient')) {
         /** @return mixed */
         function get_transient(string $key)
@@ -32,6 +54,7 @@ namespace {
         {
             $GLOBALS['__pt']['transients'][$key] = $value;
             $GLOBALS['__pt']['ttl'][$key]        = $ttl;
+            $GLOBALS['__pt']['sets'][]           = [$key, $value];
             return true;
         }
     }
@@ -79,6 +102,9 @@ namespace {
             {
                 $GLOBALS['__pt']['sql'][] = $sql;
                 $outcome = array_shift($GLOBALS['__pt']['results']);
+                if ($outcome instanceof \Closure) {
+                    $outcome = $outcome();
+                }
                 if ($outcome === false || $outcome === null) {
                     // A failure path that leaves last_result STALE, like wpdb's !ready guard.
                     return false;
