@@ -1559,9 +1559,20 @@ final class PeepSoGroupRepository
      *                       AND CAST(pm.meta_value AS UNSIGNED) IN (1, 2))
      *      GROUP BY p.post_status;
      *
+     * `$fresh` (default false): read the database, never the cache. For a
+     * caller that has just read a newer bust signal from the store and needs
+     * a list at least as new as that signal (the public trending recount,
+     * which reads its bust stamp first). The cache cannot promise that: the
+     * list's key is built from the generation, and a re-read of the
+     * generation in the same request can come from the request's own copy,
+     * from before another request's bump (CONVENTIONS trap 23). A fresh
+     * read writes nothing to the cache either, because the key it would
+     * write under comes from that same copy of the generation. Every other
+     * caller leaves it false and is unchanged.
+     *
      * @return list<int>|null null = cannot answer; caller must fail closed
      */
-    public static function getNonOpenGroupIdsStrict(int $limit = self::NONOPEN_DEFAULT_LIMIT): ?array
+    public static function getNonOpenGroupIdsStrict(int $limit = self::NONOPEN_DEFAULT_LIMIT, bool $fresh = false): ?array
     {
         if ($limit <= 0) {
             return null;
@@ -1573,11 +1584,14 @@ final class PeepSoGroupRepository
         // Only a PROVEN-complete list is ever stored. The `:halls` segment
         // retires every list cached before unpublished Halls joined the
         // set, so none of those is served after this deploys.
-        $genKey = self::nonOpenCacheKey($limit) . ':strict:halls';
-        $cached = wp_cache_get($genKey, self::NONOPEN_CACHE_GROUP);
-        if (is_array($cached)) {
-            /** @var list<int> $cached */
-            return $cached;
+        $genKey = null;
+        if (!$fresh) {
+            $genKey = self::nonOpenCacheKey($limit) . ':strict:halls';
+            $cached = wp_cache_get($genKey, self::NONOPEN_CACHE_GROUP);
+            if (is_array($cached)) {
+                /** @var list<int> $cached */
+                return $cached;
+            }
         }
 
         global $wpdb;
@@ -1656,7 +1670,9 @@ final class PeepSoGroupRepository
             }
         }
 
-        wp_cache_set($genKey, $ids, self::NONOPEN_CACHE_GROUP, self::NONOPEN_CACHE_TTL);
+        if ($genKey !== null) {
+            wp_cache_set($genKey, $ids, self::NONOPEN_CACHE_GROUP, self::NONOPEN_CACHE_TTL);
+        }
 
         return $ids;
     }

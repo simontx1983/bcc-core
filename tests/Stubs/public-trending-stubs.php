@@ -15,6 +15,19 @@
  *               transient the same way, in the request's options. Our own
  *               set/delete update it; another request's do not (trap 48:
  *               bcc_test_pt_in_another_request()).
+ *   local_oc    "group:key" => value: THIS request's in-memory copy of every
+ *               other object-cache group (the group deny list's generation
+ *               and list among them), with the same rules: wp_cache_get()
+ *               answers from it unless forced and keeps a hit, a miss is
+ *               not kept, and this request's own set/add/incr/delete update
+ *               it. Another request's writes reach only the shared store.
+ *   nonopen_db  list<int>: the non-open group ids the DATABASE holds. The
+ *               deny-list query (PeepSoGroupRepository::
+ *               getNonOpenGroupIdsStrict()) is answered from it, newest id
+ *               first as its ORDER BY asks, without consuming `results`
+ *   nonopen_fail true: that query fails (query() returns false)
+ *   nonopen_sql list<string> every deny-list query, rendered (kept out of
+ *               `sql`, which holds the trending repository's statements)
  *   ext         false = no persistent object cache (wp_using_ext_object_cache);
  *               default true
  *   fail_set    key => true: set_transient() for that key fails, writes nothing
@@ -27,11 +40,13 @@
  *               a list<object> (rows), false (query() fails), or
  *               ['error' => '...'] (query() "succeeds" but sets last_error),
  *               or a Closure run when its query arrives (to act mid-query,
- *               e.g. a bust) that returns one of those
+ *               e.g. a bust) that returns one of those; it receives the
+ *               rendered SQL, so an answer can depend on what it excludes
  *   sql         list<string> every statement query() received, rendered
  *
- * wp_cache_add() (the refresh lock) is backed by the shared in-memory
- * object cache (object-cache-stubs.php): it adds only a key not present.
+ * The object-cache functions below replace object-cache-stubs.php's (they
+ * are defined first) with the same shared store plus the per-request copy.
+ * wp_cache_add() (the refresh lock) adds only a key not in the shared store.
  * A transient is also mirrored there under group `transient`, where
  * WordPress keeps transients when a persistent object cache is in use, so
  * a forced `wp_cache_get($key, 'transient', true)` reads the shared store
@@ -44,23 +59,58 @@
 declare(strict_types=1);
 
 namespace {
+    if (!function_exists('bcc_test_pt_local_put')) {
+        /**
+         * Keep $value in THIS request's copy: group `transient` in `local`
+         * (keyed as get_transient() keys it), every other group in
+         * `local_oc`.
+         *
+         * @param mixed $value
+         */
+        function bcc_test_pt_local_put(string $key, string $group, $value): void
+        {
+            if ($group === 'transient') {
+                $GLOBALS['__pt']['local'][$key] = $value;
+                return;
+            }
+            $GLOBALS['__pt']['local_oc'][$group . ':' . $key] = $value;
+        }
+
+        function bcc_test_pt_local_drop(string $key, string $group): void
+        {
+            if ($group === 'transient') {
+                unset($GLOBALS['__pt']['local'][$key]);
+                return;
+            }
+            unset($GLOBALS['__pt']['local_oc'][$group . ':' . $key]);
+        }
+
+        /** @return array{0: bool, 1: mixed} found, value */
+        function bcc_test_pt_local_get(string $key, string $group): array
+        {
+            $copy = $group === 'transient' ? ($GLOBALS['__pt']['local'] ?? []) : ($GLOBALS['__pt']['local_oc'] ?? []);
+            $k    = $group === 'transient' ? $key : $group . ':' . $key;
+            return array_key_exists($k, $copy) ? [true, $copy[$k]] : [false, null];
+        }
+    }
+
     if (!function_exists('wp_cache_get')) {
         /**
          * object-cache-stubs.php's read, plus the drop-in's per-request copy
-         * of a transient (trap 23), as Redis Object Cache's get() does it:
-         * an UNFORCED read in group `transient` answers from `local` first,
-         * as get_transient() does; a forced one reads the shared store; a
-         * hit from the shared store, forced or not, is kept in `local`
-         * (add_to_internal_cache), a miss is not.
+         * (trap 23), as Redis Object Cache's get() does it: an UNFORCED read
+         * answers from this request's copy first; a forced one reads the
+         * shared store; a hit from the shared store, forced or not, is kept
+         * in the copy (add_to_internal_cache), a miss is not.
          *
          * @return mixed
          */
         function wp_cache_get(string $key, string $group = '', bool $force = false)
         {
-            if ($group === 'transient' && !$force
-                && isset($GLOBALS['__pt']['local']) && array_key_exists($key, $GLOBALS['__pt']['local'])
-            ) {
-                return $GLOBALS['__pt']['local'][$key];
+            if (!$force) {
+                [$found, $value] = bcc_test_pt_local_get($key, $group);
+                if ($found) {
+                    return $value;
+                }
             }
             $k = $group . ':' . $key;
             if (!array_key_exists($k, \BccTestPersistentCache::$store)) {
@@ -70,14 +120,20 @@ namespace {
             if (is_int($value) && \BccTestPersistentCache::$stringifyIntsOnGet) {
                 $value = (string) $value;
             }
-            if ($group === 'transient') {
-                $GLOBALS['__pt']['local'][$key] = $value;
-            }
+            bcc_test_pt_local_put($key, $group, $value);
             return $value;
         }
     }
 
-    require_once __DIR__ . '/object-cache-stubs.php';
+    if (!function_exists('wp_cache_set')) {
+        /** @param mixed $value */
+        function wp_cache_set(string $key, $value, string $group = '', int $ttl = 0): bool
+        {
+            \BccTestPersistentCache::$store[$group . ':' . $key] = $value;
+            bcc_test_pt_local_put($key, $group, $value);
+            return true;
+        }
+    }
 
     if (!function_exists('wp_cache_add')) {
         /** @param mixed $value */
@@ -88,12 +144,37 @@ namespace {
                 return false;
             }
             \BccTestPersistentCache::$store[$k] = $value;
+            bcc_test_pt_local_put($key, $group, $value);
             if (isset($GLOBALS['__pt']['on_lock']) && $GLOBALS['__pt']['on_lock'] instanceof \Closure) {
                 ($GLOBALS['__pt']['on_lock'])();
             }
             return true;
         }
     }
+
+    if (!function_exists('wp_cache_delete')) {
+        function wp_cache_delete(string $key, string $group = ''): bool
+        {
+            unset(\BccTestPersistentCache::$store[$group . ':' . $key]);
+            bcc_test_pt_local_drop($key, $group);
+            return true;
+        }
+    }
+
+    if (!function_exists('wp_cache_incr')) {
+        /** @return int|false Redis INCR: on the shared value; a missing key starts at 0 */
+        function wp_cache_incr(string $key, int $offset = 1, string $group = '')
+        {
+            $k       = $group . ':' . $key;
+            $current = \BccTestPersistentCache::$store[$k] ?? null;
+            $next    = (is_numeric($current) ? (int) $current : 0) + $offset;
+            \BccTestPersistentCache::$store[$k] = $next;
+            bcc_test_pt_local_put($key, $group, $next);
+            return $next;
+        }
+    }
+
+    require_once __DIR__ . '/object-cache-stubs.php';
 
     if (!function_exists('wp_using_ext_object_cache')) {
         function wp_using_ext_object_cache(): bool
@@ -157,12 +238,15 @@ namespace {
          */
         function bcc_test_pt_in_another_request(\Closure $fn): mixed
         {
-            $mine = $GLOBALS['__pt']['local'] ?? [];
-            $GLOBALS['__pt']['local'] = [];
+            $mine   = $GLOBALS['__pt']['local'] ?? [];
+            $mineOc = $GLOBALS['__pt']['local_oc'] ?? [];
+            $GLOBALS['__pt']['local']    = [];
+            $GLOBALS['__pt']['local_oc'] = [];
             try {
                 return $fn();
             } finally {
-                $GLOBALS['__pt']['local'] = $mine;
+                $GLOBALS['__pt']['local']    = $mine;
+                $GLOBALS['__pt']['local_oc'] = $mineOc;
             }
         }
     }
@@ -201,10 +285,13 @@ namespace {
             /** @return int|false */
             public function query(string $sql)
             {
+                if (preg_match("/p\.post_type\s*=\s*'peepso-group'/", $sql) === 1) {
+                    return $this->answerNonOpenQuery($sql);
+                }
                 $GLOBALS['__pt']['sql'][] = $sql;
                 $outcome = array_shift($GLOBALS['__pt']['results']);
                 if ($outcome instanceof \Closure) {
-                    $outcome = $outcome();
+                    $outcome = $outcome($sql);
                 }
                 if ($outcome === false || $outcome === null) {
                     // A failure path that leaves last_result STALE, like wpdb's !ready guard.
@@ -216,6 +303,31 @@ namespace {
                 }
                 $this->last_result = $outcome;
                 return count($outcome);
+            }
+
+            /** The deny-list query, answered from the database model `nonopen_db`. */
+            private function answerNonOpenQuery(string $sql): int|false
+            {
+                $GLOBALS['__pt']['nonopen_sql'][] = $sql;
+                if (!empty($GLOBALS['__pt']['nonopen_fail'])) {
+                    return false;
+                }
+                $this->last_error = '';
+                $ids = array_map('intval', $GLOBALS['__pt']['nonopen_db'] ?? []);
+                rsort($ids); // ORDER BY p.ID DESC
+                $this->last_result = array_map(static fn (int $id): object => (object) ['ID' => (string) $id], $ids);
+                return count($ids);
+            }
+
+            /** @return list<mixed> column $x of the last result */
+            public function get_col(?string $query = null, int $x = 0): array
+            {
+                $out = [];
+                foreach ($this->last_result ?? [] as $row) {
+                    $values = array_values((array) $row);
+                    $out[]  = $values[$x] ?? null;
+                }
+                return $out;
             }
         }
     }
