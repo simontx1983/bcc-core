@@ -147,6 +147,11 @@ final class PeepSoHashtagRepository
      * BEFORE it was counted, and served only while that is still the stamp.
      * It sits in the same store as the ranking, so wherever a ranking can be
      * cached, its stamp is checked against a bust that is cached too.
+     *
+     * Two kinds of read (see bustStamp() and currentBustStamp()): the one
+     * that decides whether to SERVE a stored ranking is an ordinary
+     * transient read, and every one that decides whether to STORE or fall
+     * back bypasses this request's copy of the stamp.
      */
     public const PUBLIC_BUST_KEY = 'bcc_core_trending_public_bust';
 
@@ -221,9 +226,12 @@ final class PeepSoHashtagRepository
      * (an empty rail) and recovers on the next request; with a stale copy,
      * that copy is served if no bust has happened since it was counted.
      *
-     * A bust (a group's privacy changed) is enforced at once: its stamp
-     * voids every ranking counted before it, including one whose count was
-     * still running when the bust landed (see recountAndStore()).
+     * A bust (a group's privacy changed) voids every ranking counted
+     * before it: a request that reads the stamp after the bust is never
+     * served one from the store (storedRanking()). A count that the bust
+     * interrupts is neither stored nor returned (recountAndStore()). What a
+     * request already past those checks answers is what it would have
+     * answered an instant before the bust.
      *
      * @return list<object{ht_name: string, ht_count: int}>
      */
@@ -245,9 +253,10 @@ final class PeepSoHashtagRepository
             if ($ranking !== null) {
                 return array_slice($ranking, 0, $limit);
             }
-            // The recount's read failed: the stale copy, unless a bust
-            // landed after it was read above.
-            return self::bustStamp() === $copy['bust'] ? array_slice($copy['ranking'], 0, $limit) : [];
+            // The recount's read failed: the stale copy, unless a bust has
+            // landed since it was read above (checked against the store,
+            // not this request's copy of the stamp; unreadable = fail closed).
+            return self::currentBustStamp() === $copy['bust'] ? array_slice($copy['ranking'], 0, $limit) : [];
         }
 
         $ranking = self::recountAndStore();
@@ -265,18 +274,38 @@ final class PeepSoHashtagRepository
      * A group opening up is the same in reverse. Public and static for the
      * same reason as that bust: the hook registers against the class.
      *
-     * The stamp is written FIRST, then the copy deleted. A recount running
-     * now finds the new stamp when it finishes and does not store. One that
-     * already checked writes a copy carrying the old stamp, which
-     * storedRanking() never serves.
+     * The stamp is written FIRST, then the copy deleted. A recount whose
+     * after-count stamp read comes later sees the new stamp and neither
+     * stores nor returns its count. One that already passed that read may
+     * still write a copy, under the old stamp, which storedRanking() never
+     * serves.
+     *
+     * A failed stamp write is logged, not refused: the delete still runs,
+     * so the bust then behaves as it did before stamps existed (a recount
+     * already in flight may store its ranking, served until it expires).
      */
     public static function bustPublicTrendingCache(): void
     {
-        set_transient(self::PUBLIC_BUST_KEY, uniqid('', true));
+        if (!set_transient(self::PUBLIC_BUST_KEY, uniqid('', true))) {
+            \BCC\Core\Log\Logger::warning(
+                '[trending] the bust stamp could not be written; a recount already running may store its ranking',
+                ['key' => self::PUBLIC_BUST_KEY]
+            );
+        }
         delete_transient(self::PUBLIC_CACHE_KEY);
     }
 
-    /** The current bust stamp; '' before the first bust (or after the store dropped it). */
+    /**
+     * The bust stamp through an ordinary transient read; '' before the
+     * first bust (or after the store dropped it).
+     *
+     * For storedRanking() only: the one read that decides whether a stored
+     * ranking may be served, made once per request. A request's first read
+     * comes from the store. With a persistent object cache, a re-read in the
+     * same request would come from the request's in-memory copy; without
+     * one, every read comes from the options this request loaded when it
+     * started. Neither is used to decide a write: see currentBustStamp().
+     */
     private static function bustStamp(): string
     {
         $stamp = get_transient(self::PUBLIC_BUST_KEY);
@@ -284,25 +313,64 @@ final class PeepSoHashtagRepository
     }
 
     /**
+     * The bust stamp as the store holds it NOW, bypassing this request's
+     * copy; '' when none is stored, null when it cannot be read.
+     *
+     * get_transient() cannot answer this. With a persistent object cache,
+     * WordPress reads a transient with an unforced wp_cache_get(), which the
+     * drop-in answers from this request's in-memory copy once the key has
+     * been read (CONVENTIONS trap 23), so a bust that another request wrote
+     * since would be invisible. The read is forced, the guard bcc-search's
+     * CacheGeneration::publishWithoutRegressing() uses for the same trap.
+     * Without a persistent object cache the stamp is an autoloaded option,
+     * which get_transient() answers from the options this request loaded
+     * when it started, so the option row itself is read.
+     */
+    private static function currentBustStamp(): ?string
+    {
+        if (wp_using_ext_object_cache()) {
+            $stamp = wp_cache_get(self::PUBLIC_BUST_KEY, 'transient', true);
+            return is_string($stamp) ? $stamp : '';
+        }
+
+        global $wpdb;
+        $rows = self::trustedRows($wpdb->prepare(
+            'SELECT option_value FROM ' . $wpdb->options . ' WHERE option_name = %s LIMIT 1',
+            '_transient_' . self::PUBLIC_BUST_KEY
+        ));
+        if ($rows === null) {
+            return null;
+        }
+        return isset($rows[0]->option_value) ? (string) $rows[0]->option_value : '';
+    }
+
+    /**
      * Count the ranking and store it, unless a bust lands while it counts.
      *
-     * The stamp is read BEFORE counting. If it has changed when the count
-     * ends, the count used the group privacy from before the bust: it is
+     * The stamp is read from the store (currentBustStamp()) before the count
+     * and again after it. If the two differ, a bust landed in between and
+     * the count may have used the group privacy from before it: it is
      * neither stored nor returned, and the next attempt counts again. A
-     * bust during every attempt fails closed (an empty rail, nothing stored).
+     * bust during every attempt fails closed (an empty rail, nothing
+     * stored), and so does a stamp that cannot be read. A bust that lands
+     * after the second read (before the write) cannot void this request's
+     * answer; its copy carries the old stamp and is never served.
      *
      * @return list<object{ht_name: string, ht_count: int}>|null null = a read failed (nothing stored)
      */
     private static function recountAndStore(): ?array
     {
         for ($attempt = 0; $attempt < self::RECOUNT_ATTEMPTS; $attempt++) {
-            $stamp     = self::bustStamp();
+            $stamp = self::currentBustStamp();
+            if ($stamp === null) {
+                return null;
+            }
             $cacheable = true;
             $ranking   = self::computePublicRanking($cacheable);
             if ($ranking === null) {
                 return null;
             }
-            if (self::bustStamp() !== $stamp) {
+            if (self::currentBustStamp() !== $stamp) {
                 continue;
             }
 

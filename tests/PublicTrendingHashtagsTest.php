@@ -33,7 +33,7 @@ final class PublicTrendingHashtagsTest extends TestCase
         \BccTestPersistentCache::reset();
         bcc_test_seed_nonopen_groups([]); // no non-open group unless a test says so
         $GLOBALS['wpdb'] = new \PublicTrendingFakeWpdb();
-        $GLOBALS['__pt'] = ['transients' => [], 'ttl' => [], 'results' => [], 'sql' => []];
+        $GLOBALS['__pt'] = ['transients' => [], 'local' => [], 'ttl' => [], 'results' => [], 'sql' => []];
     }
 
     /** @param list<string> $names */
@@ -90,6 +90,45 @@ final class PublicTrendingHashtagsTest extends TestCase
     private static function holdLock(): void
     {
         \BccTestPersistentCache::$store[self::lockKey()] = 1;
+    }
+
+    /** A bust stamp written by an EARLIER request: in the shared store only. */
+    private static function seedStamp(string $stamp): void
+    {
+        $GLOBALS['__pt']['transients'][PeepSoHashtagRepository::PUBLIC_BUST_KEY] = $stamp;
+        \BccTestPersistentCache::$store['transient:' . PeepSoHashtagRepository::PUBLIC_BUST_KEY] = $stamp;
+    }
+
+    /** The stamp the shared store holds now. */
+    private static function sharedStamp(): mixed
+    {
+        return $GLOBALS['__pt']['transients'][PeepSoHashtagRepository::PUBLIC_BUST_KEY] ?? null;
+    }
+
+    /** A group's privacy changes in ANOTHER request: only the shared store sees it. */
+    private static function bustInAnotherRequest(): void
+    {
+        bcc_test_pt_in_another_request(static function (): void {
+            PeepSoHashtagRepository::bustPublicTrendingCache();
+        });
+    }
+
+    /** The next request starts: nothing is in its in-memory copy yet. */
+    private static function newRequest(): void
+    {
+        $GLOBALS['__pt']['local'] = [];
+    }
+
+    /**
+     * A scripted answer to the stamp's option-row read (no persistent object
+     * cache): the row as the shared store holds it when the query runs.
+     */
+    private static function stampRow(): \Closure
+    {
+        return static function (): array {
+            $stamp = $GLOBALS['__pt']['transients'][PeepSoHashtagRepository::PUBLIC_BUST_KEY] ?? null;
+            return is_string($stamp) ? [(object) ['option_value' => $stamp]] : [];
+        };
     }
 
     /** @return list<mixed> every ranking value written, in order */
@@ -221,8 +260,9 @@ final class PublicTrendingHashtagsTest extends TestCase
         self::assertCount($before, $GLOBALS['__pt']['sql'], 'a repeat request inside the short TTL does not recount');
 
         // The short entry expires and the lookup answers again (seeded): the
-        // next read recounts and caches for the full TTL.
+        // next request recounts and caches for the full TTL.
         unset($GLOBALS['__pt']['transients'][PeepSoHashtagRepository::PUBLIC_CACHE_KEY]);
+        self::newRequest();
         bcc_test_seed_nonopen_groups([]);
         $GLOBALS['__pt']['results'] = [self::candidates(['a', 'b']), self::totals([1, 2])];
 
@@ -345,6 +385,8 @@ final class PublicTrendingHashtagsTest extends TestCase
         self::assertSame([['a', 1]], self::pairs(PeepSoHashtagRepository::getTrendingPubliclyVisible(10)));
         self::assertSame([], $GLOBALS['__pt']['sql'], 'still fresh');
 
+        // A later request, once that copy is past the short TTL.
+        self::newRequest();
         self::storeCopy([['a', 1]], PeepSoHashtagRepository::DEGRADED_CACHE_TTL + 1, false);
         $GLOBALS['__pt']['results'] = [self::candidates(['a', 'b']), self::totals([1, 3])];
         self::assertSame([['b', 3], ['a', 1]], self::pairs(PeepSoHashtagRepository::getTrendingPubliclyVisible(10)));
@@ -369,50 +411,56 @@ final class PublicTrendingHashtagsTest extends TestCase
         self::assertSame([['a', 4]], self::pairs(PeepSoHashtagRepository::getTrendingPubliclyVisible(10)), 'no copy to serve, so no empty rail');
     }
 
-    // ── A bust is enforced at once, even against a recount in flight ──
+    // ── A bust voids every count it can reach ─────────────────────────
+    //
+    // Each bust below comes from ANOTHER request (trap 48): it writes only
+    // the shared store, never this request's in-memory copy of the stamp.
+    // Most start from a stamp an earlier bust left, which this request has
+    // already read into its copy: the case an ordinary transient re-read
+    // cannot see (trap 23).
 
-    public function testAfterABustTheNextReadRecountsEvenWhileTheLockIsHeld(): void
+    public function testAfterABustTheNextRequestRecountsEvenWhileTheLockIsHeld(): void
     {
         $GLOBALS['__pt']['results'] = [self::candidates(['secretish', 'open']), self::totals([5, 1])];
         PeepSoHashtagRepository::getTrendingPubliclyVisible(10);
         self::holdLock();
 
-        PeepSoHashtagRepository::bustPublicTrendingCache();
+        self::bustInAnotherRequest();
 
+        self::newRequest();
         $GLOBALS['__pt']['results'] = [self::candidates(['secretish', 'open']), self::totals([0, 1])];
         self::assertSame([['open', 1]], self::pairs(PeepSoHashtagRepository::getTrendingPubliclyVisible(10)));
     }
 
     public function testARecountThatABustInterruptsIsNotStoredAndCountsAgain(): void
     {
+        self::seedStamp('before');
         $GLOBALS['__pt']['results'] = [
             self::candidates(['secretish', 'open']),
-            // The group turns secret WHILE the aggregate runs: this count
-            // still includes its posts.
+            // The group turns secret in another request WHILE the aggregate
+            // runs: this count still includes its posts.
             static function (): array {
-                PeepSoHashtagRepository::bustPublicTrendingCache();
+                self::bustInAnotherRequest();
                 return self::totals([5, 1]);
             },
             self::candidates(['secretish', 'open']),
             self::totals([0, 1]),
         ];
 
-        self::assertSame([['open', 1]], self::pairs(PeepSoHashtagRepository::getTrendingPubliclyVisible(10)));
+        self::assertSame([['open', 1]], self::pairs(PeepSoHashtagRepository::getTrendingPubliclyVisible(10)), 'not returned');
 
         $writes = self::rankingWrites();
         self::assertCount(1, $writes, 'the interrupted count was never stored');
         self::assertSame([['open', 1]], $writes[0]['ranking']);
-        self::assertSame(
-            $GLOBALS['__pt']['transients'][PeepSoHashtagRepository::PUBLIC_BUST_KEY],
-            $writes[0]['bust'],
-            'stored under the stamp of the bust it was counted after'
-        );
+        self::assertNotSame('before', self::sharedStamp());
+        self::assertSame(self::sharedStamp(), $writes[0]['bust'], 'stored under the stamp of the bust it was counted after');
     }
 
     public function testABustDuringEveryAttemptFailsClosedAndStoresNothing(): void
     {
+        self::seedStamp('before');
         $interrupted = static function (): array {
-            PeepSoHashtagRepository::bustPublicTrendingCache();
+            self::bustInAnotherRequest();
             return self::totals([5]);
         };
         $GLOBALS['__pt']['results'] = [self::candidates(['secretish']), $interrupted, self::candidates(['secretish']), $interrupted];
@@ -421,29 +469,94 @@ final class PublicTrendingHashtagsTest extends TestCase
         self::assertSame([], self::rankingWrites());
     }
 
-    public function testACopyCountedBeforeTheLatestBustIsNeverServed(): void
-    {
-        // A recount passed its check, then a bust landed before its write:
-        // the copy carries the stamp from before the bust.
-        self::storeCopy([['secretish', 5]], 1, true, 'before');
-        $GLOBALS['__pt']['transients'][PeepSoHashtagRepository::PUBLIC_BUST_KEY] = 'after';
-        $GLOBALS['__pt']['results'] = [self::candidates(['secretish', 'open']), self::totals([0, 1])];
-
-        self::assertSame([['open', 1]], self::pairs(PeepSoHashtagRepository::getTrendingPubliclyVisible(10)));
-    }
-
     public function testAStaleCopyIsNotServedWhenABustLandsDuringItsFailedRecount(): void
     {
-        self::storeCopy([['secretish', 5]], PeepSoHashtagRepository::PUBLIC_CACHE_TTL + 1);
+        self::seedStamp('before');
+        self::storeCopy([['secretish', 5]], PeepSoHashtagRepository::PUBLIC_CACHE_TTL + 1, true, 'before');
         $GLOBALS['__pt']['results'] = [
             static function (): bool {
-                PeepSoHashtagRepository::bustPublicTrendingCache();
+                self::bustInAnotherRequest();
                 return false; // and the candidate read fails
             },
         ];
 
         self::assertSame([], PeepSoHashtagRepository::getTrendingPubliclyVisible(10));
     }
+
+    public function testARecountStoresUnderTheStampCurrentWhenItStarts(): void
+    {
+        // This request reads the stale copy (and its stamp); another request
+        // busts before this one's recount starts.
+        self::seedStamp('before');
+        self::storeCopy([['secretish', 5]], PeepSoHashtagRepository::PUBLIC_CACHE_TTL + 1, true, 'before');
+        $GLOBALS['__pt']['on_lock'] = static function (): void {
+            self::bustInAnotherRequest();
+        };
+        $GLOBALS['__pt']['results'] = [self::candidates(['secretish', 'open']), self::totals([0, 1])];
+
+        self::assertSame([['open', 1]], self::pairs(PeepSoHashtagRepository::getTrendingPubliclyVisible(10)));
+        self::assertSame(self::sharedStamp(), self::storedCopy()['bust'], 'counted after the bust, so stored under its stamp');
+
+        // So the next request is served it, with no second count.
+        self::newRequest();
+        $queries = count($GLOBALS['__pt']['sql']);
+        self::assertSame([['open', 1]], self::pairs(PeepSoHashtagRepository::getTrendingPubliclyVisible(10)));
+        self::assertCount($queries, $GLOBALS['__pt']['sql']);
+    }
+
+    public function testACopyCountedBeforeTheLatestBustIsNeverServed(): void
+    {
+        // A recount passed its check, then a bust landed before its write:
+        // the copy carries the stamp from before the bust.
+        self::storeCopy([['secretish', 5]], 1, true, 'before');
+        self::seedStamp('after');
+        $GLOBALS['__pt']['results'] = [self::candidates(['secretish', 'open']), self::totals([0, 1])];
+
+        self::assertSame([['open', 1]], self::pairs(PeepSoHashtagRepository::getTrendingPubliclyVisible(10)));
+        self::assertSame('after', self::storedCopy()['bust']);
+    }
+
+    // ── Without a persistent object cache: the stamp's own row ────────
+
+    public function testWithoutAPersistentObjectCacheTheStampIsReadFromItsRow(): void
+    {
+        $GLOBALS['__pt']['ext'] = false;
+        self::seedStamp('before');
+        // The autoloaded stamp, as this request loaded its options at start.
+        $GLOBALS['__pt']['local'][PeepSoHashtagRepository::PUBLIC_BUST_KEY] = 'before';
+        $GLOBALS['__pt']['results'] = [
+            self::stampRow(),
+            self::candidates(['secretish', 'open']),
+            static function (): array {
+                self::bustInAnotherRequest();
+                return self::totals([5, 1]);
+            },
+            self::stampRow(),
+            self::stampRow(),
+            self::candidates(['secretish', 'open']),
+            self::totals([0, 1]),
+            self::stampRow(),
+        ];
+
+        self::assertSame([['open', 1]], self::pairs(PeepSoHashtagRepository::getTrendingPubliclyVisible(10)));
+        self::assertCount(1, self::rankingWrites());
+        self::assertSame(
+            "SELECT option_value FROM wp_options WHERE option_name = '_transient_" . PeepSoHashtagRepository::PUBLIC_BUST_KEY . "' LIMIT 1",
+            $GLOBALS['__pt']['sql'][0]
+        );
+    }
+
+    public function testAStampThatCannotBeReadFailsClosed(): void
+    {
+        $GLOBALS['__pt']['ext'] = false;
+        $GLOBALS['__pt']['results'] = [false, self::candidates(['open']), self::totals([1]), self::stampRow()];
+
+        self::assertSame([], PeepSoHashtagRepository::getTrendingPubliclyVisible(10));
+        self::assertSame([], self::rankingWrites());
+        self::assertCount(1, $GLOBALS['__pt']['sql'], 'nothing is counted without a stamp to store it under');
+    }
+
+    // ── The bust itself ───────────────────────────────────────────────
 
     public function testEveryBustWritesANewStamp(): void
     {
@@ -453,5 +566,25 @@ final class PublicTrendingHashtagsTest extends TestCase
 
         self::assertIsString($first);
         self::assertNotSame($first, $GLOBALS['__pt']['transients'][PeepSoHashtagRepository::PUBLIC_BUST_KEY]);
+    }
+
+    public function testAFailedStampWriteIsLoggedAndTheCopyIsStillDropped(): void
+    {
+        $log = (string) tempnam(sys_get_temp_dir(), 'bcctrend');
+        foreach (['initialised' => true, 'log_file' => $log] as $name => $value) {
+            $p = new \ReflectionProperty(\BCC\Core\Log\Logger::class, $name);
+            $p->setAccessible(true);
+            $p->setValue(null, $value);
+        }
+        self::storeCopy([['a', 1]], 1);
+        $GLOBALS['__pt']['fail_set'][PeepSoHashtagRepository::PUBLIC_BUST_KEY] = true;
+
+        PeepSoHashtagRepository::bustPublicTrendingCache();
+
+        self::assertArrayNotHasKey(PeepSoHashtagRepository::PUBLIC_CACHE_KEY, $GLOBALS['__pt']['transients'], 'the bust still drops the copy');
+        $logged = (string) file_get_contents($log);
+        @unlink($log);
+        self::assertStringContainsString('WARNING', $logged);
+        self::assertStringContainsString('the bust stamp could not be written', $logged);
     }
 }
