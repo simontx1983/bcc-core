@@ -136,18 +136,28 @@ final class PeepSoMemberErasureRepository
     ];
 
     public const TEXTS_OF_POSTS = 'posts';
+    /** Texts as JSON: {@see META_WITH_TEXT}. */
+    public const TEXTS_OF_META  = 'postmeta';
 
     /**
-     * Where a mention can stand: the table, its key, and the columns that hold a text. Posts of every
-     * type (WordPress keeps old versions as posts), the text on a photo, and PeepSo's history of edits.
+     * Where a mention can stand: the table, its key, the columns that hold a text, and the column with
+     * the post's number if there is one. Posts of every type (WordPress keeps old versions as posts), an
+     * article's extra fields, the text on a photo, and PeepSo's history of edits.
      *
-     * @var array<string, array{0: string, 1: list<string>}>
+     * @var array<string, array{0: string, 1: list<string>, 2: string|null}>
      */
     public const TEXTS = [
-        self::TEXTS_OF_POSTS => ['ID', ['post_title', 'post_content', 'post_excerpt']],
-        'peepso_activities'  => ['act_id', ['act_description']],
-        'peepso_revisions'   => ['id', ['content_before', 'content_after']],
+        self::TEXTS_OF_POSTS => ['ID', ['post_title', 'post_content', 'post_excerpt'], 'ID'],
+        self::TEXTS_OF_META  => ['meta_id', ['meta_value'], 'post_id'],
+        'peepso_activities'  => ['act_id', ['act_description'], null],
+        'peepso_revisions'   => ['id', ['content_before', 'content_after'], null],
     ];
+
+    /**
+     * The extra fields of an article in which its author writes freely (bcc-trust, PostsService): the
+     * disclosure note and the sources. Its category, tags and tickers can't hold a mention.
+     */
+    private const META_WITH_TEXT = ['_bcc_blog_disclosure', '_bcc_blog_sources'];
 
     /** PeepSo's own rendered copy of a post's text, with the names in it and without a number. */
     private const META_RENDERED = 'peepso_human_friendly';
@@ -864,7 +874,7 @@ final class PeepSoMemberErasureRepository
      * with these digits in them, so the caller looks closer.
      *
      * @param key-of<self::TEXTS> $table
-     * @return list<array{id: int, texts: array<string, string>}>|null
+     * @return list<array{id: int, post: int, texts: array<string, string>}>|null post = the post it belongs to, 0 when that isn't known
      */
     public static function textsThatMayMention(string $table, int $userId, int $after, int $limit): ?array
     {
@@ -875,14 +885,15 @@ final class PeepSoMemberErasureRepository
         if ($name === null || $name === '') {
             return $name === null ? null : [];
         }
-        [$key, $columns] = self::TEXTS[$table];
+        [$key, $columns, $post] = self::TEXTS[$table];
+        $only = $table === self::TEXTS_OF_META ? self::META_WITH_TEXT : [];
         global $wpdb;
         $rows = self::trustedRowsAssoc($wpdb->prepare(
-            "SELECT {$key} AS text_id, " . implode(', ', $columns) . " FROM {$name}
-              WHERE {$key} > %d AND (" . implode(' LIKE %s OR ', $columns) . " LIKE %s)
+            "SELECT {$key} AS text_id, " . ($post ?? '0') . ' AS text_post, ' . implode(', ', $columns) . " FROM {$name}
+              WHERE {$key} > %d" . ($only === [] ? '' : ' AND meta_key IN (' . self::marks($only, '%s') . ')') . " AND (" . implode(' LIKE %s OR ', $columns) . " LIKE %s)
               ORDER BY {$key} LIMIT %d",
             $after,
-            ...[...array_fill(0, count($columns), '%@peepso_user_%' . $userId . '%'), max(1, $limit)]
+            ...[...$only, ...array_fill(0, count($columns), '%@peepso_user_%' . $userId . '%'), max(1, $limit)]
         ));
         if ($rows === null) {
             return null;
@@ -890,6 +901,7 @@ final class PeepSoMemberErasureRepository
 
         return array_map(static fn (array $row): array => [
             'id'    => self::int($row['text_id'] ?? 0),
+            'post'  => self::int($row['text_post'] ?? 0),
             'texts' => array_filter(array_intersect_key($row, array_flip($columns)), 'is_string'),
         ], $rows);
     }

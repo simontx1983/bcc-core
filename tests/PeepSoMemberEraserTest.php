@@ -41,7 +41,7 @@ final class PeepSoMemberEraserTest extends TestCase
     private const SCHEMA = [
         'users' => 'ID BIGINT',
         'posts' => "ID BIGINT, post_author BIGINT DEFAULT 0, post_type VARCHAR(20) DEFAULT 'peepso-post', post_status VARCHAR(20) DEFAULT 'publish', post_parent BIGINT DEFAULT 0, post_content VARCHAR(255) DEFAULT '', post_title VARCHAR(255) DEFAULT '', post_excerpt VARCHAR(255) DEFAULT '', post_name VARCHAR(200) DEFAULT '', post_content_filtered VARCHAR(255) DEFAULT '', guid VARCHAR(255) DEFAULT ''",
-        'postmeta' => "post_id BIGINT, meta_key VARCHAR(255), meta_value VARCHAR(255)",
+        'postmeta' => "meta_id BIGINT DEFAULT 0, post_id BIGINT, meta_key VARCHAR(255), meta_value VARCHAR(255)",
         self::POSTS => "act_id BIGINT, act_owner_id BIGINT, act_external_id BIGINT, act_module_id INT DEFAULT 1, act_ip VARCHAR(64) NOT NULL DEFAULT '', act_repost_id BIGINT NOT NULL DEFAULT 0, act_link VARCHAR(100) NULL, act_link_title VARCHAR(100) NULL, act_description VARCHAR(255) NULL, act_comment_object_id BIGINT NOT NULL DEFAULT 0",
         'peepso_activity_ranking' => 'rank_act_id BIGINT',
         self::PEOPLE => 'mpart_key BIGINT, mpart_msg_id BIGINT, mpart_user_id BIGINT, mpart_is_group INT DEFAULT 0',
@@ -841,7 +841,7 @@ final class PeepSoMemberEraserTest extends TestCase
     public function testEveryNumberColumnIsAccountedFor(): void
     {
         $elsewhere = [
-            'users.ID', 'posts.ID', 'posts.post_author', 'posts.post_parent', 'postmeta.post_id',
+            'users.ID', 'posts.ID', 'posts.post_author', 'posts.post_parent', 'postmeta.meta_id', 'postmeta.post_id',
             'peepso_activities.act_id', 'peepso_activities.act_owner_id', 'peepso_activities.act_external_id',
             'peepso_activities.act_repost_id', 'peepso_activities.act_comment_object_id', 'peepso_activity_ranking.rank_act_id',
             'peepso_message_participants.mpart_key', 'peepso_message_participants.mpart_msg_id', 'peepso_message_participants.mpart_user_id',
@@ -1076,6 +1076,7 @@ final class PeepSoMemberEraserTest extends TestCase
             'mentions: is there a table'   => [Eraser::STEP_MENTIONS, '/^SHOW TABLES LIKE .*revisions/'],
             'mentions: the read'           => [Eraser::STEP_MENTIONS, '/^SELECT ID AS text_id/'],
             'mentions: the read of photos' => [Eraser::STEP_MENTIONS, '/^SELECT act_id AS text_id/'],
+            'mentions: the read of an article\'s fields' => [Eraser::STEP_MENTIONS, '/^SELECT meta_id AS text_id/'],
             'mentions: the rendered copy'  => [Eraser::STEP_MENTIONS, '/^DELETE FROM \S*postmeta/'],
             'mentions: the text'           => [Eraser::STEP_MENTIONS, '/^UPDATE \S*posts/'],
             'mentions: the old versions'   => [Eraser::STEP_MENTIONS, '/^UPDATE \S*revisions/'],
@@ -1273,6 +1274,122 @@ final class PeepSoMemberEraserTest extends TestCase
 
         self::assertSame(["Zo\u{eb} \u{20ac}5 Deleted member"], $this->column('peepso_revisions', 'content_before'));
         self::assertSame(["\u{eb}"], $this->column('peepso_revisions', 'content_after'));
+    }
+
+    /** @return array<string, array{string, string, string, 3?: string}> key, stored, wanted, the member's name */
+    public static function articleFields(): array
+    {
+        $note    = '_bcc_blog_disclosure';
+        $sources = '_bcc_blog_sources';
+
+        return [
+            'the disclosure note'     => [$note, '{"tickers":["ATOM","41"],"note":"with @peepso_user_41(Jane), paid"}', '{"tickers":["ATOM","41"],"note":"with Deleted member, paid"}'],
+            'one source of three'     => [$sources, '["https://a.test/x?id=41","@peepso_user_41(Jane) (2026)","@peepso_user_410(Jim)"]', '["https://a.test/x?id=41","Deleted member (2026)","@peepso_user_410(Jim)"]'],
+            'a "(" never closed takes nothing of the next source' => [$sources, '["@peepso_user_41(Jane","my book (2026)"]', '["Deleted member(Jane","my book (2026)"]'],
+            'quotes, slashes, lines, accents and emoji stay' => [$sources, '["say \\"hi\\" \\\\ a/b\\nZo' . "\u{eb} \u{1f680}" . ' @peepso_user_41(Jane)"]', '["say \\"hi\\" \\\\ a/b\\nZo' . "\u{eb} \u{1f680}" . ' Deleted member"]'],
+            'a name with quotes and brackets, known' => [$sources, '["@peepso_user_41(Jane \\"J\\" (CEO) Doe) ok"]', '["Deleted member ok"]', 'Jane "J" (CEO) Doe'],
+            'an accent stored as a code, name known' => [$sources, '["@peepso_user_41(Zo\\u00eb (CEO) Doe) ok"]', '["Deleted member ok"]', "Zo\u{eb} (CEO) Doe"],
+            'an accent and an emoji that lost their backslashes' => [$sources, '["@peepso_user_41(Zou00eb ud83dude80 (CEO) Doe) ok"]', '["Deleted member ok"]', "Zo\u{eb} \u{1f680} (CEO) Doe"],
+            'the same, and no JSON any more' => [$note, '{"note":"I "like" @peepso_user_41(Zou00eb (CEO) Doe) ok"}', '{"note":"I "like" Deleted member ok"}', "Zo\u{eb} (CEO) Doe"],
+            'cut off, with its backslashes' => [$note, '{"note":"@peepso_user_41(Zo\\u00eb \\"Z\\" (CEO) Doe) ok', '{"note":"Deleted member ok', "Zo\u{eb} \"Z\" (CEO) Doe"],
+            'no JSON any more: the name goes all the same' => [$note, '{"note":"I "like" @peepso_user_41(Jane) a lot"}', '{"note":"I "like" Deleted member a lot"}'],
+            'only a longer number'    => [$note, '{"tickers":[],"note":"@peepso_user_410(Jim)\\/"}', '{"tickers":[],"note":"@peepso_user_410(Jim)\\/"}'],
+        ];
+    }
+
+    /** ⭐ An article's disclosure note and sources: text its author types freely, stored as JSON. */
+    #[DataProvider('articleFields')]
+    public function testAMentionGoesFromAnArticlesExtraFields(string $key, string $stored, string $wanted, string $displayName = ''): void
+    {
+        self::assertSame(!str_contains($stored, 'I "like"') && str_ends_with($stored, $key === '_bcc_blog_sources' ? ']' : '}'), json_decode($stored) !== null, 'the case is what its name says');
+        $this->post(600, self::OTHER, 'nobody here');
+        $this->add('postmeta', ['meta_id' => 9, 'post_id' => 600, 'meta_key' => $key, 'meta_value' => $stored]);
+
+        self::assertSame(Eraser::DONE, Eraser::run(Eraser::STEP_MENTIONS, self::MEMBER, $displayName));
+
+        self::assertSame([$wanted], $this->column('postmeta', 'meta_value'));
+        self::assertSame('nobody here', $this->text(600));
+        self::assertSame($stored === $wanted ? [] : [600], $GLOBALS['__me_cleaned'], 'the post, not the number of the field');
+        self::assertCount($stored === $wanted ? 0 : 1, preg_grep('/^UPDATE/', $this->db->log) ?: []);
+    }
+
+    /** What a plugin stores for itself is not a text of a member, and may be of any shape. */
+    public function testOtherExtraFieldsAreLeftAlone(): void
+    {
+        foreach (['_bcc_blog_disclosure_old', 'peepso_media', '_wp_old_slug'] as $key) {
+            $this->add('postmeta', ['meta_id' => 9, 'post_id' => 600, 'meta_key' => $key, 'meta_value' => 'a:1:{i:0;s:21:"@peepso_user_41(Jane)";}']);
+        }
+        $before = $this->dump();
+
+        self::assertSame(Eraser::DONE, Eraser::run(Eraser::STEP_MENTIONS, self::MEMBER));
+
+        self::assertSame($before, $this->dump());
+    }
+
+    /**
+     * ⭐ When the replacement itself does not run, the answer is null ("failed", nothing written) and never
+     * a field with the author's words gone. Asked directly: the limit would stop the test's database too.
+     */
+    public function testAReplacementThatDidNotRunLosesNothing(): void
+    {
+        $replace = new \ReflectionMethod(Eraser::class, 'replaceInJson');
+        $pattern = (new \ReflectionMethod(Eraser::class, 'mentionPattern'))->invoke(null, self::MEMBER, 'Jane');
+        $stored  = '["my own words","@peepso_user_41(Jane)","mine"]';
+        self::assertSame('["my own words","Deleted member","mine"]', $replace->invoke(null, $pattern, $stored));
+
+        ini_set('pcre.jit', '0');
+        ini_set('pcre.backtrack_limit', '1');
+
+        self::assertNull($replace->invoke(null, $pattern, $stored));
+        self::assertNull($replace->invoke(null, $pattern, 'no JSON @peepso_user_41(Jane)'));
+    }
+
+    /** The same for the whole step. A name too long for a pattern stops every replacement. */
+    public function testAStepWhoseReplacementsDidNotRunSaysFailed(): void
+    {
+        $this->post(600, self::OTHER, 'hi @peepso_user_41(Jane)');
+        $this->add('postmeta', ['meta_id' => 9, 'post_id' => 600, 'meta_key' => '_bcc_blog_sources', 'meta_value' => '["@peepso_user_41(Jane)"]']);
+        $before = $this->dump();
+
+        set_error_handler(static fn (int $type, string $message): bool => str_contains($message, 'Compilation failed'));
+        $outcome = Eraser::run(Eraser::STEP_MENTIONS, self::MEMBER, str_repeat('Jane', 20000) . ')');
+        restore_error_handler();
+
+        self::assertSame(Eraser::FAILED, $outcome);
+        self::assertSame($before, $this->dump());
+    }
+
+    public function testAnExtraFieldThatCouldNotBeReadOrWrittenIsFoundAgain(): void
+    {
+        $stored = '["@peepso_user_41(Jane)"]';
+        $this->add('postmeta', ['meta_id' => 9, 'post_id' => 600, 'meta_key' => '_bcc_blog_sources', 'meta_value' => $stored]);
+        foreach (['/^SELECT meta_id AS text_id/', '/^UPDATE \S*postmeta/'] as $failOn) {
+            $this->db->failOn = $failOn;
+            self::assertSame(Eraser::FAILED, Eraser::run(Eraser::STEP_MENTIONS, self::MEMBER), $failOn);
+            self::assertSame([$stored], $this->column('postmeta', 'meta_value'));
+        }
+
+        $this->db->failOn = null;
+        self::assertSame(Eraser::DONE, Eraser::run(Eraser::STEP_MENTIONS, self::MEMBER));
+        self::assertSame(['["Deleted member"]'], $this->column('postmeta', 'meta_value'));
+    }
+
+    /** ⭐ One text that failed among 200: "failed", not "more", so the caller doesn't take the step for going well. */
+    public function testAFailureAmongManyChangesIsSaid(): void
+    {
+        $this->pdo?->beginTransaction();
+        for ($id = 1000; $id < 1250; $id++) {
+            $this->post($id, self::OTHER, '@peepso_user_41(Jane)');
+        }
+        $this->pdo?->commit();
+        $this->db->failOn = '/^UPDATE \S*posts .*ID = 1003 /s';
+
+        self::assertSame(Eraser::FAILED, Eraser::run(Eraser::STEP_MENTIONS, self::MEMBER));
+        self::assertCount(199, $this->rows('posts', "post_content = 'Deleted member'"), 'one run stops after 200');
+
+        $this->db->failOn = null;
+        self::assertSame(Eraser::DONE, Eraser::run(Eraser::STEP_MENTIONS, self::MEMBER));
+        self::assertCount(250, $this->rows('posts', "post_content = 'Deleted member'"));
     }
 
     /** 450 texts with a number that looks alike, before and between the real ones. */
