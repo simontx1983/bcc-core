@@ -1,6 +1,7 @@
 <?php
 /**
- * Conditional writes to PeepSo's group membership rows — F-272 only.
+ * Conditional writes to PeepSo's group membership rows: the F-272 requests
+ * and invitations, and the appointment of an owner where there is none.
  *
  * ⚠ A deliberate, narrow exception to §C2 ("PeepSo owns the write path").
  * PeepSo's own API cannot express the F-272 transitions safely:
@@ -43,9 +44,13 @@ final class PeepSoGroupMembershipWriteRepository
 {
     private const TABLE_MEMBERS_SUFFIX = 'peepso_group_members';
 
-    /** The only statuses this repository may write or match. */
+    /** The only statuses this repository may write or match, with PROMOTABLE. */
     private const PENDING  = ['pending_admin', 'pending_user'];
     private const MEMBER   = 'member';
+    private const OWNER    = 'member_owner';
+
+    /** Who can be made the owner: every active member who isn't. */
+    private const PROMOTABLE = ['member_readonly', self::MEMBER, 'member_moderator', 'member_manager'];
 
     private static function table(): string
     {
@@ -134,6 +139,54 @@ final class PeepSoGroupMembershipWriteRepository
         ));
 
         return self::affected($result);
+    }
+
+    /**
+     * Active member → owner, only while the row is still in $fromStatus and
+     * the account exists. PeepSo's member_modify() writes whatever the status.
+     */
+    public static function promoteToOwner(int $userId, int $groupId, string $fromStatus): int|false
+    {
+        if ($userId <= 0 || $groupId <= 0 || !in_array($fromStatus, self::PROMOTABLE, true)) {
+            return false;
+        }
+        global $wpdb;
+        $table = self::table();
+
+        return self::affected($wpdb->query($wpdb->prepare(
+            "UPDATE {$table}
+                SET gm_user_status = %s
+              WHERE gm_user_id = %d AND gm_group_id = %d AND gm_user_status = %s
+                AND EXISTS (SELECT 1 FROM {$wpdb->users} u WHERE u.ID = %d)",
+            self::OWNER,
+            $userId,
+            $groupId,
+            $fromStatus,
+            $userId
+        )));
+    }
+
+    /**
+     * Delete an owner row whose account does not exist, checked by the
+     * statement itself. Number 0 is such a row too: it never is an account.
+     */
+    public static function deleteOwnerRowOfGoneAccount(int $userId, int $groupId): int|false
+    {
+        if ($userId < 0 || $groupId <= 0) {
+            return false;
+        }
+        global $wpdb;
+        $table = self::table();
+
+        return self::affected($wpdb->query($wpdb->prepare(
+            "DELETE FROM {$table}
+              WHERE gm_user_id = %d AND gm_group_id = %d AND gm_user_status = %s
+                AND NOT EXISTS (SELECT 1 FROM {$wpdb->users} u WHERE u.ID = %d)",
+            $userId,
+            $groupId,
+            self::OWNER,
+            $userId
+        )));
     }
 
     /** query() result → 0/1, or false on a failed statement. */
