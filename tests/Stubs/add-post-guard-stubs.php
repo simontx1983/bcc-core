@@ -718,8 +718,13 @@ namespace BCC\Core\PeepSo {
          */
         function wp_insert_post($postarr, $wp_error = false): int
         {
-            unset($postarr, $wp_error);
+            unset($wp_error);
             $postId = 7171;
+            // What WordPress stores: it unslashes its input before the write.
+            $GLOBALS['__bcc_apg']['stored'] = \array_map(
+                static fn ($value) => \is_string($value) ? \stripslashes($value) : $value,
+                $postarr
+            );
             // â  DISPATCHED through the hook registry, not called directly.
             // Calling them directly made a test vacuous: a mutation that made
             // pin-only DETACH `wp_insert_post` survived, because the fixture
@@ -735,6 +740,23 @@ namespace BCC\Core\PeepSo {
         function is_wp_error($thing): bool
         {
             return $thing instanceof \WP_Error;
+        }
+    }
+
+    if (!\function_exists('BCC\Core\PeepSo\wp_slash')) {
+        /**
+         * WordPress's own: strings only, everything else as it is.
+         *
+         * @param mixed $value
+         * @return mixed
+         */
+        function wp_slash($value)
+        {
+            if (\is_array($value)) {
+                return \array_map(__FUNCTION__, $value);
+            }
+
+            return \is_string($value) ? \addslashes($value) : $value;
         }
     }
 

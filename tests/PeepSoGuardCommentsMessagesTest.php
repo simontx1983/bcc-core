@@ -345,6 +345,33 @@ final class PeepSoGuardCommentsMessagesTest extends TestCase
         self::assertContains('PeepSo3_Anon::save_anon_op', $ran);
     }
 
+    /**
+     * A new article is stored as the author wrote it. The double unslashes
+     * its input, as WordPress does.
+     */
+    public function testABlogPostIsStoredExactlyAsWritten(): void
+    {
+        $title   = 'Paths like C:\new "explained"';
+        $excerpt = 'It\'s "quoted", né, and a \ stays';
+        $code    = <<<'TXT'
+            ```php
+            printf("a\n\\b \"c\"", $x['y']); // C:\new \d+ \\\\server
+            ```
+            It's "quoted".
+            TXT;
+
+        self::assertSame(self::BLOG_ID, PeepSoStatusWriter::createSelfBlogPost(self::AUTHOR, $excerpt, $code, $title, 'draft'));
+
+        self::assertSame([
+            'post_type'    => 'peepso-post',
+            'post_status'  => 'draft',
+            'post_author'  => self::AUTHOR,
+            'post_title'   => $title,
+            'post_excerpt' => $excerpt,
+            'post_content' => $code,
+        ], $GLOBALS['__bcc_apg']['stored']);
+    }
+
     /** ⚠ ANTI-VACUITY for the fixture: unpinned, those keys DO stick. */
     public function testTheFixtureCoreHookReadersDoWriteWhenUnpinned(): void
     {
