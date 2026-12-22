@@ -30,6 +30,7 @@ final class PdoWpdb
     public string $prefix;
     public string $posts;
     public string $postmeta;
+    public string $users;
     public string $last_error = '';
     /** @var list<object> */
     public array $last_result = [];
@@ -46,6 +47,12 @@ final class PdoWpdb
         $this->prefix   = $prefix;
         $this->posts    = $prefix . 'posts';
         $this->postmeta = $prefix . 'postmeta';
+        $this->users    = $prefix . 'users';
+    }
+
+    public function esc_like(string $text): string
+    {
+        return addcslashes($text, '_%\\');
     }
 
     /** @param mixed ...$args */
@@ -86,6 +93,11 @@ final class PdoWpdb
         // Logged as it RUNS (after a suspension in beforeQuery), so the log
         // is the order the engine saw.
         $this->log[] = $flat;
+
+        // SQLite has no SHOW TABLES; the same question to its own catalogue.
+        if ($this->pdo->getAttribute(PDO::ATTR_DRIVER_NAME) === 'sqlite' && preg_match('/^SHOW TABLES LIKE (.+)$/', $flat, $m) === 1) {
+            $sql = "SELECT name FROM sqlite_master WHERE type = 'table' AND name LIKE {$m[1]} ESCAPE '\\'";
+        }
 
         try {
             $statement = $this->pdo->query($sql);

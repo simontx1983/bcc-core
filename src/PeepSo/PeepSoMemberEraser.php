@@ -1,0 +1,380 @@
+<?php
+/**
+ * Removes what PeepSo keeps about a member whose account is GONE.
+ *
+ * One small step at a time, so the caller can note what is done and try again what failed:
+ *
+ *     foreach (PeepSoMemberEraser::STEPS as $step) {
+ *         $answer = PeepSoMemberEraser::run($step, $userId);
+ *     }
+ *
+ * DONE = nothing left, MORE = call again, FAILED = try later, REFUSED = nothing was touched.
+ * Every step can be repeated and picks up where it stopped. A failed step never blocks another one,
+ * except photos, which wait for the posts (see erasePhotos()).
+ *
+ * What stays, on purpose:
+ *  - a private message as an EMPTY row of author 0, for as long as someone is left in the thread;
+ *  - other members' comments and quotes;
+ *  - the member's communities and pages, without an owner.
+ *
+ * ⚠ RUN IT WHILE THE MEMBER'S POSTS STILL EXIST: before PeepSo's own `deleted_user` clean-up, or
+ * instead of it. An activity row does not say who wrote the post, so it is found through the post.
+ *
+ * The caller is bcc-trust's account deletion, which comes in its own change.
+ *
+ * @package BCC\Core\PeepSo
+ */
+
+declare(strict_types=1);
+
+namespace BCC\Core\PeepSo;
+
+use BCC\Core\Media\MemberFolders;
+use BCC\Core\Repositories\PeepSoMemberErasureRepository as Repo;
+
+if (!defined('ABSPATH')) {
+    exit;
+}
+
+final class PeepSoMemberEraser
+{
+    public const DONE    = 'done';
+    public const MORE    = 'more';
+    public const FAILED  = 'failed';
+    public const REFUSED = 'refused';
+
+    public const STEP_THREADS     = 'threads';
+    public const STEP_MESSAGES    = 'messages';
+    public const STEP_NOTICES     = 'notices';
+    public const STEP_POSTS       = 'posts';
+    public const STEP_PHOTOS      = 'photos';
+    public const STEP_MEMBERSHIPS = 'memberships';
+    public const STEP_OWN_ROWS    = 'own_rows';
+
+    /** In this order. */
+    public const STEPS = [
+        self::STEP_THREADS,
+        self::STEP_MESSAGES,
+        self::STEP_NOTICES,
+        self::STEP_POSTS,
+        self::STEP_PHOTOS,
+        self::STEP_MEMBERSHIPS,
+        self::STEP_OWN_ROWS,
+    ];
+
+    /** Rows per call where one statement handles them all. */
+    private const BATCH = 200;
+    /** Posts per call: WordPress deletes them one by one. */
+    private const POST_BATCH = 50;
+
+    /** Statuses PeepSo keeps a separate count for. */
+    private const COUNTED_STATUSES = ['pending_admin', 'pending_user', 'banned'];
+
+    /**
+     * Do one batch of one step.
+     *
+     * @return self::DONE|self::MORE|self::FAILED|self::REFUSED
+     */
+    public static function run(string $step, int $userId): string
+    {
+        // The account must be PROVEN gone; a lookup that failed is not proof.
+        if ($userId <= 0 || !in_array($step, self::STEPS, true) || !MemberFolders::isGone($userId)) {
+            return self::REFUSED;
+        }
+
+        return match ($step) {
+            self::STEP_THREADS     => self::leaveThreads($userId),
+            self::STEP_MESSAGES    => self::eraseMessages($userId),
+            self::STEP_NOTICES     => self::eraseNotices($userId),
+            self::STEP_POSTS       => self::erasePosts($userId),
+            self::STEP_PHOTOS      => self::erasePhotos($userId),
+            self::STEP_MEMBERSHIPS => self::eraseMemberships($userId),
+            default                => self::eraseOwnRows($userId),
+        };
+    }
+
+    /**
+     * Failed sign-ins, kept by the name that was typed. The names (login, email, handle) can only be
+     * read while the account exists, so the caller passes them in.
+     *
+     * @param list<string> $names
+     * @return self::DONE|self::FAILED
+     */
+    public static function eraseFailedSignIns(array $names): string
+    {
+        return Repo::deleteFailedSignIns($names) === false ? self::FAILED : self::DONE;
+    }
+
+    /**
+     * When nobody with an account is left in a thread, the whole thread goes.
+     *
+     * @return self::DONE|self::MORE|self::FAILED
+     */
+    private static function leaveThreads(int $userId): string
+    {
+        $threads = Repo::threadsOf($userId, self::BATCH);
+        if ($threads === null) {
+            return self::FAILED;
+        }
+        $kept = Repo::threadsWithSomeoneElse(array_column($threads, 'root'), $userId);
+        if ($kept === null) {
+            return self::FAILED;
+        }
+
+        $pairs  = [];
+        $groups = [];
+        $empty  = [];
+        foreach ($threads as $thread) {
+            if (!in_array($thread['root'], $kept, true)) {
+                $empty[$thread['root']] = true;
+            } elseif ($thread['is_group']) {
+                $groups[] = $thread['key'];
+            } else {
+                $pairs[] = $thread['key'];
+            }
+        }
+
+        $pairsLeft  = Repo::leaveThreads($pairs, false);
+        $groupsLeft = Repo::leaveThreads($groups, true);
+        if ($pairsLeft === false || $groupsLeft === false) {
+            return self::FAILED;
+        }
+
+        foreach (array_keys($empty) as $rootId) {
+            $answer = self::deleteThread($rootId);
+            if ($answer !== self::DONE) {
+                return $answer;
+            }
+        }
+
+        return count($threads) < self::BATCH ? self::DONE : self::MORE;
+    }
+
+    /**
+     * The participants go last: they are how an interrupted run finds the thread again.
+     *
+     * @return self::DONE|self::MORE|self::FAILED
+     */
+    private static function deleteThread(int $rootId): string
+    {
+        $ids = Repo::threadPostIds($rootId, self::POST_BATCH);
+        if ($ids === null || !self::deleteMessagePosts($ids)) {
+            return self::FAILED;
+        }
+        if (count($ids) === self::POST_BATCH) {
+            return self::MORE;
+        }
+
+        return Repo::deleteThreadParticipants($rootId) === false ? self::FAILED : self::DONE;
+    }
+
+    /**
+     * The text goes last: the author on the row is how an interrupted run finds the message again.
+     *
+     * @return self::DONE|self::MORE|self::FAILED
+     */
+    private static function eraseMessages(int $userId): string
+    {
+        $ids = Repo::postIdsBy($userId, [Repo::TYPE_MESSAGE], self::BATCH);
+        if (
+            $ids === null
+            || Repo::deletePostMeta($ids) === false
+            || Repo::deleteMessageActivities($ids) === false
+            || Repo::blankMessages($ids, $userId) === false
+        ) {
+            return self::FAILED;
+        }
+        foreach ($ids as $id) {
+            clean_post_cache($id);
+        }
+
+        return count($ids) < self::BATCH ? self::DONE : self::MORE;
+    }
+
+    /**
+     * "Joined" and "left" lines in a thread.
+     *
+     * @return self::DONE|self::MORE|self::FAILED
+     */
+    private static function eraseNotices(int $userId): string
+    {
+        $ids = Repo::postIdsBy($userId, [Repo::TYPE_NOTICE], self::POST_BATCH);
+        if ($ids === null || !self::deleteMessagePosts($ids)) {
+            return self::FAILED;
+        }
+
+        return count($ids) < self::POST_BATCH ? self::DONE : self::MORE;
+    }
+
+    /** @param list<int> $ids */
+    private static function deleteMessagePosts(array $ids): bool
+    {
+        if (Repo::deleteMessageActivities($ids) === false || Repo::deleteInboxRowsOf($ids) === false) {
+            return false;
+        }
+
+        return self::deletePosts($ids) === [];
+    }
+
+    /**
+     * Posts and comments, with everything that hangs on them, and other members' plain reposts of
+     * them. A plain repost has no words of its own; a quote has, so it stays.
+     *
+     * @return self::DONE|self::MORE|self::FAILED
+     */
+    private static function erasePosts(int $userId): string
+    {
+        $postIds = Repo::postIdsBy($userId, [Repo::TYPE_POST, Repo::TYPE_COMMENT], self::POST_BATCH);
+        if ($postIds === null) {
+            return self::FAILED;
+        }
+        $activities = Repo::activitiesOf($postIds, $userId);
+        if ($activities === null) {
+            return self::FAILED;
+        }
+
+        // Before the originals: without the original's activity id its reposts cannot be found.
+        $reposts = Repo::plainRepostsOf(array_column($activities, 'act_id'), self::POST_BATCH);
+        if ($reposts === null || !self::deleteWithRows(array_column($reposts, 'post_id'), $reposts)) {
+            return self::FAILED;
+        }
+        if (count($reposts) === self::POST_BATCH) {
+            return self::MORE;
+        }
+
+        if (!self::deleteWithRows($postIds, $activities)) {
+            return self::FAILED;
+        }
+
+        return count($postIds) < self::POST_BATCH ? self::DONE : self::MORE;
+    }
+
+    /**
+     * The activity rows outlive the posts by one statement, because WordPress's delete hooks look
+     * them up. They are emptied first, so an interruption in between leaves nothing personal.
+     *
+     * @param list<int> $postIds
+     * @param list<array{act_id: int, post_id: int}> $activities
+     */
+    private static function deleteWithRows(array $postIds, array $activities): bool
+    {
+        $actIds = array_column($activities, 'act_id');
+        if (Repo::blankActivities($actIds) === false || !Repo::deleteAttachedRows($actIds, $postIds)) {
+            return false;
+        }
+        $left = self::deletePosts($postIds);
+        if ($left === null) {
+            return false;
+        }
+        $gone = array_filter($activities, static fn (array $row): bool => !in_array($row['post_id'], $left, true));
+
+        return Repo::deleteActivities(array_values(array_column($gone, 'act_id'))) !== false && $left === [];
+    }
+
+    /**
+     * Through WordPress, so its caches and our own hooks follow (stored pictures, reach counters).
+     *
+     * @param list<int> $ids
+     * @return list<int>|null the posts that are still there; null when that could not be read
+     */
+    private static function deletePosts(array $ids): ?array
+    {
+        foreach ($ids as $id) {
+            wp_delete_post($id, true);
+        }
+
+        return Repo::existingPosts($ids);
+    }
+
+    /**
+     * Photo and album rows. The files of a photo post are found through these rows when the post is
+     * deleted, so they wait until no post is left.
+     *
+     * @return self::DONE|self::MORE|self::FAILED
+     */
+    private static function erasePhotos(int $userId): string
+    {
+        $posts = Repo::postIdsBy($userId, [Repo::TYPE_POST], 1);
+        if ($posts === null) {
+            return self::FAILED;
+        }
+        if ($posts !== []) {
+            return self::MORE;
+        }
+
+        $photoIds = Repo::photoIdsOf($userId, self::BATCH);
+        if ($photoIds === null) {
+            return self::FAILED;
+        }
+        $actIds = Repo::photoActivityIds($photoIds, $userId);
+        if (
+            $actIds === null
+            || !Repo::deleteAttachedRows($actIds, [])
+            || Repo::deleteActivities($actIds) === false
+            || Repo::deletePhotos($photoIds) === false
+        ) {
+            return self::FAILED;
+        }
+        if (count($photoIds) === self::BATCH) {
+            return self::MORE;
+        }
+
+        return Repo::deleteAlbumsOf($userId) === false ? self::FAILED : self::DONE;
+    }
+
+    /**
+     * Memberships, invitations and requests. An owner's community or page stays, without an owner.
+     *
+     * PeepSo's "left the group" events are NOT fired: they would write new rows about the member.
+     *
+     * @return self::DONE|self::MORE|self::FAILED
+     */
+    private static function eraseMemberships(int $userId): string
+    {
+        $more = false;
+        foreach ([Repo::GROUPS, Repo::PAGES] as $kind) {
+            $owned = Repo::ownedIds($kind, $userId, self::BATCH);
+            if ($owned === null || Repo::clearOwner($kind, $owned, $userId) === false) {
+                return self::FAILED;
+            }
+            foreach ($owned as $id) {
+                clean_post_cache($id);
+            }
+
+            $rows = Repo::membershipsOf($kind, $userId, self::BATCH);
+            if ($rows === null) {
+                return self::FAILED;
+            }
+            // Counted without the member BEFORE the row goes, so an interruption cannot leave a wrong number.
+            foreach ($rows as $row) {
+                $status = in_array($row['status'], self::COUNTED_STATUSES, true) ? $row['status'] : '';
+                $total  = Repo::countWithout($kind, $row['id'], $userId, $status);
+                if ($total === null) {
+                    return self::FAILED;
+                }
+                update_post_meta($row['id'], $total['key'], $total['count']);
+            }
+            if (Repo::deleteMemberships($kind, array_column($rows, 'id'), $userId) === false) {
+                return self::FAILED;
+            }
+            $more = $more || count($owned) === self::BATCH || count($rows) === self::BATCH;
+        }
+
+        return $more ? self::MORE : self::DONE;
+    }
+
+    /**
+     * One table that fails does not keep the others from being cleaned.
+     *
+     * @return self::DONE|self::FAILED
+     */
+    private static function eraseOwnRows(int $userId): string
+    {
+        $ok = true;
+        foreach (Repo::OWN_ROWS as [$suffix, $column]) {
+            $ok = Repo::deleteOwnRows($suffix, $column, $userId) !== false && $ok;
+        }
+
+        return $ok ? self::DONE : self::FAILED;
+    }
+}
