@@ -519,6 +519,51 @@ final class PeepSoMessageRepository
     }
 
     /**
+     * Which of these conversations are one-to-one with a member whose account
+     * was deleted. {@see \BCC\Core\PeepSo\PeepSoMemberEraser} leaves
+     * participant 0 in their place, and that is the only sign: a name that
+     * could not be looked up never counts. A group is never in the answer.
+     * Read 100 at a time, so a longer list is answered in full.
+     *
+     * `getParticipantUserIds()` drops participant 0, so without this such a
+     * conversation looks like one with nobody else in it.
+     *
+     * @param list<int> $rootIds
+     * @return list<int>|null null = the read failed
+     */
+    public static function conversationsWithDeletedPeerOrUnknown(array $rootIds): ?array
+    {
+        $rootIds = array_values(array_unique(array_filter($rootIds, static fn (int $id): bool => $id > 0)));
+        if ($rootIds === []) {
+            return [];
+        }
+
+        global $wpdb;
+        $found = [];
+        foreach (array_chunk($rootIds, self::INBOX_BATCH_MAX) as $chunk) {
+            $marks = implode(',', array_fill(0, count($chunk), '%d'));
+            $sql   = $wpdb->prepare(
+                "SELECT DISTINCT mpart_msg_id AS root_id
+                   FROM {$wpdb->prefix}peepso_message_participants
+                  WHERE mpart_msg_id IN ({$marks})
+                    AND mpart_user_id = 0
+                    AND mpart_is_group = 0
+                  LIMIT %d",
+                ...[...$chunk, count($chunk)]
+            );
+            $rows = self::trustedRowsAssoc((string) $sql);
+            if ($rows === null) {
+                return null;
+            }
+            foreach ($rows as $row) {
+                $found[] = (int) ($row['root_id'] ?? 0);
+            }
+        }
+
+        return $found;
+    }
+
+    /**
      * Participants of a conversation, optionally excluding users who
      * have a mutual block with `$viewerId` (PeepSo's get_participants
      * already wires this filter when `$viewerId` is non-null).
