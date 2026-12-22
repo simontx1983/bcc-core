@@ -2,13 +2,11 @@
 
 declare(strict_types=1);
 
-namespace BCC\Core\Feed\Tests\BlogFilter {
+namespace BCC\Core\Feed\Tests\FeedModuleList {
 
     use BCC\Core\Feed\ActivityFeedService;
-    use BCC\Core\Repositories\PeepSoActivityRepository;
     use BCC\Core\Tests\Stubs\RenderingWpdb;
     use PHPUnit\Framework\Attributes\CoversClass;
-    use PHPUnit\Framework\Attributes\CoversMethod;
     use PHPUnit\Framework\Attributes\DataProvider;
     use PHPUnit\Framework\TestCase;
     use ReflectionClass;
@@ -16,22 +14,20 @@ namespace BCC\Core\Feed\Tests\BlogFilter {
     require_once __DIR__ . '/Stubs/rendering-wpdb.php';
 
     /**
-     * The filters behind a feed of one kind (the Articles list): a module
-     * allowlist, a blog category and a blog chain on getFeed().
+     * The module allowlist on getFeed(), for a feed of one kind (the
+     * Articles list).
      *
-     * What has to hold is that they can only NARROW. So for each kind of
-     * reader the statement with a filter is compared with the statement
-     * without it: take the filter's own text out and the two must be equal,
-     * byte for byte. Every visibility and exclusion clause is then still
-     * there, joined by the same ANDs, and the rows are those of the
-     * unfiltered read minus the ones the filter drops.
+     * What has to hold is that it can only NARROW. So for each kind of
+     * reader the statement with the list is compared with the statement
+     * without it: only the module clause may differ. Every visibility and
+     * exclusion clause is then still there, and the rows are those of the
+     * plain read minus the other kinds.
      *
      * These assert STATEMENTS. Which rows a real database returns belongs to
      * bcc-trust's integration suite.
      */
     #[CoversClass(ActivityFeedService::class)]
-    #[CoversMethod(PeepSoActivityRepository::class, 'getActivities')]
-    final class ActivityBlogFilterTest extends TestCase
+    final class ActivityFeedModuleListTest extends TestCase
     {
         private const MODULE_BLOG = 204;
 
@@ -39,12 +35,6 @@ namespace BCC\Core\Feed\Tests\BlogFilter {
         private const MODULE_DM = 6;
 
         private const DEFAULT_MODULES = 'a.act_module_id IN (1,4,200,201,202,203,204,205,207,208)';
-
-        private const CATEGORY_CLAUSE = "EXISTS (SELECT 1 FROM wp_postmeta bc_pm WHERE bc_pm.post_id = p.ID"
-            . " AND bc_pm.meta_key = '_bcc_blog_category' AND bc_pm.meta_value = 'analysis') AND ";
-
-        private const CHAIN_CLAUSE = 'EXISTS (SELECT 1 FROM wp_bcc_blog_chain_tags bt'
-            . ' WHERE bt.post_id = p.ID AND bt.chain_id = 12) AND ';
 
         /** @var mixed */
         private $priorWpdb;
@@ -122,38 +112,6 @@ namespace BCC\Core\Feed\Tests\BlogFilter {
             );
         }
 
-        /**
-         * @param array<string, mixed> $args
-         * @param list<string> $markers
-         */
-        #[DataProvider('readers')]
-        public function testCategoryAndChainOnlyAddConditions(array $args, array $markers): void
-        {
-            $plain    = $this->sql($args);
-            $filtered = $this->sql($args + ['onlyForBlogCategory' => 'analysis', 'onlyForBlogChainId' => 12]);
-
-            self::assertStringContainsString(
-                ' AND ' . self::CATEGORY_CLAUSE . self::CHAIN_CLAUSE . 'a.act_module_id IN',
-                $filtered,
-                'both are top-level ANDs, bound to their own values'
-            );
-            self::assertSame(
-                $plain,
-                str_replace([self::CATEGORY_CLAUSE, self::CHAIN_CLAUSE], '', $filtered),
-                'take the two filters out and the statement is the unfiltered one'
-            );
-            self::assertNotSame([], $markers);
-        }
-
-        /** Every caller that existed before these parameters passes none of them. */
-        public function testWithoutTheFiltersTheChainTagTableIsNeverNamed(): void
-        {
-            $sql = $this->sql(['viewerId' => 0, 'scope' => 'for_you']);
-
-            self::assertStringNotContainsString('blog_chain_tags', $sql);
-            self::assertStringNotContainsString('_bcc_blog_category', $sql);
-        }
-
         public function testAModuleOutsideThePublicFeedReadsNothing(): void
         {
             self::assertSame(0, $this->queries(['viewerId' => 0, 'scope' => 'for_you', 'onlyModuleIds' => [self::MODULE_DM]]));
@@ -176,26 +134,11 @@ namespace BCC\Core\Feed\Tests\BlogFilter {
             self::assertNull($narrow->invoke(null, null, null));
         }
 
-        /**
-         * Asked for but unable to match: no rows and no query, never "no filter".
-         *
-         * @param array<string, mixed> $filter
-         */
-        #[DataProvider('emptyFilters')]
-        public function testAFilterThatCannotMatchReadsNothing(array $filter): void
+        /** Asked for but unable to match: no rows and no query, never "no filter". */
+        public function testAnEmptyListReadsNothing(): void
         {
-            self::assertSame(0, $this->queries(['viewerId' => 0, 'scope' => 'for_you'] + $filter));
-        }
-
-        /** @return array<string, array{array<string, mixed>}> */
-        public static function emptyFilters(): array
-        {
-            return [
-                'no modules'     => [['onlyModuleIds' => []]],
-                'empty category' => [['onlyForBlogCategory' => '']],
-                'chain zero'     => [['onlyForBlogChainId' => 0]],
-                'chain negative' => [['onlyForBlogChainId' => -3]],
-            ];
+            self::assertSame(0, $this->queries(['viewerId' => 0, 'scope' => 'for_you', 'onlyModuleIds' => []]));
+            self::assertSame(1, $this->queries(['viewerId' => 0, 'scope' => 'for_you']), 'control: without a list it reads');
         }
 
         /** @param array<string, mixed> $args */

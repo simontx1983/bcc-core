@@ -133,13 +133,11 @@ final class ActivityFeedService
      * @param list<int>|null $onlyForGroupIds F-416, read ONLY on {@see self::SCOPE_GROUPS}: the groups the viewer is an active member of, as the caller already resolved them. null = read them here ({@see resolveViewerMemberGroupIds()}). `[]` = a member of nothing → an empty page, no query. Forwarded to {@see PeepSoActivityRepository::getActivities()}, which reads the posts of those groups as a MEMBER (members_only included, no public_all gate). Ignored on every other scope and alongside `$onlyForGroupId`.
      * @param list<int>|null $softExcludedAuthorIds Authors dropped except inside `$softExclusionExemptGroupIds` (the shadow-limit channel for "My Groups"; see the repository). Hard exclusions stay in `$excludedAuthorIds`.
      * @param list<int>|null $softExclusionExemptGroupIds Groups whose posts are exempt from `$softExcludedAuthorIds`.
-     * @param list<int>|null $onlyModuleIds Module ALLOWLIST, for a feed of one kind (the Articles list passes the blog module). null (the default, and every pre-existing caller) = unchanged. `[]` = no rows, no query. It can only NARROW: it is intersected with the scope's own module filter, and the repository cuts every list down to the public feed's modules. Applied in the WHERE, so pages stay full and the cursor stays honest. bcc-core decides nothing about which kinds a surface shows.
-     * @param string|null $onlyForBlogCategory Forwarded to {@see PeepSoActivityRepository::getActivities()}: only blog posts in this category. null = no filter. Pure narrowing.
-     * @param int|null $onlyForBlogChainId Forwarded likewise: only blog posts tagged with this chain. null = no filter. Pure narrowing. ⚠ These three are appended LAST: a caller must probe for them before passing them by name, because an older bcc-core would fatal on an unknown named parameter.
+     * @param list<int>|null $onlyModuleIds Module ALLOWLIST, for a feed of one kind (the Articles list passes the blog module). null (the default, and every pre-existing caller) = unchanged. `[]` = no rows, no query. It can only NARROW: it is intersected with the scope's own module filter, and the repository cuts every list down to the public feed's modules. Applied in the WHERE, so pages stay full and the cursor stays honest. bcc-core decides nothing about which kinds a surface shows. ⚠ Appended LAST: a caller must probe for it before passing it by name, because an older bcc-core would fatal on an unknown named parameter.
      * @return array{items: list<array<string, mixed>>, pagination: array{next_cursor: ?string, has_more: bool}}
      * @throws ActivityReadFailedException only when built with `$throwOnReadFailure`
      */
-    public function getFeed(int $viewerId, string $scope, ?string $cursor = null, int $limit = 20, ?array $excludedAuthorIds = null, ?array $excludedActIds = null, ?int $onlyForGroupId = null, ?array $excludedGroupIds = null, ?array $groupVisibilityIn = null, ?string $hashtag = null, ?string $hallFeed = null, ?array $viewerFriendIds = null, bool $enforcePostVisibility = false, ?array $onlyForGroupIds = null, ?array $softExcludedAuthorIds = null, ?array $softExclusionExemptGroupIds = null, ?array $onlyModuleIds = null, ?string $onlyForBlogCategory = null, ?int $onlyForBlogChainId = null): array
+    public function getFeed(int $viewerId, string $scope, ?string $cursor = null, int $limit = 20, ?array $excludedAuthorIds = null, ?array $excludedActIds = null, ?int $onlyForGroupId = null, ?array $excludedGroupIds = null, ?array $groupVisibilityIn = null, ?string $hashtag = null, ?string $hallFeed = null, ?array $viewerFriendIds = null, bool $enforcePostVisibility = false, ?array $onlyForGroupIds = null, ?array $softExcludedAuthorIds = null, ?array $softExclusionExemptGroupIds = null, ?array $onlyModuleIds = null): array
     {
         if (!in_array($scope, self::VALID_SCOPES, true)) {
             $scope = self::SCOPE_FOR_YOU;
@@ -194,9 +192,7 @@ final class ActivityFeedService
             throwOnReadFailure: $this->throwOnReadFailure,
             onlyForGroupIds: $onlyForGroupIds,
             softExcludedAuthorIds: $softExcludedAuthorIds,
-            softExclusionExemptGroupIds: $softExclusionExemptGroupIds,
-            onlyForBlogCategory: $onlyForBlogCategory,
-            onlyForBlogChainId: $onlyForBlogChainId
+            softExclusionExemptGroupIds: $softExclusionExemptGroupIds
         );
 
         $hasMore = count($rows) > $limit;
