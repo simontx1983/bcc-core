@@ -274,6 +274,55 @@ final class PeepSoGroupWriterAppointOwnerTest extends TestCase
         self::assertSame('done', Writer::appointOwner(self::GROUP, self::MEMBER)['outcome']);
     }
 
+    /** @return array<string, array{string, bool}> what PeepSo's own screens do meanwhile, and whether the next call finds it complete */
+    public static function duringTheCall(): array
+    {
+        return [
+            'a second owner'                => ["UPDATE {members} SET gm_user_status = 'member_owner' WHERE gm_user_id = 70 AND gm_group_id = 40", false],
+            'the new owner is banned'       => ["UPDATE {members} SET gm_user_status = 'banned' WHERE gm_user_id = 7 AND gm_group_id = 40", false],
+            'the new owner is a member'     => ["UPDATE {members} SET gm_user_status = 'member' WHERE gm_user_id = 7 AND gm_group_id = 40", false],
+            'the new owner leaves'          => ['DELETE FROM {members} WHERE gm_user_id = 7 AND gm_group_id = 40', false],
+            'the owner field goes back'     => ['UPDATE {posts} SET post_author = 0 WHERE ID = 40', true],
+        ];
+    }
+
+    /** "Done" is only said when both books name the member, and nobody else, after the last write. */
+    #[DataProvider('duringTheCall')]
+    public function testAChangeAfterThePromotionIsNeverDone(string $change, bool $finishable): void
+    {
+        $this->member(self::GROUP, self::GONE, 'member_owner');
+        $after = null;
+        $moved = false;
+        $this->db->beforeQuery = function (string $sql) use ($change, &$after, &$moved): void {
+            $moved = $moved || preg_match('/^UPDATE \S*posts/', $sql) === 1;
+            // The confirming read: every write of the call is behind us.
+            if ($moved && preg_match('/^SELECT p\.ID AS id, u\.ID AS owner_id/', $sql) === 1) {
+                $this->db->beforeQuery = null;
+                $this->sql($change);
+                $after = [$this->rows(self::GROUP), $this->pointerOf(self::GROUP)];
+            }
+        };
+
+        self::assertSame(['outcome' => 'unavailable', 'removed' => [self::GONE]], Writer::appointOwner(self::GROUP, self::MEMBER));
+
+        self::assertNotNull($after);
+        self::assertSame($after, [$this->rows(self::GROUP), $this->pointerOf(self::GROUP)], 'what the others did stands');
+        self::assertSame([], $GLOBALS['__go']['actions'], 'nobody is announced');
+        self::assertSame($finishable ? 'done' : 'conflict', Writer::appointOwner(self::GROUP, self::MEMBER)['outcome']);
+    }
+
+    public function testAnOwnerThatCannotBeConfirmedIsNotDone(): void
+    {
+        $this->during('/^UPDATE \S*posts/', function (): void {
+            $this->db->failOn = '/^SELECT DISTINCT gm\.gm_group_id/';
+        });
+        self::assertSame('unavailable', Writer::appointOwner(self::GROUP, self::MEMBER)['outcome']);
+        self::assertSame([], $GLOBALS['__go']['actions']);
+
+        $this->db->failOn = null;
+        self::assertSame('done', Writer::appointOwner(self::GROUP, self::MEMBER)['outcome']);
+    }
+
     /** @return array<string, array{string, list<string>}> */
     public static function busyLocks(): array
     {
@@ -439,7 +488,7 @@ final class PeepSoGroupWriterAppointOwnerTest extends TestCase
 
     private function sql(string $sql): void
     {
-        $this->pdo?->exec(strtr($sql, ['{members}' => $this->prefix . 'peepso_group_members', '{users}' => $this->prefix . 'users']));
+        $this->pdo?->exec(strtr($sql, ['{members}' => $this->prefix . 'peepso_group_members', '{users}' => $this->prefix . 'users', '{posts}' => $this->prefix . 'posts']));
     }
 
     /** @return list<array{int, string}> */

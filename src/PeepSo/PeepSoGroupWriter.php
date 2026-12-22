@@ -518,9 +518,9 @@ final class PeepSoGroupWriter
         return 'bcc_group_member_' . $groupId . '_' . $userId;
     }
 
-    private static function logWriteFailure(string $op, int $userId, int $groupId): void
+    private static function logWriteFailure(string $op, int $userId, int $groupId, string $what = 'membership write did not run'): void
     {
-        \BCC\Core\Log\Logger::error('[bcc-core] group ' . $op . ' failed — membership write did not run', [
+        \BCC\Core\Log\Logger::error('[bcc-core] group ' . $op . ' failed — ' . $what, [
             'user_id'  => $userId,
             'group_id' => $groupId,
         ]);
@@ -1081,8 +1081,8 @@ final class PeepSoGroupWriter
      *
      * Order: promote the member's EXISTING row, remove owner rows of accounts
      * that are gone (otherwise the group has two), refresh the member count,
-     * move the pointer, fire PeepSo's "new owner" action. The pointer goes
-     * LAST: if anything before it fails, the group still counts as one
+     * move the pointer, read both books once more, fire PeepSo's "new owner"
+     * action. The pointer is the LAST write: if anything before it fails, the group still counts as one
      * without an owner, and calling again for the same member finishes it.
      *
      * Each membership write names what it relies on in its own statement
@@ -1096,8 +1096,10 @@ final class PeepSoGroupWriter
      *                  row changed at that moment; nothing was written
      *   - REFUSED      no such group, or $userId is not an active member of it
      *                  or is suspended; nothing was written
-     *   - UNAVAILABLE  PeepSo missing, a busy lock, or a read or write that
-     *                  failed; calling again is safe
+     *   - UNAVAILABLE  PeepSo missing, a busy lock, a read or write that
+     *                  failed, or both books did not name $userId alone at the
+     *                  end (PeepSo's own screens take no lock). Part of it may
+     *                  be written; calling again is safe, but look first
      *
      * `removed` holds the account numbers whose owner row went, also when a
      * later step failed, so the caller can log them.
@@ -1186,7 +1188,15 @@ final class PeepSoGroupWriter
         (new \PeepSoGroupUsers($groupId))->update_members_count();
 
         if (self::moveOwnerPointer($groupId, $userId) !== $userId) {
-            self::logWriteFailure('owner appointment', $userId, $groupId);
+            self::logWriteFailure('owner appointment', $userId, $groupId, 'the owner pointer did not move');
+            return self::appointed(self::OUTCOME_UNAVAILABLE, $removed);
+        }
+
+        // PeepSo's own role and ban screens take none of these locks: a second
+        // owner, or a ban of this one, may have landed since the first read.
+        $after = \BCC\Core\Repositories\PeepSoGroupRepository::ownersOrUnknown([$groupId])[$groupId] ?? null;
+        if ($after === null || $after['owner_id'] !== $userId || $after['living_rows'] !== [$userId]) {
+            self::logWriteFailure('owner appointment', $userId, $groupId, 'the owner could not be confirmed after the writes');
             return self::appointed(self::OUTCOME_UNAVAILABLE, $removed);
         }
         do_action('peepso_action_group_user_role_change_owner', $groupId, $userId);
