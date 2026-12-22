@@ -135,6 +135,23 @@ final class PeepSoMemberErasureRepository
         ['peepso_notifications', 'not_external_id', 'not_module_id'],
     ];
 
+    public const TEXTS_OF_POSTS = 'posts';
+
+    /**
+     * Where a mention can stand: the table, its key, and the columns that hold a text. Posts of every
+     * type (WordPress keeps old versions as posts), the text on a photo, and PeepSo's history of edits.
+     *
+     * @var array<string, array{0: string, 1: list<string>}>
+     */
+    public const TEXTS = [
+        self::TEXTS_OF_POSTS => ['ID', ['post_title', 'post_content', 'post_excerpt']],
+        'peepso_activities'  => ['act_id', ['act_description']],
+        'peepso_revisions'   => ['id', ['content_before', 'content_after']],
+    ];
+
+    /** PeepSo's own rendered copy of a post's text, with the names in it and without a number. */
+    private const META_RENDERED = 'peepso_human_friendly';
+
     /** @var array<string, array{table: string, id: string, user: string, status: string, type: string, meta: string, by: list<string>}> */
     private const MEMBERSHIPS = [
         self::GROUPS => [
@@ -838,6 +855,80 @@ final class PeepSoMemberErasureRepository
             "DELETE FROM {$table} WHERE attempts_username IN (" . self::marks($names, '%s') . ')',
             ...$names
         ));
+    }
+
+    // ── Mentions ─────────────────────────────────────────────────────────
+
+    /**
+     * The next texts after this key that MAY hold a mention of the member: it also finds longer numbers
+     * with these digits in them, so the caller looks closer.
+     *
+     * @param key-of<self::TEXTS> $table
+     * @return list<array{id: int, texts: array<string, string>}>|null
+     */
+    public static function textsThatMayMention(string $table, int $userId, int $after, int $limit): ?array
+    {
+        if ($userId <= 0) {
+            return [];
+        }
+        $name = self::table($table);
+        if ($name === null || $name === '') {
+            return $name === null ? null : [];
+        }
+        [$key, $columns] = self::TEXTS[$table];
+        global $wpdb;
+        $rows = self::trustedRowsAssoc($wpdb->prepare(
+            "SELECT {$key} AS text_id, " . implode(', ', $columns) . " FROM {$name}
+              WHERE {$key} > %d AND (" . implode(' LIKE %s OR ', $columns) . " LIKE %s)
+              ORDER BY {$key} LIMIT %d",
+            $after,
+            ...[...array_fill(0, count($columns), '%@peepso_user_%' . $userId . '%'), max(1, $limit)]
+        ));
+        if ($rows === null) {
+            return null;
+        }
+
+        return array_map(static fn (array $row): array => [
+            'id'    => self::int($row['text_id'] ?? 0),
+            'texts' => array_filter(array_intersect_key($row, array_flip($columns)), 'is_string'),
+        ], $rows);
+    }
+
+    /**
+     * Write the new texts of one row, all or none, and only when they still are what was read, byte for
+     * byte. So an edit by its author at the same moment is never overwritten. Compared as utf8mb4, because
+     * PeepSo's tables have the character set of the database, and a text that did not arrive whole over
+     * this connection must not match either.
+     *
+     * @param key-of<self::TEXTS> $table
+     * @param array<string, string> $old by column
+     * @param non-empty-array<string, string> $new by column, only those that change
+     */
+    public static function replaceTexts(string $table, int $id, array $old, array $new): bool
+    {
+        $name = self::table($table);
+        if ($id <= 0 || $name === null || $name === '') {
+            return false;
+        }
+        global $wpdb;
+        // First, because the mention in the text is how the next run finds this post again.
+        if ($table === self::TEXTS_OF_POSTS && self::write($wpdb->prepare(
+            "DELETE FROM {$wpdb->postmeta} WHERE post_id = %d AND meta_key = %s",
+            $id,
+            self::META_RENDERED
+        )) === false) {
+            return false;
+        }
+
+        $key     = self::TEXTS[$table][0];
+        $columns = array_keys($new);
+        $read    = array_map(static fn (string $column): string => strtoupper(bin2hex($old[$column] ?? '')), $columns);
+
+        return self::write($wpdb->prepare(
+            "UPDATE {$name} SET " . implode(' = %s, ', $columns) . " = %s
+              WHERE {$key} = %d AND HEX(CONVERT(" . implode(' USING utf8mb4)) = %s AND HEX(CONVERT(', $columns) . ' USING utf8mb4)) = %s',
+            ...[...array_values($new), $id, ...$read]
+        )) === 1;
     }
 
     // ── Shared parts ─────────────────────────────────────────────────────

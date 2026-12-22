@@ -533,6 +533,29 @@ final class PeepSoMessageRepository
      */
     public static function conversationsWithDeletedPeerOrUnknown(array $rootIds): ?array
     {
+        return self::conversationsWithParticipantOrUnknown($rootIds, 'mpart_user_id = 0 AND mpart_is_group = 0');
+    }
+
+    /**
+     * Which of these conversations are groups, also one that has shrunk to
+     * two people. PeepSo sets the flag on every row each time it adds
+     * someone, so one row says it. Read 100 at a time, like the one above.
+     *
+     * @param list<int> $rootIds
+     * @return list<int>|null null = the read failed
+     */
+    public static function groupConversationsOrUnknown(array $rootIds): ?array
+    {
+        return self::conversationsWithParticipantOrUnknown($rootIds, 'mpart_is_group = 1');
+    }
+
+    /**
+     * @param list<int>      $rootIds
+     * @param literal-string $condition on a participant row
+     * @return list<int>|null null = the read failed
+     */
+    private static function conversationsWithParticipantOrUnknown(array $rootIds, string $condition): ?array
+    {
         $rootIds = array_values(array_unique(array_filter($rootIds, static fn (int $id): bool => $id > 0)));
         if ($rootIds === []) {
             return [];
@@ -546,8 +569,7 @@ final class PeepSoMessageRepository
                 "SELECT DISTINCT mpart_msg_id AS root_id
                    FROM {$wpdb->prefix}peepso_message_participants
                   WHERE mpart_msg_id IN ({$marks})
-                    AND mpart_user_id = 0
-                    AND mpart_is_group = 0
+                    AND {$condition}
                   LIMIT %d",
                 ...[...$chunk, count($chunk)]
             );

@@ -124,6 +124,70 @@ final class MemberFoldersTest extends TestCase
         self::assertSame(MemberFileRemover::MISSING, MemberFolders::removeFor(41, $this->base . '/nowhere')['status']);
     }
 
+    // ── PeepSo's data-export files ───────────────────────────────────────
+
+    public function testTheExportOfAMemberWhoIsGoneIsRemovedAndNothingBesideIt(): void
+    {
+        $this->put('../personaldata/41/abc.zip', 'a');
+        $this->put('../personaldata/41/json/personal-data.json', 'b');
+        $this->put('../personaldata/4/abc.zip', 'neighbour');
+        $this->put('../personaldata/410/abc.zip', 'neighbour');
+        $this->put('../personaldata/41.zip', 'a file beside it');
+        $this->put('41/avatar.jpg', 'the picture folder has its own step');
+
+        $result = MemberFolders::removeExportsFor(41, $this->base . '/peepso');
+
+        self::assertSame(['status' => MemberFileRemover::REMOVED, 'files' => 2, 'bytes' => 2], $result);
+        self::assertSame(['4', '41.zip', '410'], array_values(array_diff((array) scandir($this->base . '/peepso/personaldata', SCANDIR_SORT_ASCENDING), ['.', '..'])));
+        self::assertFileExists($this->base . '/peepso/personaldata/410/abc.zip');
+        self::assertFileExists($this->users . '/41/avatar.jpg');
+        self::assertSame(MemberFileRemover::MISSING, MemberFolders::removeExportsFor(41, $this->base . '/peepso')['status']);
+    }
+
+    public function testAnExportStaysUnlessTheMemberIsProvenGone(): void
+    {
+        $this->put('../personaldata/41/abc.zip', 'a');
+        $root = $this->base . '/peepso';
+
+        $GLOBALS['__bcc_mf_users'][41] = true;
+        self::assertSame(MemberFolders::STATUS_MEMBER_EXISTS, MemberFolders::removeExportsFor(41, $root)['status']);
+        $GLOBALS['__bcc_mf_users'] = [];
+        $GLOBALS['__bcc_mf_fail']  = true;
+        self::assertSame(MemberFolders::STATUS_MEMBER_EXISTS, MemberFolders::removeExportsFor(41, $root)['status']);
+        $GLOBALS['__bcc_mf_fail'] = false;
+        self::assertSame(MemberFolders::STATUS_UNAVAILABLE, MemberFolders::removeExportsFor(0, $root)['status']);
+        self::assertSame(MemberFolders::STATUS_UNAVAILABLE, MemberFolders::removeExportsFor(-41, $root)['status']);
+        self::assertSame(MemberFolders::STATUS_UNAVAILABLE, MemberFolders::removeExportsFor(41, $this->base . '/nowhere')['status']);
+        self::assertSame(MemberFolders::STATUS_UNAVAILABLE, MemberFolders::removeExportsFor(41, '')['status']);
+
+        self::assertFileExists($root . '/personaldata/41/abc.zip');
+    }
+
+    /** @return array<string, array{string, string}> the link, and what it points at below `elsewhere` */
+    public static function exportLinks(): array
+    {
+        return [
+            'the folder of all exports' => ['personaldata', ''],
+            'the member\'s folder'      => ['personaldata/41', '/41'],
+            'a folder inside it'        => ['personaldata/41/video', '/41'],
+        ];
+    }
+
+    #[DataProvider('exportLinks')]
+    public function testALinkOnTheWayToAnExportIsNeverFollowed(string $link, string $target): void
+    {
+        $outside = $this->base . '/elsewhere';
+        mkdir($outside . '/41', 0777, true);
+        file_put_contents($outside . '/41/keep.zip', 'precious');
+        @mkdir(dirname($this->base . '/peepso/' . $link), 0777, true);
+        $this->linkDir($this->base . '/peepso/' . $link, $outside . $target);
+
+        self::assertSame(MemberFileRemover::REFUSED, MemberFolders::removeExportsFor(41, $this->base . '/peepso')['status']);
+
+        self::assertSame('precious', file_get_contents($outside . '/41/keep.zip'));
+        self::assertFileExists($this->base . '/peepso/' . $link);
+    }
+
     public function testACountChangesNothingAndNamesNothing(): void
     {
         $this->put('41/a.jpg', '123');
