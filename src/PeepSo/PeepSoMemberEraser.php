@@ -13,9 +13,16 @@
  * except photos, which wait for the posts (see erasePhotos()).
  *
  * What stays, on purpose:
- *  - a private message as an EMPTY row of author 0, for as long as someone is left in the thread;
+ *  - a private message as an EMPTY row of author 0, for as long as someone is left in the thread.
+ *    When the last participant with an account goes, the whole thread goes, with what people wrote
+ *    who left it earlier and still have an account;
  *  - other members' comments and quotes;
- *  - the member's communities and pages, without an owner.
+ *  - the member's communities and pages, without an owner, and the albums in them, also one this
+ *    member made: PeepSo stores the community as its owner and does not say who typed its name;
+ *  - the member's bare number where it says nothing by itself: `act_owner_id` and the automatic
+ *    titles of others' comments on their wall, names in `peepso_mayfly` (they expire), `last_user_id`
+ *    in the queues;
+ *  - an activity row that may be another member's photo with the same number, without its IP address.
  *
  * ⚠ RUN IT WHILE THE MEMBER'S POSTS STILL EXIST: before PeepSo's own `deleted_user` clean-up, or
  * instead of it. An activity row does not say who wrote the post, so it is found through the post.
@@ -125,7 +132,9 @@ final class PeepSoMemberEraser
         $groups = [];
         $empty  = [];
         foreach ($threads as $thread) {
-            if (!in_array($thread['root'], $kept, true)) {
+            if ($thread['root'] <= 0) {
+                $groups[] = $thread['key']; // It belongs to no thread, so only this row goes.
+            } elseif (!in_array($thread['root'], $kept, true)) {
                 $empty[$thread['root']] = true;
             } elseif ($thread['is_group']) {
                 $groups[] = $thread['key'];
@@ -242,6 +251,18 @@ final class PeepSoMemberEraser
             return self::MORE;
         }
 
+        // Now, because the photo rows go with their post (bcc-trust removes the files on WordPress's
+        // delete hook), and without them these rows cannot be found any more.
+        $photoIds = PeepSoMemberErasureRepository::photoIdsOfPosts($postIds, $userId);
+        if ($photoIds === null || !self::deletePhotoActivities($photoIds, $userId)) {
+            return self::FAILED;
+        }
+        // A post with no row that is surely its own: a photo has its number.
+        $unclear = array_values(array_diff($postIds, array_column($activities, 'post_id')));
+        if (PeepSoMemberErasureRepository::clearIpOfPhotoRows($unclear, 1) === false) {
+            return self::FAILED;
+        }
+
         if (!self::deleteWithRows($postIds, $activities)) {
             return self::FAILED;
         }
@@ -287,30 +308,44 @@ final class PeepSoMemberEraser
     }
 
     /**
+     * The activity rows of these photos, with everything that hangs on them.
+     *
+     * @param list<int> $photoIds
+     */
+    private static function deletePhotoActivities(array $photoIds, int $userId): bool
+    {
+        $rows = PeepSoMemberErasureRepository::photoActivitiesOf($photoIds, $userId);
+        if ($rows === null) {
+            return false;
+        }
+        $actIds = array_column($rows, 'act_id');
+        // Another member's photo post has this photo's number: two rows, and nothing says which is
+        // whose. One row is theirs: a post always has one, a photo in a comment or message has none.
+        $unclear = array_values(array_diff($photoIds, array_column($rows, 'post_id')));
+
+        return PeepSoMemberErasureRepository::clearIpOfPhotoRows($unclear, 2) !== false
+            && PeepSoMemberErasureRepository::deleteAttachedRows($actIds, [])
+            && PeepSoMemberErasureRepository::deleteRowsOnPhotos($photoIds)
+            && PeepSoMemberErasureRepository::deleteActivities($actIds) !== false;
+    }
+
+    /**
      * Photo and album rows. The files of a photo post are found through these rows when the post is
-     * deleted, so they wait until no post is left.
+     * deleted, so a post that is still there means: not finished, run the posts again first.
      *
      * @return self::DONE|self::MORE|self::FAILED
      */
     private static function erasePhotos(int $userId): string
     {
         $posts = PeepSoMemberErasureRepository::postIdsBy($userId, [PeepSoMemberErasureRepository::TYPE_POST], 1);
-        if ($posts === null) {
-            return self::FAILED;
-        }
         if ($posts !== []) {
-            return self::MORE;
+            return self::FAILED;
         }
 
         $photoIds = PeepSoMemberErasureRepository::photoIdsOf($userId, self::BATCH);
-        if ($photoIds === null) {
-            return self::FAILED;
-        }
-        $actIds = PeepSoMemberErasureRepository::photoActivityIds($photoIds, $userId);
         if (
-            $actIds === null
-            || !PeepSoMemberErasureRepository::deleteAttachedRows($actIds, [])
-            || PeepSoMemberErasureRepository::deleteActivities($actIds) === false
+            $photoIds === null
+            || !self::deletePhotoActivities($photoIds, $userId)
             || PeepSoMemberErasureRepository::deletePhotos($photoIds) === false
         ) {
             return self::FAILED;
@@ -341,18 +376,28 @@ final class PeepSoMemberEraser
                 clean_post_cache($id);
             }
 
-            $rows = PeepSoMemberErasureRepository::membershipsOf($kind, $userId, self::BATCH);
-            if ($rows === null) {
+            $rows     = PeepSoMemberErasureRepository::membershipsOf($kind, $userId, self::BATCH);
+            $existing = $rows === null ? null : PeepSoMemberErasureRepository::existingPosts(array_column($rows, 'id'));
+            if ($rows === null || $existing === null || PeepSoMemberErasureRepository::forgetInviter($kind, $userId) === false) {
                 return self::FAILED;
             }
             // Counted without the member BEFORE the row goes, so an interruption cannot leave a wrong number.
             foreach ($rows as $row) {
+                if (!in_array($row['id'], $existing, true)) {
+                    continue; // The community or page is gone, so there is no count to keep.
+                }
                 $status = in_array($row['status'], self::COUNTED_STATUSES, true) ? $row['status'] : '';
                 $total  = PeepSoMemberErasureRepository::countWithout($kind, $row['id'], $userId, $status);
                 if ($total === null) {
                     return self::FAILED;
                 }
-                update_post_meta($row['id'], $total['key'], $total['count']);
+                // `false` also means "it already was that number", so the stored number decides.
+                if (
+                    update_post_meta($row['id'], $total['key'], $total['count']) === false
+                    && (string) get_post_meta($row['id'], $total['key'], true) !== (string) $total['count']
+                ) {
+                    return self::FAILED;
+                }
             }
             if (PeepSoMemberErasureRepository::deleteMemberships($kind, array_column($rows, 'id'), $userId) === false) {
                 return self::FAILED;
@@ -370,7 +415,7 @@ final class PeepSoMemberEraser
      */
     private static function eraseOwnRows(int $userId): string
     {
-        $ok = true;
+        $ok = PeepSoMemberErasureRepository::deleteRowsOnProfile($userId);
         foreach (PeepSoMemberErasureRepository::OWN_ROWS as [$suffix, $column]) {
             $ok = PeepSoMemberErasureRepository::deleteOwnRows($suffix, $column, $userId) !== false && $ok;
         }

@@ -523,7 +523,7 @@ final class PeepSoMessageRepository
      * was deleted. {@see \BCC\Core\PeepSo\PeepSoMemberEraser} leaves
      * participant 0 in their place, and that is the only sign: a name that
      * could not be looked up never counts. A group is never in the answer.
-     * At most 100 conversations per call, like the unread counts.
+     * Read 100 at a time, so a longer list is answered in full.
      *
      * `getParticipantUserIds()` drops participant 0, so without this such a
      * conversation looks like one with nobody else in it.
@@ -537,25 +537,30 @@ final class PeepSoMessageRepository
         if ($rootIds === []) {
             return [];
         }
-        $rootIds = array_slice($rootIds, 0, self::INBOX_BATCH_MAX);
 
         global $wpdb;
-        $marks = implode(',', array_fill(0, count($rootIds), '%d'));
-        $sql   = $wpdb->prepare(
-            "SELECT DISTINCT mpart_msg_id AS root_id
-               FROM {$wpdb->prefix}peepso_message_participants
-              WHERE mpart_msg_id IN ({$marks})
-                AND mpart_user_id = 0
-                AND mpart_is_group = 0
-              LIMIT %d",
-            ...[...$rootIds, count($rootIds)]
-        );
-        $rows = self::trustedRowsAssoc((string) $sql);
-        if ($rows === null) {
-            return null;
+        $found = [];
+        foreach (array_chunk($rootIds, self::INBOX_BATCH_MAX) as $chunk) {
+            $marks = implode(',', array_fill(0, count($chunk), '%d'));
+            $sql   = $wpdb->prepare(
+                "SELECT DISTINCT mpart_msg_id AS root_id
+                   FROM {$wpdb->prefix}peepso_message_participants
+                  WHERE mpart_msg_id IN ({$marks})
+                    AND mpart_user_id = 0
+                    AND mpart_is_group = 0
+                  LIMIT %d",
+                ...[...$chunk, count($chunk)]
+            );
+            $rows = self::trustedRowsAssoc((string) $sql);
+            if ($rows === null) {
+                return null;
+            }
+            foreach ($rows as $row) {
+                $found[] = (int) ($row['root_id'] ?? 0);
+            }
         }
 
-        return array_map(static fn (array $row): int => (int) ($row['root_id'] ?? 0), $rows);
+        return $found;
     }
 
     /**

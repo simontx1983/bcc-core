@@ -13,6 +13,10 @@
  * participant 0 MEAN "deleted member", pages can have author 0 on purpose, and `act_repost_id` = 0
  * is every post that is not a repost: a statement built with 0 would hit all of them.
  *
+ * ⚠ One column can hold numbers of different things: a photo and a post have their own numbering, and
+ * a member, a community and a post can all be number 41. A statement on such a column also asks what
+ * the number means, and when a row cannot tell, the row stays.
+ *
  * ⚠ `act_owner_id` is the member whose WALL a row is on, not who wrote it: PeepSo copies the post
  * owner's id onto every comment under the post. Rows are therefore found through the post's author.
  *
@@ -44,16 +48,25 @@ final class PeepSoMemberErasureRepository
     public const GROUPS = 'groups';
     public const PAGES  = 'pages';
 
-    /** PeepSo's module numbers (PeepSoActivity, PeepSoSharePhotos, PeepSoMessagesPlugin). */
-    private const MODULE_ACTIVITY = 1;
+    /** PeepSo's module numbers (PeepSo, PeepSoSharePhotos, PeepSoMessagesPlugin). */
+    private const MODULE_PROFILE  = 0;
+    /** The number beside it is a photo's OR a photo post's. */
     private const MODULE_PHOTOS   = 4;
     private const MODULE_MESSAGES = 6;
+
+    /**
+     * The modules whose number is always a post's: posts and comments (1), communities (8), pages (9),
+     * polls (30), post backgrounds (111), blog posts (6661) and bcc-trust's own (200 to 206). Not 0:
+     * bcc-trust's oldest rows have it, with numbers of other tables.
+     */
+    private const POST_MODULES = '1, 8, 9, 30, 111, 200, 201, 202, 203, 204, 205, 206, 6661';
 
     /**
      * Rows that go as a whole, by the column that names the member.
      *
      * Not here on purpose: `last_user_id` in the two queues. It is how far the queue got, so it can
-     * name anyone, and deleting by it would drop what is still owed to other members.
+     * name anyone, and deleting by it would drop what is still owed to other members. Nor
+     * `pho_owner_id` of an album, which can be a community's number ({@see deleteAlbumsOf()}).
      *
      * @var list<array{0: string, 1: string}>
      */
@@ -91,6 +104,7 @@ final class PeepSoMemberErasureRepository
         ['peepso_report', 'rep_user_id'],
         ['peepso_message_recipients', 'mrec_user_id'],
         ['peepso_gdpr_request_data', 'request_user_id'],
+        ['peepso_search_ranking', 'user_id'],
         ['peepso_users', 'usr_id'],
     ];
 
@@ -101,25 +115,33 @@ final class PeepSoMemberErasureRepository
         ['peepso_activity_read', 'act_id'],
         ['peepso_reactions', 'reaction_act_id'],
         ['peepso_notifications', 'not_act_id'],
+        ['peepso_saved_posts', 'post_id'], // It says post, but PeepSo stores the activity id.
     ];
 
     /** Rows of any member that hang on an erased post, by its post id. */
     private const BY_POST = [
-        ['peepso_activity_followers', 'post_id'],
-        ['peepso_saved_posts', 'post_id'],
         ['peepso_revisions', 'post_id'],
         ['peepso_polls_user_answers', 'pu_poll_id'],
     ];
 
-    /** @var array<string, array{table: string, id: string, user: string, status: string, type: string, meta: string}> */
+    /** Rows of any member on a thing of any kind, with the column that says which kind. */
+    private const BY_MODULE = [
+        ['peepso_likes', 'like_external_id', 'like_module_id'],
+        ['peepso_report', 'rep_external_id', 'rep_module_id'],
+        ['peepso_notifications', 'not_external_id', 'not_module_id'],
+    ];
+
+    /** @var array<string, array{table: string, id: string, user: string, status: string, type: string, meta: string, by: list<string>}> */
     private const MEMBERSHIPS = [
         self::GROUPS => [
             'table' => 'peepso_group_members', 'id' => 'gm_group_id', 'user' => 'gm_user_id',
             'status' => 'gm_user_status', 'type' => 'peepso-group', 'meta' => 'peepso_group_',
+            'by' => ['gm_invited_by_id', 'gm_accepted_by_id'],
         ],
         self::PAGES => [
             'table' => 'peepso_page_members', 'id' => 'pm_page_id', 'user' => 'pm_user_id',
             'status' => 'pm_user_status', 'type' => 'peepso-page', 'meta' => 'peepso_page_',
+            'by' => ['pm_invited_by_id', 'pm_accepted_by_id'],
         ],
     ];
 
@@ -170,8 +192,10 @@ final class PeepSoMemberErasureRepository
     /**
      * The activity rows behind a member's own posts and comments.
      *
-     * ⚠ A photo's activity row carries the PHOTO's id in the same column. So a photo row counts only
-     * when it is on this member's own wall: there it is theirs either way.
+     * ⚠ A photo's activity row carries the PHOTO's id in the same column, so a row of the photo module
+     * counts only when no other member has a photo with that number. The wall does not help: PeepSo
+     * puts the wall's owner on it, whoever posted. A row of a module we do not know counts only on
+     * the member's own wall.
      *
      * @param list<int> $postIds
      * @return list<ActivityRef>|null
@@ -182,17 +206,56 @@ final class PeepSoMemberErasureRepository
         if ($postIds === [] || $userId <= 0) {
             return [];
         }
-        $table = self::table('peepso_activities');
-        if ($table === null || $table === '') {
-            return $table === null ? null : [];
+        $table  = self::table('peepso_activities');
+        $photos = self::table('peepso_photos');
+        if ($table === null || $photos === null || $table === '') {
+            return $table === '' ? [] : null;
         }
+        $noPhoto = self::unlessPhoto($photos, 'a.act_external_id', $userId);
         global $wpdb;
 
         return self::activityRefs($wpdb->prepare(
-            "SELECT act_id, act_external_id AS post_id FROM {$table}
-              WHERE act_external_id IN (" . self::marks($postIds) . ')
-                AND (act_module_id <> %d OR act_owner_id = %d)',
-            ...[...$postIds, self::MODULE_PHOTOS, $userId]
+            "SELECT a.act_id, a.act_external_id AS post_id FROM {$table} a
+              WHERE a.act_external_id IN (" . self::marks($postIds) . ')
+                AND (a.act_module_id IN (' . self::POST_MODULES . ")
+                  OR (a.act_module_id <> %d AND a.act_owner_id = %d)
+                  OR (a.act_module_id = %d{$noPhoto}))",
+            ...[...$postIds, self::MODULE_PHOTOS, $userId, self::MODULE_PHOTOS]
+        ));
+    }
+
+    /**
+     * Take the IP address out of photo-module rows that have one of these numbers, where at least
+     * `$atLeast` rows share it. For the rows that cannot be told apart from another member's: they
+     * stay, and nothing reads this column.
+     *
+     * @param list<int> $numbers
+     */
+    public static function clearIpOfPhotoRows(array $numbers, int $atLeast): int|false
+    {
+        $numbers = self::positive($numbers);
+        if ($numbers === []) {
+            return 0;
+        }
+        $table = self::table('peepso_activities');
+        if ($table === null || $table === '') {
+            return $table === null ? false : 0;
+        }
+        global $wpdb;
+        $shared = self::ids($wpdb->prepare(
+            "SELECT act_external_id AS id FROM {$table}
+              WHERE act_external_id IN (" . self::marks($numbers) . ') AND act_module_id = %d
+              GROUP BY act_external_id HAVING COUNT(*) >= %d',
+            ...[...$numbers, self::MODULE_PHOTOS, $atLeast]
+        ));
+        if ($shared === null || $shared === []) {
+            return $shared === null ? false : 0;
+        }
+
+        return self::write($wpdb->prepare(
+            "UPDATE {$table} SET act_ip = ''
+              WHERE act_external_id IN (" . self::marks($shared) . ') AND act_module_id = %d',
+            ...[...$shared, self::MODULE_PHOTOS]
         ));
     }
 
@@ -262,27 +325,56 @@ final class PeepSoMemberErasureRepository
         foreach (self::BY_POST as [$suffix, $column]) {
             $ok = self::deleteWhereIn($suffix, $column, $postIds) !== false && $ok;
         }
-        // These three say which kind of id they hold. Only the kind that is a post or a comment: the
-        // same number can also be a photo's.
-        foreach (
-            [
-                ['peepso_likes', 'like_external_id', 'like_module_id'],
-                ['peepso_report', 'rep_external_id', 'rep_module_id'],
-                ['peepso_notifications', 'not_external_id', 'not_module_id'],
-            ] as [$suffix, $column, $module]
-        ) {
-            $ok = self::deleteWhereIn($suffix, $column, $postIds, " AND {$module} = " . self::MODULE_ACTIVITY) !== false && $ok;
+        if ($postIds === []) {
+            return $ok;
+        }
+        $photos = self::table('peepso_photos');
+        if ($photos === null) {
+            return false;
+        }
+        // The number can also be a photo's. This table does not say, so a number that is a photo's stays.
+        $ok = self::deleteWhereIn('peepso_activity_followers', 'post_id', $postIds, self::unlessPhoto($photos, 'post_id')) !== false && $ok;
+        foreach (self::BY_MODULE as [$suffix, $column, $module]) {
+            $isPost = " AND ({$module} IN (" . self::POST_MODULES . ") OR ({$module} = " . self::MODULE_PHOTOS . self::unlessPhoto($photos, $column) . '))';
+            $ok     = self::deleteWhereIn($suffix, $column, $postIds, $isPost) !== false && $ok;
         }
 
         return $ok;
+    }
+
+    /**
+     * Everyone's likes, reports and notifications on a photo itself, unless a post has its number.
+     *
+     * @param list<int> $photoIds
+     */
+    public static function deleteRowsOnPhotos(array $photoIds): bool
+    {
+        global $wpdb;
+        $ok = true;
+        foreach (self::BY_MODULE as [$suffix, $column, $module]) {
+            $isPhoto = " AND {$module} = " . self::MODULE_PHOTOS
+                . " AND NOT EXISTS (SELECT 1 FROM {$wpdb->posts} wp WHERE wp.ID = {$column} AND wp.post_type = '" . self::TYPE_POST . "')";
+            $ok = self::deleteWhereIn($suffix, $column, $photoIds, $isPhoto) !== false && $ok;
+        }
+
+        return $ok;
+    }
+
+    /** Everyone's likes and reports on the member's profile. There the number is the member's. */
+    public static function deleteRowsOnProfile(int $userId): bool
+    {
+        $likes   = self::deleteWhereIn('peepso_likes', 'like_external_id', [$userId], ' AND like_module_id = ' . self::MODULE_PROFILE);
+        $reports = self::deleteWhereIn('peepso_report', 'rep_external_id', [$userId], ' AND rep_module_id = ' . self::MODULE_PROFILE);
+
+        return $likes !== false && $reports !== false;
     }
 
     // ── Private messages ─────────────────────────────────────────────────
 
     /**
      * Erase the text of messages and who wrote them. The empty row stays, so the other member's
-     * thread holds together. `post_name` goes too: WordPress makes it from the title, which holds
-     * text. One statement, so a message is never left half done.
+     * thread holds together. `post_name` and `guid` go too: WordPress makes them from the title, which
+     * holds text. One statement, so a message is never left half done.
      *
      * @param list<int> $messageIds
      */
@@ -297,7 +389,7 @@ final class PeepSoMemberErasureRepository
         return self::write($wpdb->prepare(
             "UPDATE {$wpdb->posts}
                 SET post_content = '', post_title = '', post_excerpt = '', post_name = '',
-                    post_content_filtered = '', post_author = 0
+                    post_content_filtered = '', guid = '', post_author = 0
               WHERE ID IN (" . self::marks($messageIds) . ') AND post_author = %d AND post_type = %s',
             ...[...$messageIds, $userId, self::TYPE_MESSAGE]
         ));
@@ -453,7 +545,37 @@ final class PeepSoMemberErasureRepository
 
     // ── Photos ───────────────────────────────────────────────────────────
 
-    /** @return list<int>|null */
+    /**
+     * This member's photos on these posts and comments.
+     *
+     * @param list<int> $postIds
+     * @return list<int>|null
+     */
+    public static function photoIdsOfPosts(array $postIds, int $userId): ?array
+    {
+        $postIds = self::positive($postIds);
+        if ($postIds === [] || $userId <= 0) {
+            return [];
+        }
+        $table = self::table('peepso_photos');
+        if ($table === null || $table === '') {
+            return $table === null ? null : [];
+        }
+        global $wpdb;
+
+        return self::ids($wpdb->prepare(
+            "SELECT pho_id AS id FROM {$table} WHERE pho_post_id IN (" . self::marks($postIds) . ') AND pho_owner_id = %d',
+            ...[...$postIds, $userId]
+        ));
+    }
+
+    /**
+     * PeepSo writes the member who posted as the owner, also in a community (8) or on a page (9). Its
+     * own upgrade code reads that column as the community's number there, so for those the post must
+     * not be someone else's.
+     *
+     * @return list<int>|null
+     */
     public static function photoIdsOf(int $userId, int $limit): ?array
     {
         if ($userId <= 0) {
@@ -466,19 +588,28 @@ final class PeepSoMemberErasureRepository
         global $wpdb;
 
         return self::ids($wpdb->prepare(
-            "SELECT pho_id AS id FROM {$table} WHERE pho_owner_id = %d ORDER BY pho_id LIMIT %d",
+            "SELECT pho_id AS id FROM {$table}
+              WHERE pho_owner_id = %d
+                AND (pho_module_id = 0
+                  OR NOT EXISTS (SELECT 1 FROM {$wpdb->posts} wp WHERE wp.ID = pho_post_id AND wp.post_author <> %d))
+              ORDER BY pho_id LIMIT %d",
+            $userId,
             $userId,
             max(1, $limit)
         ));
     }
 
     /**
-     * The activity rows of a member's photos (the photo's own row, which can hold a text).
+     * The activity rows of a member's photos (the photo's own row, which can hold a text). `post_id` is
+     * the photo's number here.
+     *
+     * ⚠ Another member's photo post can have that number in the same module. A post of theirs that has
+     * a row in a post module is not one, so it does not count.
      *
      * @param list<int> $photoIds
-     * @return list<int>|null
+     * @return list<ActivityRef>|null
      */
-    public static function photoActivityIds(array $photoIds, int $userId): ?array
+    public static function photoActivitiesOf(array $photoIds, int $userId): ?array
     {
         $photoIds = self::positive($photoIds);
         if ($photoIds === [] || $userId <= 0) {
@@ -490,11 +621,17 @@ final class PeepSoMemberErasureRepository
         }
         global $wpdb;
 
-        return self::ids($wpdb->prepare(
-            "SELECT act_id AS id FROM {$table}
-              WHERE act_external_id IN (" . self::marks($photoIds) . ')
-                AND act_module_id = %d AND act_owner_id = %d',
-            ...[...$photoIds, self::MODULE_PHOTOS, $userId]
+        return self::activityRefs($wpdb->prepare(
+            "SELECT a.act_id, a.act_external_id AS post_id FROM {$table} a
+              WHERE a.act_external_id IN (" . self::marks($photoIds) . ")
+                AND a.act_module_id = %d
+                AND NOT EXISTS (
+                    SELECT 1 FROM {$wpdb->posts} wp
+                     WHERE wp.ID = a.act_external_id AND wp.post_type = %s AND wp.post_author <> %d
+                       AND NOT EXISTS (
+                           SELECT 1 FROM {$table} b
+                            WHERE b.act_external_id = wp.ID AND b.act_module_id IN (" . self::POST_MODULES . ')))',
+            ...[...$photoIds, self::MODULE_PHOTOS, self::TYPE_POST, $userId]
         ));
     }
 
@@ -504,9 +641,10 @@ final class PeepSoMemberErasureRepository
         return self::deleteWhereIn('peepso_photos', 'pho_id', $photoIds);
     }
 
+    /** Only profile albums (module 0). In a community or page the owner is the community or page. */
     public static function deleteAlbumsOf(int $userId): int|false
     {
-        return self::deleteWhereIn('peepso_photos_album', 'pho_owner_id', [$userId]);
+        return self::deleteWhereIn('peepso_photos_album', 'pho_owner_id', [$userId], ' AND pho_module_id = ' . self::MODULE_PROFILE);
     }
 
     // ── Communities and pages ────────────────────────────────────────────
@@ -614,16 +752,40 @@ final class PeepSoMemberErasureRepository
 
     /**
      * @param self::GROUPS|self::PAGES $kind
-     * @param list<int> $ids
+     * @param list<int> $ids 0 is a row that belongs to no community or page
      */
     public static function deleteMemberships(string $kind, array $ids, int $userId): int|false
     {
-        if ($userId <= 0) {
-            return 0;
-        }
         $m = self::MEMBERSHIPS[$kind];
+        if (in_array(0, $ids, true) && self::deleteWhereIn($m['table'], $m['user'], [$userId], " AND {$m['id']} = 0") === false) {
+            return false;
+        }
 
-        return self::deleteWhereIn($m['table'], $m['id'], $ids, " AND {$m['user']} = " . $userId);
+        return $userId <= 0 ? 0 : self::deleteWhereIn($m['table'], $m['id'], $ids, " AND {$m['user']} = " . $userId);
+    }
+
+    /**
+     * Other members' rows say who invited or accepted them. They keep their row, without this member.
+     *
+     * @param self::GROUPS|self::PAGES $kind
+     */
+    public static function forgetInviter(string $kind, int $userId): int|false
+    {
+        $table = $userId <= 0 ? '' : self::table(self::MEMBERSHIPS[$kind]['table']);
+        if ($table === null || $table === '') {
+            return $table === null ? false : 0;
+        }
+        global $wpdb;
+        $rows = 0;
+        foreach (self::MEMBERSHIPS[$kind]['by'] as $column) {
+            $done = self::write($wpdb->prepare("UPDATE {$table} SET {$column} = NULL WHERE {$column} = %d", $userId));
+            if ($done === false) {
+                return false;
+            }
+            $rows += $done;
+        }
+
+        return $rows;
     }
 
     // ── Everything that goes as a whole ──────────────────────────────────
@@ -644,7 +806,7 @@ final class PeepSoMemberErasureRepository
         if ($names === []) {
             return 0;
         }
-        $table = self::table('peepso_login_failed_attempts_logs');
+        $table = self::table('peepso_brute_force_attempts_logs');
         if ($table === null || $table === '') {
             return $table === null ? false : 0;
         }
@@ -669,6 +831,21 @@ final class PeepSoMemberErasureRepository
         }
 
         return $rows === [] ? '' : $name;
+    }
+
+    /**
+     * " AND no photo has the number in this column", or, with a member, "no photo of anyone else".
+     *
+     * @param string $photos the table's name, '' when there is none
+     */
+    private static function unlessPhoto(string $photos, string $column, int $exceptOwner = 0): string
+    {
+        if ($photos === '') {
+            return '';
+        }
+        $owner = $exceptOwner > 0 ? " AND ph.pho_owner_id <> {$exceptOwner}" : '';
+
+        return " AND NOT EXISTS (SELECT 1 FROM {$photos} ph WHERE ph.pho_id = {$column}{$owner})";
     }
 
     /** @param list<int> $ids */

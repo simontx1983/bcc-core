@@ -40,14 +40,14 @@ final class PeepSoMemberEraserTest extends TestCase
     /** The columns the statements use; the types are the ones both engines know. */
     private const SCHEMA = [
         'users' => 'ID BIGINT',
-        'posts' => "ID BIGINT, post_author BIGINT DEFAULT 0, post_type VARCHAR(20) DEFAULT 'peepso-post', post_status VARCHAR(20) DEFAULT 'publish', post_parent BIGINT DEFAULT 0, post_content VARCHAR(255) DEFAULT '', post_title VARCHAR(255) DEFAULT '', post_excerpt VARCHAR(255) DEFAULT '', post_name VARCHAR(200) DEFAULT '', post_content_filtered VARCHAR(255) DEFAULT ''",
+        'posts' => "ID BIGINT, post_author BIGINT DEFAULT 0, post_type VARCHAR(20) DEFAULT 'peepso-post', post_status VARCHAR(20) DEFAULT 'publish', post_parent BIGINT DEFAULT 0, post_content VARCHAR(255) DEFAULT '', post_title VARCHAR(255) DEFAULT '', post_excerpt VARCHAR(255) DEFAULT '', post_name VARCHAR(200) DEFAULT '', post_content_filtered VARCHAR(255) DEFAULT '', guid VARCHAR(255) DEFAULT ''",
         'postmeta' => "post_id BIGINT, meta_key VARCHAR(255), meta_value VARCHAR(255)",
         self::POSTS => "act_id BIGINT, act_owner_id BIGINT, act_external_id BIGINT, act_module_id INT DEFAULT 1, act_ip VARCHAR(64) NOT NULL DEFAULT '', act_repost_id BIGINT NOT NULL DEFAULT 0, act_link VARCHAR(100) NULL, act_link_title VARCHAR(100) NULL, act_description VARCHAR(255) NULL, act_comment_object_id BIGINT NOT NULL DEFAULT 0",
         'peepso_activity_ranking' => 'rank_act_id BIGINT',
         self::PEOPLE => 'mpart_key BIGINT, mpart_msg_id BIGINT, mpart_user_id BIGINT, mpart_is_group INT DEFAULT 0',
         self::INBOX  => 'mrec_msg_id BIGINT, mrec_user_id BIGINT',
-        self::PHOTOS => 'pho_id BIGINT, pho_owner_id BIGINT, pho_post_id BIGINT DEFAULT 0',
-        'peepso_photos_album' => 'pho_album_id BIGINT, pho_owner_id BIGINT',
+        self::PHOTOS => 'pho_id BIGINT, pho_owner_id BIGINT, pho_post_id BIGINT DEFAULT 0, pho_module_id INT DEFAULT 0',
+        'peepso_photos_album' => 'pho_album_id BIGINT, pho_owner_id BIGINT, pho_module_id INT DEFAULT 0',
         'peepso_likes' => 'like_user_id BIGINT, like_external_id BIGINT DEFAULT 0, like_module_id INT DEFAULT 1',
         'peepso_reactions' => 'reaction_user_id BIGINT, reaction_act_id BIGINT DEFAULT 0',
         'peepso_notifications' => 'not_user_id BIGINT, not_from_user_id BIGINT DEFAULT 0, not_external_id BIGINT DEFAULT 0, not_module_id INT DEFAULT 1, not_act_id BIGINT DEFAULT 0',
@@ -73,9 +73,10 @@ final class PeepSoMemberEraserTest extends TestCase
         'peepso_report' => 'rep_user_id BIGINT DEFAULT 0, rep_external_id BIGINT DEFAULT 0, rep_module_id INT DEFAULT 1',
         'peepso_gdpr_request_data' => 'request_user_id BIGINT',
         'peepso_users' => "usr_id BIGINT, usr_role VARCHAR(20) DEFAULT 'member'",
-        'peepso_login_failed_attempts_logs' => 'attempts_username VARCHAR(255)',
-        'peepso_group_members' => "gm_group_id BIGINT, gm_user_id BIGINT, gm_user_status VARCHAR(20) DEFAULT 'member'",
-        'peepso_page_members' => "pm_page_id BIGINT, pm_user_id BIGINT, pm_user_status VARCHAR(20) DEFAULT 'member'",
+        'peepso_search_ranking' => 'user_id BIGINT',
+        'peepso_brute_force_attempts_logs' => 'attempts_username VARCHAR(255)',
+        'peepso_group_members' => "gm_group_id BIGINT, gm_user_id BIGINT, gm_user_status VARCHAR(20) DEFAULT 'member', gm_invited_by_id BIGINT NULL, gm_accepted_by_id BIGINT NULL",
+        'peepso_page_members' => "pm_page_id BIGINT, pm_user_id BIGINT, pm_user_status VARCHAR(20) DEFAULT 'member', pm_invited_by_id BIGINT NULL, pm_accepted_by_id BIGINT NULL",
     ];
 
     private ?PDO $pdo = null;
@@ -87,6 +88,7 @@ final class PeepSoMemberEraserTest extends TestCase
         require_once __DIR__ . '/Stubs/member-eraser-stubs.php';
         $GLOBALS['__me_lookup_fails'] = false;
         $GLOBALS['__me_undeletable']  = [];
+        $GLOBALS['__me_meta_fails']   = false;
         $GLOBALS['__me_seen']         = [];
         $GLOBALS['__me_cleaned']      = [];
 
@@ -162,13 +164,16 @@ final class PeepSoMemberEraserTest extends TestCase
         self::assertSame([], Repo::threadsWithSomeoneLeft([0]));
         self::assertSame([], Repo::threadPostIds(0, 9));
         self::assertSame([], Repo::photoIdsOf(0, 9));
-        self::assertSame([], Repo::photoActivityIds([200], 0));
+        self::assertSame([], Repo::photoIdsOfPosts([200], 0));
+        self::assertSame(0, Repo::forgetInviter(Repo::GROUPS, 0));
+        self::assertTrue(Repo::deleteRowsOnProfile(0));
+        self::assertSame([], Repo::photoActivitiesOf([200], 0));
         self::assertSame([], Repo::ownedIds(Repo::PAGES, 0, 9));
         self::assertSame([], Repo::membershipsOf(Repo::PAGES, 0, 9));
         self::assertNull(Repo::countWithout(Repo::PAGES, 300, 0, ''));
         self::assertSame(0, Repo::blankMessages([100], 0));
         self::assertSame(0, Repo::clearOwner(Repo::PAGES, [300], 0));
-        self::assertSame(0, Repo::deleteMemberships(Repo::PAGES, [300], 0));
+        self::assertSame(0, Repo::deleteMemberships(Repo::PAGES, [0, 300], 0));
         self::assertSame(0, Repo::deleteOwnRows('peepso_likes', 'like_user_id', 0));
         self::assertSame(0, Repo::deleteAlbumsOf(0));
         self::assertSame(0, Repo::deleteThreadParticipants(0));
@@ -182,6 +187,8 @@ final class PeepSoMemberEraserTest extends TestCase
             self::assertSame(0, Repo::leaveThreads($none, true));
             self::assertSame(0, Repo::leaveThreads($none, false));
             self::assertTrue(Repo::deleteAttachedRows($none, $none));
+            self::assertTrue(Repo::deleteRowsOnPhotos($none));
+            self::assertSame(0, Repo::clearIpOfPhotoRows($none, 1));
         }
 
         self::assertSame($before, $this->dump());
@@ -206,7 +213,7 @@ final class PeepSoMemberEraserTest extends TestCase
             self::assertSame('0', (string) $row['post_author']);
             self::assertSame((string) $parent, (string) $row['post_parent']);
             self::assertSame('publish', $row['post_status'], 'the thread and inbox reads need it');
-            foreach (['post_content', 'post_title', 'post_excerpt', 'post_name', 'post_content_filtered'] as $column) {
+            foreach (['post_content', 'post_title', 'post_excerpt', 'post_name', 'post_content_filtered', 'guid'] as $column) {
                 self::assertSame('', $row[$column], $column);
             }
         }
@@ -239,6 +246,7 @@ final class PeepSoMemberEraserTest extends TestCase
 
         self::assertSame([100], PeepSoMessageRepository::conversationsWithDeletedPeerOrUnknown([100, 200, 300, 0, -1]));
         self::assertSame([], PeepSoMessageRepository::conversationsWithDeletedPeerOrUnknown([0]));
+        self::assertSame([100], PeepSoMessageRepository::conversationsWithDeletedPeerOrUnknown([...range(1000, 1120), 100]), 'also the last one of a long list');
 
         $this->db->failOn = '/peepso_message_participants/';
         self::assertNull(PeepSoMessageRepository::conversationsWithDeletedPeerOrUnknown([100]), 'a failed read is not "still here"');
@@ -251,6 +259,8 @@ final class PeepSoMemberEraserTest extends TestCase
         $this->message(100, self::MEMBER, 0, 'one');
         $this->message(101, 43, 100, 'two');
         $this->message(102, self::MEMBER, 100, 'left', Repo::TYPE_NOTICE);
+        // This one left the thread earlier and still has an account. The coordinator's rule: it goes too.
+        $this->message(103, self::OTHER, 100, 'three');
         $this->thread(200, [self::MEMBER, 0]);
         $this->message(200, 0, 0, '');
         $this->thread(300, [self::OTHER, self::THIRD]);
@@ -352,14 +362,12 @@ final class PeepSoMemberEraserTest extends TestCase
             $this->add('peepso_notifications', ['not_user_id' => self::THIRD, 'not_act_id' => $act, 'not_module_id' => 6]);
             $this->add('peepso_notifications', ['not_user_id' => self::THIRD, 'not_external_id' => $post]);
             $this->add('peepso_activity_followers', ['user_id' => self::THIRD, 'post_id' => $post]);
-            $this->add('peepso_saved_posts', ['user_id' => self::THIRD, 'post_id' => $post]);
+            $this->add('peepso_saved_posts', ['user_id' => self::THIRD, 'post_id' => $act]);
             $this->add('peepso_revisions', ['user_id' => self::THIRD, 'post_id' => $post]);
             $this->add('peepso_polls_user_answers', ['pu_user_id' => self::THIRD, 'pu_poll_id' => $post]);
             $this->add('peepso_likes', ['like_user_id' => self::THIRD, 'like_external_id' => $post]);
             $this->add('peepso_report', ['rep_user_id' => self::THIRD, 'rep_external_id' => $post]);
         }
-        // The same number, but a photo's.
-        $this->add('peepso_likes', ['like_user_id' => self::THIRD, 'like_external_id' => 200, 'like_module_id' => 4]);
 
         self::assertSame(Eraser::DONE, Eraser::run(Eraser::STEP_POSTS, self::MEMBER));
 
@@ -369,11 +377,11 @@ final class PeepSoMemberEraserTest extends TestCase
         self::assertSame(['22'], $this->column('peepso_reactions', 'reaction_act_id'));
         self::assertCount(2, $this->rows('peepso_notifications'));
         self::assertSame(['202'], $this->column('peepso_activity_followers', 'post_id'));
-        self::assertSame(['202'], $this->column('peepso_saved_posts', 'post_id'));
+        self::assertSame(['22'], $this->column('peepso_saved_posts', 'post_id'));
         self::assertSame(['202'], $this->column('peepso_revisions', 'post_id'));
         self::assertSame(['202'], $this->column('peepso_polls_user_answers', 'pu_poll_id'));
         self::assertSame(['202'], $this->column('peepso_report', 'rep_external_id'));
-        self::assertSame(['1', '4'], $this->column('peepso_likes', 'like_module_id'));
+        self::assertSame(['202'], $this->column('peepso_likes', 'like_external_id'));
     }
 
     /** A photo's activity row holds the photo's number where a post's row holds the post's. */
@@ -452,25 +460,350 @@ final class PeepSoMemberEraserTest extends TestCase
         $this->activity(21, self::MEMBER, 7, ['act_module_id' => 4]);
         $this->add(self::PHOTOS, ['pho_id' => 8, 'pho_owner_id' => self::OTHER]);
         $this->activity(22, self::OTHER, 8, ['act_module_id' => 4]);
-        // Another member's photo post with the number of this member's photo.
-        $this->activity(23, self::OTHER, 7, ['act_module_id' => 4]);
+        // A photo whose post is long gone.
+        $this->add(self::PHOTOS, ['pho_id' => 9, 'pho_owner_id' => self::MEMBER, 'pho_post_id' => 150]);
+        $this->activity(23, self::OTHER, 9, ['act_module_id' => 4]);
         $this->add('peepso_activity_views', ['user_id' => self::THIRD, 'act_id' => 21]);
+        $this->add('peepso_activity_views', ['user_id' => self::THIRD, 'act_id' => 23]);
         $this->add('peepso_photos_album', ['pho_album_id' => 1, 'pho_owner_id' => self::MEMBER]);
         $this->add('peepso_photos_album', ['pho_album_id' => 2, 'pho_owner_id' => self::OTHER]);
 
-        self::assertSame(Eraser::MORE, Eraser::run(Eraser::STEP_PHOTOS, self::MEMBER));
-        self::assertCount(2, $this->rows(self::PHOTOS), 'the files of the post are found through its photo rows');
+        self::assertSame(Eraser::FAILED, Eraser::run(Eraser::STEP_PHOTOS, self::MEMBER));
+        self::assertCount(3, $this->rows(self::PHOTOS), 'the files of the post are found through its photo rows');
 
         self::assertSame(Eraser::DONE, Eraser::run(Eraser::STEP_POSTS, self::MEMBER));
+        self::assertSame(['22', '23'], $this->column(self::POSTS, 'act_id'), 'the rows of a photo that goes with its post');
         self::assertSame(Eraser::DONE, Eraser::run(Eraser::STEP_PHOTOS, self::MEMBER));
 
         self::assertSame(['8'], $this->column(self::PHOTOS, 'pho_id'));
-        self::assertSame(['22', '23'], $this->column(self::POSTS, 'act_id'));
+        self::assertSame(['22'], $this->column(self::POSTS, 'act_id'));
         self::assertSame(['2'], $this->column('peepso_photos_album', 'pho_album_id'));
         self::assertSame([], $this->rows('peepso_activity_views'));
     }
 
+    // ── One number, two things ───────────────────────────────────────────
+
+    /** On this member's wall, where the wall's owner says nothing about who posted. */
+    public function testAnotherMembersPhotoOnThisWallStays(): void
+    {
+        $this->post(7, self::MEMBER, 'mine');
+        $this->activity(20, self::MEMBER, 7);
+        $this->post(300, self::OTHER, 'their photo post');
+        $this->activity(30, self::MEMBER, 300, ['act_module_id' => 4]);
+        $this->add(self::PHOTOS, ['pho_id' => 7, 'pho_owner_id' => self::OTHER, 'pho_post_id' => 300]);
+        $this->activity(31, self::MEMBER, 7, ['act_module_id' => 4]);
+
+        $this->runEverything();
+
+        self::assertSame(['30' => '10.0.0.41', '31' => '10.0.0.41'], $this->ips());
+        self::assertSame(['7'], $this->column(self::PHOTOS, 'pho_id'));
+    }
+
+    /** PeepSo puts the wall's owner on a photo post and on its photos. */
+    public function testThisMembersPhotoPostOnAnotherWallGoes(): void
+    {
+        $this->post(200, self::MEMBER, 'photo post');
+        $this->activity(20, self::OTHER, 200, ['act_module_id' => 4]);
+        $this->add(self::PHOTOS, ['pho_id' => 7, 'pho_owner_id' => self::MEMBER, 'pho_post_id' => 200]);
+        $this->activity(21, self::OTHER, 7, ['act_module_id' => 4]);
+
+        $this->runEverything();
+
+        self::assertSame([], $this->rows(self::POSTS));
+    }
+
+    /** Both rows say module 4 and the same number, and nothing says which one is whose. */
+    public function testRowsThatCannotBeToldApartStayWithoutTheirIp(): void
+    {
+        // A photo post of this member and a photo of another one.
+        $this->post(200, self::MEMBER, 'photo post');
+        $this->activity(20, self::OTHER, 200, ['act_module_id' => 4]);
+        $this->add(self::PHOTOS, ['pho_id' => 200, 'pho_owner_id' => self::OTHER, 'pho_post_id' => 900]);
+        $this->activity(21, self::OTHER, 200, ['act_module_id' => 4]);
+        $this->activity(22, self::OTHER, 200, ['act_module_id' => 0]); // Not one of the two.
+        // The other way round.
+        $this->add(self::PHOTOS, ['pho_id' => 300, 'pho_owner_id' => self::MEMBER, 'pho_post_id' => 150]);
+        $this->activity(30, self::OTHER, 300, ['act_module_id' => 4]);
+        $this->post(300, self::OTHER, 'their photo post');
+        $this->activity(31, self::OTHER, 300, ['act_module_id' => 4]);
+
+        $this->runEverything();
+
+        self::assertSame(['20' => '', '21' => '', '22' => '10.0.0.42', '30' => '', '31' => ''], $this->ips());
+        self::assertSame(['300'], $this->column('posts', 'ID'));
+        self::assertSame(['200'], $this->column(self::PHOTOS, 'pho_id'));
+    }
+
+    /** A picture in a comment or a message has no activity row, so the only row is the other member's. */
+    public function testAnotherMembersPhotoPostKeepsItsIpWhenThePhotoHasNoRow(): void
+    {
+        $this->add(self::PHOTOS, ['pho_id' => 300, 'pho_owner_id' => self::MEMBER, 'pho_post_id' => 150]);
+        $this->post(300, self::OTHER, 'their photo post');
+        $this->activity(30, self::OTHER, 300, ['act_module_id' => 4]);
+
+        $this->runEverything();
+
+        self::assertSame(['30' => '10.0.0.42'], $this->ips());
+    }
+
+    public function testAnotherMembersOrdinaryPostDoesNotKeepAPhotosRow(): void
+    {
+        $this->add(self::PHOTOS, ['pho_id' => 300, 'pho_owner_id' => self::MEMBER, 'pho_post_id' => 150]);
+        $this->activity(30, self::MEMBER, 300, ['act_module_id' => 4]);
+        $this->post(300, self::OTHER, 'their status');
+        $this->activity(31, self::OTHER, 300);
+
+        $this->runEverything();
+
+        self::assertSame(['31' => '10.0.0.42'], $this->ips());
+    }
+
+    /** bcc-trust's oldest rows have module 0 and the number of a review, claim or batch. */
+    public function testARowOfAnUnknownModuleGoesOnlyFromTheMembersOwnWall(): void
+    {
+        $this->post(200, self::MEMBER, 'mine');
+        $this->activity(20, self::MEMBER, 200, ['act_module_id' => 0]);
+        $this->activity(21, self::OTHER, 200, ['act_module_id' => 0]);
+        $this->activity(22, self::OTHER, 200, ['act_module_id' => 77]);
+        // A poll on another member's wall: that module's number is always a post's.
+        $this->post(201, self::MEMBER, 'my poll');
+        $this->activity(23, self::OTHER, 201, ['act_module_id' => 30]);
+
+        $this->runEverything();
+
+        self::assertSame(['21' => '10.0.0.42', '22' => '10.0.0.42'], $this->ips());
+    }
+
+    /** Post 200, photo 200, member 200 and bcc-trust's own notifications can all carry that number. */
+    public function testRowsOnAnotherThingWithThePostsNumberStay(): void
+    {
+        $tables = [
+            ['peepso_likes', 'like_user_id', 'like_external_id', 'like_module_id'],
+            ['peepso_report', 'rep_user_id', 'rep_external_id', 'rep_module_id'],
+            ['peepso_notifications', 'not_user_id', 'not_external_id', 'not_module_id'],
+        ];
+        $this->post(200, self::MEMBER, 'also the number of a photo');
+        $this->activity(20, self::MEMBER, 200);
+        $this->add(self::PHOTOS, ['pho_id' => 200, 'pho_owner_id' => self::OTHER, 'pho_post_id' => 900]);
+        $this->post(201, self::MEMBER, 'photo post');
+        $this->activity(21, self::MEMBER, 201, ['act_module_id' => 4]);
+        foreach ($tables as [$table, $user, $number, $module]) {
+            foreach ([[200, 0], [200, 1], [200, 4], [200, 30], [200, 9000], [201, 0], [201, 4]] as [$id, $kind]) {
+                $this->add($table, [$user => self::THIRD, $number => $id, $module => $kind]);
+            }
+        }
+        foreach ([200, 201] as $id) {
+            $this->add('peepso_activity_followers', ['user_id' => self::THIRD, 'post_id' => $id]);
+        }
+
+        $this->runEverything();
+
+        foreach ($tables as [$table, , $number, $module]) {
+            $left = array_map(static fn (array $row): array => [(int) $row[$number], (int) $row[$module]], $this->rows($table));
+            sort($left);
+            self::assertSame([[200, 0], [200, 4], [200, 9000], [201, 0]], $left, $table);
+        }
+        self::assertSame(['200'], $this->column('peepso_activity_followers', 'post_id'), 'the photo\'s number');
+    }
+
+    public function testRowsOnAPhotoGoUnlessAPostHasItsNumber(): void
+    {
+        $this->post(300, self::OTHER, 'theirs');
+        $this->activity(30, self::OTHER, 300);
+        foreach ([7, 300] as $id) {
+            $this->add(self::PHOTOS, ['pho_id' => $id, 'pho_owner_id' => self::MEMBER, 'pho_post_id' => 150]);
+            foreach ([1, 4] as $module) {
+                $this->add('peepso_likes', ['like_user_id' => self::THIRD, 'like_external_id' => $id, 'like_module_id' => $module]);
+            }
+        }
+
+        $this->runEverything();
+
+        self::assertSame(['1', '1', '4'], $this->column('peepso_likes', 'like_module_id'));
+        self::assertSame(['7', '300', '300'], $this->column('peepso_likes', 'like_external_id'));
+    }
+
+    /** An activity and a post have their own numbering. */
+    public function testActivityNumbersAndPostNumbersAreNotMixedUp(): void
+    {
+        $this->post(200, self::MEMBER, 'mine');
+        $this->activity(20, self::MEMBER, 200);
+        foreach (
+            [
+                ['peepso_activity_ranking', 'rank_act_id', 200], ['peepso_activity_views', 'act_id', 200],
+                ['peepso_activity_read', 'act_id', 200], ['peepso_reactions', 'reaction_act_id', 200],
+                ['peepso_notifications', 'not_act_id', 200], ['peepso_saved_posts', 'post_id', 200],
+                ['peepso_activity_followers', 'post_id', 20], ['peepso_revisions', 'post_id', 20],
+                ['peepso_polls_user_answers', 'pu_poll_id', 20], ['peepso_likes', 'like_external_id', 20],
+                ['peepso_report', 'rep_external_id', 20], ['peepso_notifications', 'not_external_id', 20],
+            ] as [$table, $column, $number]
+        ) {
+            $this->add($table, [$column => $number]);
+        }
+        $before = $this->dump();
+
+        self::assertSame(Eraser::DONE, Eraser::run(Eraser::STEP_POSTS, self::MEMBER));
+
+        $before['posts'] = $before[self::POSTS] = [];
+        self::assertSame($before, $this->dump());
+    }
+
+    /** The owner of an album in a community or on a page is that community or page. */
+    public function testTheAlbumsOfACommunityWithTheMembersNumberStay(): void
+    {
+        foreach ([1 => 0, 2 => 8, 3 => 9] as $album => $module) {
+            $this->add('peepso_photos_album', ['pho_album_id' => $album, 'pho_owner_id' => self::MEMBER, 'pho_module_id' => $module]);
+        }
+
+        self::assertSame(Eraser::DONE, Eraser::run(Eraser::STEP_PHOTOS, self::MEMBER));
+
+        self::assertSame(['2', '3'], $this->column('peepso_photos_album', 'pho_album_id'));
+    }
+
+    public function testAPhotoInACommunityGoesUnlessItsPostIsSomeoneElses(): void
+    {
+        $this->post(300, self::OTHER, 'theirs');
+        $this->add(self::PHOTOS, ['pho_id' => 1, 'pho_owner_id' => self::MEMBER, 'pho_post_id' => 150, 'pho_module_id' => 8]);
+        $this->add(self::PHOTOS, ['pho_id' => 2, 'pho_owner_id' => self::MEMBER, 'pho_post_id' => 300, 'pho_module_id' => 8]);
+
+        self::assertSame(Eraser::DONE, Eraser::run(Eraser::STEP_PHOTOS, self::MEMBER));
+
+        self::assertSame(['2'], $this->column(self::PHOTOS, 'pho_id'));
+    }
+
+    public function testLikesAndReportsOnTheProfileGoAndThoseOnAPostWithThatNumberStay(): void
+    {
+        foreach ([0, 1, 4] as $module) {
+            $this->add('peepso_likes', ['like_user_id' => self::OTHER, 'like_external_id' => self::MEMBER, 'like_module_id' => $module]);
+            $this->add('peepso_report', ['rep_user_id' => self::OTHER, 'rep_external_id' => self::MEMBER, 'rep_module_id' => $module]);
+        }
+        $this->add('peepso_likes', ['like_user_id' => self::OTHER, 'like_external_id' => self::THIRD, 'like_module_id' => 0]);
+
+        self::assertSame(Eraser::DONE, Eraser::run(Eraser::STEP_OWN_ROWS, self::MEMBER));
+
+        self::assertSame(['0', '1', '4'], $this->column('peepso_likes', 'like_module_id'));
+        self::assertSame(['1', '4'], $this->column('peepso_report', 'rep_module_id'));
+    }
+
+    /** Every number column in SCHEMA either names a member, and then something handles it, or it does not. */
+    public function testEveryNumberColumnIsAccountedFor(): void
+    {
+        $elsewhere = [
+            'users.ID', 'posts.ID', 'posts.post_author', 'posts.post_parent', 'postmeta.post_id',
+            'peepso_activities.act_id', 'peepso_activities.act_owner_id', 'peepso_activities.act_external_id',
+            'peepso_activities.act_repost_id', 'peepso_activities.act_comment_object_id', 'peepso_activity_ranking.rank_act_id',
+            'peepso_message_participants.mpart_key', 'peepso_message_participants.mpart_msg_id', 'peepso_message_participants.mpart_user_id',
+            'peepso_message_recipients.mrec_msg_id', 'peepso_photos.pho_id', 'peepso_photos.pho_owner_id', 'peepso_photos.pho_post_id',
+            'peepso_photos_album.pho_album_id', 'peepso_photos_album.pho_owner_id', 'peepso_likes.like_external_id',
+            'peepso_reactions.reaction_act_id', 'peepso_notifications.not_external_id', 'peepso_notifications.not_act_id',
+            'peepso_superq_notifications.last_user_id', 'peepso_superq_mail.last_user_id', 'peepso_activity_views.act_id',
+            'peepso_activity_read.act_id', 'peepso_activity_followers.post_id', 'peepso_saved_posts.post_id', 'peepso_revisions.post_id',
+            'peepso_polls_user_answers.pu_poll_id', 'peepso_report.rep_external_id',
+            'peepso_group_members.gm_group_id', 'peepso_group_members.gm_user_id', 'peepso_group_members.gm_invited_by_id', 'peepso_group_members.gm_accepted_by_id',
+            'peepso_page_members.pm_page_id', 'peepso_page_members.pm_user_id', 'peepso_page_members.pm_invited_by_id', 'peepso_page_members.pm_accepted_by_id',
+        ];
+        $all = [];
+        foreach (self::SCHEMA as $table => $columns) {
+            preg_match_all('/(\w+)`? BIGINT/', $columns, $found);
+            foreach ($found[1] as $column) {
+                $all[] = "{$table}.{$column}";
+            }
+        }
+        $whole = array_map(static fn (array $pair): string => implode('.', $pair), Repo::OWN_ROWS);
+
+        self::assertEqualsCanonicalizing($all, [...$whole, ...$elsewhere]);
+    }
+
+    public function testAnotherMembersPhotoOnAnErasedPostKeepsItsRow(): void
+    {
+        $this->post(200, self::MEMBER, 'mine');
+        $this->activity(20, self::MEMBER, 200);
+        $this->add(self::PHOTOS, ['pho_id' => 7, 'pho_owner_id' => self::OTHER, 'pho_post_id' => 200]);
+        $this->activity(21, self::OTHER, 7, ['act_module_id' => 4]);
+
+        self::assertSame(Eraser::DONE, Eraser::run(Eraser::STEP_POSTS, self::MEMBER));
+
+        self::assertSame(['21' => '10.0.0.42'], $this->ips());
+    }
+
+    /** Everywhere a row of someone else has the member's number in a column that is not about members. */
+    public function testRowsOfOthersWithTheMembersNumberInAnotherColumnStay(): void
+    {
+        $own = [];
+        foreach (Repo::OWN_ROWS as [$table, $column]) {
+            $own[$table][] = $column;
+        }
+        $own += ['peepso_group_members' => ['gm_user_id'], 'peepso_page_members' => ['pm_user_id'], self::PEOPLE => ['mpart_user_id'], self::PHOTOS => ['pho_owner_id'], 'peepso_photos_album' => ['pho_owner_id']];
+        foreach ($own as $table => $columns) {
+            preg_match_all('/(\w+)`? BIGINT/', self::SCHEMA[$table], $all);
+            $row = [];
+            foreach ($all[1] as $column) {
+                if (!str_ends_with($column, '_by_id')) {
+                    $row[$column] = in_array($column, $columns, true) ? self::OTHER : self::MEMBER;
+                }
+            }
+            $this->add($table, $row);
+        }
+        $before = $this->dump();
+
+        $this->runEverything();
+
+        self::assertSame($before, $this->dump());
+    }
+
     // ── Communities and pages ────────────────────────────────────────────
+
+    /** WordPress answers false for a failed write and for a number that was already right. */
+    public function testACountThatCouldNotBeCorrectedIsAFailure(): void
+    {
+        $this->add('posts', ['ID' => 500, 'post_type' => 'peepso-group', 'post_author' => self::OTHER]);
+        $this->add('peepso_group_members', ['gm_group_id' => 500, 'gm_user_id' => self::OTHER]);
+        $this->add('peepso_group_members', ['gm_group_id' => 500, 'gm_user_id' => self::MEMBER]);
+        $this->add('postmeta', ['post_id' => 500, 'meta_key' => 'peepso_group_members_count', 'meta_value' => '2']);
+
+        $GLOBALS['__me_meta_fails'] = true;
+        self::assertSame(Eraser::FAILED, Eraser::run(Eraser::STEP_MEMBERSHIPS, self::MEMBER));
+        self::assertCount(2, $this->rows('peepso_group_members'), 'the row is how the next run finds the community');
+
+        $GLOBALS['__me_meta_fails'] = false;
+        update_post_meta(500, 'peepso_group_members_count', 1);
+        self::assertSame(Eraser::DONE, Eraser::run(Eraser::STEP_MEMBERSHIPS, self::MEMBER));
+        self::assertCount(1, $this->rows('peepso_group_members'));
+    }
+
+    public function testOthersKeepTheirRowWithoutTheMemberWhoInvitedOrAcceptedThem(): void
+    {
+        foreach ([['group', 'gm'], ['page', 'pm']] as [$kind, $p]) {
+            $row = ["{$p}_{$kind}_id" => self::MEMBER, "{$p}_user_id" => self::OTHER];
+            $this->add("peepso_{$kind}_members", $row + ["{$p}_invited_by_id" => self::MEMBER, "{$p}_accepted_by_id" => self::THIRD]);
+            $this->add("peepso_{$kind}_members", $row + ["{$p}_invited_by_id" => self::THIRD, "{$p}_accepted_by_id" => self::MEMBER]);
+        }
+
+        self::assertSame(Eraser::DONE, Eraser::run(Eraser::STEP_MEMBERSHIPS, self::MEMBER));
+
+        foreach ([['group', 'gm'], ['page', 'pm']] as [$kind, $p]) {
+            $rows = $this->rows("peepso_{$kind}_members", "{$p}_{$kind}_id = " . self::MEMBER);
+            self::assertSame([null, self::THIRD], array_map(static fn ($v) => $v === null ? null : (int) $v, array_column($rows, "{$p}_invited_by_id")));
+            self::assertSame([self::THIRD, null], array_map(static fn ($v) => $v === null ? null : (int) $v, array_column($rows, "{$p}_accepted_by_id")));
+        }
+    }
+
+    /** A row with number 0, or of a community that no longer exists, has no count to correct. */
+    public function testRowsThatBelongToNothingGoToo(): void
+    {
+        $this->add('peepso_group_members', ['gm_group_id' => 0, 'gm_user_id' => self::MEMBER]);
+        $this->add('peepso_group_members', ['gm_group_id' => 0, 'gm_user_id' => self::OTHER]);
+        $this->add('peepso_page_members', ['pm_page_id' => 777, 'pm_user_id' => self::MEMBER]);
+        $this->thread(0, [self::MEMBER, self::OTHER]);
+
+        self::assertSame(Eraser::DONE, Eraser::run(Eraser::STEP_MEMBERSHIPS, self::MEMBER));
+        self::assertSame(Eraser::DONE, Eraser::run(Eraser::STEP_THREADS, self::MEMBER));
+
+        self::assertSame([(string) self::OTHER], $this->column('peepso_group_members', 'gm_user_id'));
+        self::assertSame([], $this->rows('peepso_page_members'));
+        self::assertSame([], $this->rows('postmeta'));
+        self::assertSame([self::OTHER], $this->people(0));
+    }
 
     public function testACommunityAndAPageStayWithoutTheirOwner(): void
     {
@@ -570,10 +903,22 @@ final class PeepSoMemberEraserTest extends TestCase
             'messages: the text'           => [Eraser::STEP_MESSAGES, '/^UPDATE \S*posts/'],
             'messages: is there a table'   => [Eraser::STEP_MESSAGES, '/^SHOW TABLES/'],
             'posts: the read'              => [Eraser::STEP_POSTS, '/^SELECT ID AS id/'],
-            'posts: the activity rows'     => [Eraser::STEP_POSTS, '/^SELECT act_id, act_external_id/'],
-            'posts: the reposts'           => [Eraser::STEP_POSTS, '/^SELECT a\.act_id/'],
+            'posts: the activity rows'     => [Eraser::STEP_POSTS, '/^SELECT a\.act_id.*pho_owner_id/'],
+            'posts: the reposts'           => [Eraser::STEP_POSTS, '/^SELECT a\.act_id.*INNER JOIN/'],
             'posts: emptying the rows'     => [Eraser::STEP_POSTS, '/^UPDATE \S*activities/'],
+            'posts: their photos'          => [Eraser::STEP_POSTS, '/^SELECT pho_id/'],
+            'posts: the photos\' rows'     => [Eraser::STEP_POSTS, "/^SELECT a\\.act_id.*NOT EXISTS \\( SELECT 1 FROM \\S*posts/"],
+            'posts: is there a photo table' => [Eraser::STEP_POSTS, '/^SHOW TABLES LIKE .*photos/'],
+            'posts: rows that cannot be told apart' => [Eraser::STEP_POSTS, '/HAVING COUNT/'],
+            'posts: likes'                 => [Eraser::STEP_POSTS, '/^DELETE FROM \S*likes/'],
+            'posts: followers'             => [Eraser::STEP_POSTS, '/^DELETE FROM \S*activity_followers/'],
             'photos: the read'             => [Eraser::STEP_PHOTOS, '/^SELECT pho_id/'],
+            'photos: likes'                => [Eraser::STEP_PHOTOS, '/^DELETE FROM \S*likes/'],
+            'photos: the albums'           => [Eraser::STEP_PHOTOS, '/^DELETE FROM \S*album/'],
+            'memberships: who invited'     => [Eraser::STEP_MEMBERSHIPS, '/^UPDATE \S*group_members/'],
+            'memberships: rows without a community' => [Eraser::STEP_MEMBERSHIPS, '/^DELETE FROM \S*group_members .*gm_group_id = 0/'],
+            'profile: likes'               => [Eraser::STEP_OWN_ROWS, '/^DELETE FROM \S*likes .*like_module_id = 0/'],
+            'profile: reports'             => [Eraser::STEP_OWN_ROWS, '/^DELETE FROM \S*report .*rep_module_id = 0/'],
             'memberships: the read'        => [Eraser::STEP_MEMBERSHIPS, '/^SELECT DISTINCT gm_group_id/'],
             'memberships: the count'       => [Eraser::STEP_MEMBERSHIPS, '/^SELECT COUNT/'],
             'memberships: the owner'       => [Eraser::STEP_MEMBERSHIPS, '/^UPDATE \S*posts/'],
@@ -610,18 +955,22 @@ final class PeepSoMemberEraserTest extends TestCase
 
     public function testFailedSignInsGoByTheNamesTheyWereTypedWith(): void
     {
+        // PeepSo's install script also makes this one. Its name column is a number, and nothing writes to it.
+        $this->pdo?->exec("CREATE TABLE {$this->prefix}peepso_login_failed_attempts_logs (attempts_username BIGINT)");
         foreach (['u_gone', 'gone@example.test', 'u_other', ''] as $name) {
-            $this->add('peepso_login_failed_attempts_logs', ['attempts_username' => $name]);
+            $this->add('peepso_brute_force_attempts_logs', ['attempts_username' => $name]);
         }
 
         self::assertSame(Eraser::DONE, Eraser::eraseFailedSignIns(['u_gone', ' gone@example.test ', '']));
-        self::assertSame(['', 'u_other'], $this->column('peepso_login_failed_attempts_logs', 'attempts_username'));
+        self::assertSame(['', 'u_other'], $this->column('peepso_brute_force_attempts_logs', 'attempts_username'));
 
         self::assertSame(Eraser::DONE, Eraser::eraseFailedSignIns(['', ' ']));
-        self::assertCount(2, $this->rows('peepso_login_failed_attempts_logs'));
+        self::assertCount(2, $this->rows('peepso_brute_force_attempts_logs'));
 
         $this->db->failOn = '/^DELETE/';
         self::assertSame(Eraser::FAILED, Eraser::eraseFailedSignIns(['u_other']));
+        self::assertSame([], preg_grep('/login_failed/', $this->db->log));
+        $this->pdo?->exec("DROP TABLE {$this->prefix}peepso_login_failed_attempts_logs");
     }
 
     // ── Helpers ──────────────────────────────────────────────────────────
@@ -638,6 +987,19 @@ final class PeepSoMemberEraserTest extends TestCase
         $this->activity(23, self::OTHER, 203, ['act_comment_object_id' => 202]);
         $this->add(self::PHOTOS, ['pho_id' => 7, 'pho_owner_id' => self::MEMBER]);
         $this->activity(24, self::MEMBER, 7, ['act_module_id' => 4]);
+        $this->post(210, self::MEMBER, 'post');
+        $this->activity(25, self::OTHER, 210, ['act_module_id' => 4, 'act_ip' => '10.0.0.' . self::MEMBER]);
+        $this->add(self::PHOTOS, ['pho_id' => 8, 'pho_owner_id' => self::MEMBER, 'pho_post_id' => 210]);
+        $this->activity(26, self::OTHER, 8, ['act_module_id' => 4, 'act_ip' => '10.0.0.' . self::MEMBER]);
+        // One that nothing can tell from the photo below it.
+        $this->post(220, self::MEMBER, 'post');
+        $this->activity(27, self::OTHER, 220, ['act_module_id' => 4, 'act_ip' => '10.0.0.' . self::MEMBER]);
+        $this->add(self::PHOTOS, ['pho_id' => 220, 'pho_owner_id' => self::OTHER]);
+        $this->add('peepso_likes', ['like_user_id' => self::OTHER, 'like_external_id' => self::MEMBER, 'like_module_id' => 0]);
+        $this->add('peepso_report', ['rep_user_id' => self::OTHER, 'rep_external_id' => self::MEMBER, 'rep_module_id' => 0]);
+        $this->add('peepso_group_members', ['gm_group_id' => 500, 'gm_user_id' => self::OTHER, 'gm_invited_by_id' => self::MEMBER, 'gm_accepted_by_id' => self::MEMBER]);
+        $this->add('peepso_group_members', ['gm_group_id' => 0, 'gm_user_id' => self::MEMBER]);
+        $this->thread(0, [self::MEMBER]);
         $this->add('peepso_photos_album', ['pho_album_id' => 1, 'pho_owner_id' => self::MEMBER]);
         $this->add('posts', ['ID' => 500, 'post_type' => 'peepso-group', 'post_author' => self::MEMBER]);
         $this->add('peepso_group_members', ['gm_group_id' => 500, 'gm_user_id' => self::MEMBER, 'gm_user_status' => 'member_owner']);
@@ -653,7 +1015,7 @@ final class PeepSoMemberEraserTest extends TestCase
         }
     }
 
-    /** Looks at every column of every table, so a table nobody thought of cannot hide. */
+    /** Looks at every column in SCHEMA. A PeepSo table or column that is not listed there is not checked. */
     private function assertNothingLeft(): void
     {
         foreach ($this->dump() as $table => $rows) {
@@ -718,7 +1080,7 @@ final class PeepSoMemberEraserTest extends TestCase
     {
         $this->add('posts', [
             'ID' => $id, 'post_author' => $author, 'post_type' => $type, 'post_parent' => $parent, 'post_content' => $text,
-            'post_title' => $text, 'post_excerpt' => $text, 'post_name' => $text, 'post_content_filtered' => $text,
+            'post_title' => $text, 'post_excerpt' => $text, 'post_name' => $text, 'post_content_filtered' => $text, 'guid' => $text,
         ]);
         $this->activity(1000 + $id, $author, $id, ['act_module_id' => 6]);
         $this->add(self::INBOX, ['mrec_msg_id' => $id, 'mrec_user_id' => self::OTHER]);
@@ -729,7 +1091,7 @@ final class PeepSoMemberEraserTest extends TestCase
     private function thread(int $rootId, array $members, bool $group = false): void
     {
         foreach ($members as $i => $member) {
-            $this->add(self::PEOPLE, ['mpart_key' => $rootId * 10 + $i, 'mpart_msg_id' => $rootId, 'mpart_user_id' => $member, 'mpart_is_group' => $group ? 1 : 0]);
+            $this->add(self::PEOPLE, ['mpart_key' => $rootId * 10 + $i + 1, 'mpart_msg_id' => $rootId, 'mpart_user_id' => $member, 'mpart_is_group' => $group ? 1 : 0]);
         }
     }
 
@@ -749,6 +1111,15 @@ final class PeepSoMemberEraserTest extends TestCase
         sort($values);
 
         return $values;
+    }
+
+    /** @return array<int|string, string> the IP address by activity id */
+    private function ips(): array
+    {
+        $ips = array_column($this->rows(self::POSTS), 'act_ip', 'act_id');
+        ksort($ips);
+
+        return $ips;
     }
 
     /** @return list<array<string, int|string|null>> */
