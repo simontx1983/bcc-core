@@ -116,7 +116,7 @@ final class PeepSoMemberEraser
         if ($threads === null) {
             return self::FAILED;
         }
-        $kept = Repo::threadsWithSomeoneElse(array_column($threads, 'root'), $userId);
+        $kept = Repo::threadsWithSomeoneLeft(array_column($threads, 'root'));
         if ($kept === null) {
             return self::FAILED;
         }

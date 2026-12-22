@@ -159,7 +159,7 @@ final class PeepSoMemberEraserTest extends TestCase
         self::assertSame([], Repo::activitiesOf([200], 0));
         self::assertSame([], Repo::plainRepostsOf([0], 9));
         self::assertSame([], Repo::threadsOf(0, 9));
-        self::assertSame([], Repo::threadsWithSomeoneElse([100], 0));
+        self::assertSame([], Repo::threadsWithSomeoneLeft([0]));
         self::assertSame([], Repo::threadPostIds(0, 9));
         self::assertSame([], Repo::photoIdsOf(0, 9));
         self::assertSame([], Repo::photoActivityIds([200], 0));
@@ -197,6 +197,7 @@ final class PeepSoMemberEraserTest extends TestCase
         $this->message(102, self::MEMBER, 100, 'second secret');
         $this->add('postmeta', ['post_id' => 102, 'meta_key' => 'peepso_media', 'meta_value' => 'secret link']);
         $this->add('postmeta', ['post_id' => 101, 'meta_key' => 'peepso_media', 'meta_value' => 'theirs']);
+        $this->activity(50, self::OTHER, 102, ['act_module_id' => 4]);
 
         self::assertSame(Eraser::DONE, Eraser::run(Eraser::STEP_MESSAGES, self::MEMBER));
 
@@ -211,7 +212,7 @@ final class PeepSoMemberEraserTest extends TestCase
         }
         self::assertSame('their answer', $this->rows('posts', 'ID = 101')[0]['post_content']);
         self::assertSame(['theirs'], array_column($this->rows('postmeta'), 'meta_value'));
-        self::assertSame(['1101'], $this->column(self::POSTS, 'act_id'), 'only the other member\'s activity row is left');
+        self::assertSame(['1101', '50'], $this->column(self::POSTS, 'act_id'), 'the other member\'s message, and a photo with the same number');
         self::assertEqualsCanonicalizing([100, 102], $GLOBALS['__me_cleaned']);
     }
 
@@ -272,7 +273,7 @@ final class PeepSoMemberEraserTest extends TestCase
 
         self::assertSame(Eraser::MORE, Eraser::run(Eraser::STEP_THREADS, self::MEMBER));
         self::assertCount(1, $this->rows('posts', 'ID = 1000'), 'the first message goes last');
-        self::assertEqualsCanonicalizing([43, self::MEMBER], $this->people(1000), 'still there, so the next run finds the thread');
+        self::assertSame([self::MEMBER, 43], $this->people(1000), 'still there, so the next run finds the thread');
 
         self::assertSame(Eraser::DONE, Eraser::run(Eraser::STEP_THREADS, self::MEMBER));
         self::assertSame([], $this->rows('posts'));
@@ -326,12 +327,14 @@ final class PeepSoMemberEraserTest extends TestCase
         $this->activity(23, self::OTHER, 203, ['act_repost_id' => 99]);
         $this->post(204, self::OTHER, 'an ordinary post');
         $this->activity(24, self::OTHER, 204);
+        // A photo that has the number of the empty post 203.
+        $this->activity(25, self::OTHER, 203, ['act_module_id' => 4, 'act_repost_id' => 20]);
         $this->add('peepso_reactions', ['reaction_user_id' => self::THIRD, 'reaction_act_id' => 21]);
 
         self::assertSame(Eraser::DONE, Eraser::run(Eraser::STEP_POSTS, self::MEMBER));
 
         self::assertSame(['202', '203', '204'], $this->column('posts', 'ID'));
-        self::assertSame(['22', '23', '24'], $this->column(self::POSTS, 'act_id'));
+        self::assertSame(['22', '23', '24', '25'], $this->column(self::POSTS, 'act_id'));
         self::assertSame([], $this->rows('peepso_reactions'));
     }
 
@@ -449,6 +452,8 @@ final class PeepSoMemberEraserTest extends TestCase
         $this->activity(21, self::MEMBER, 7, ['act_module_id' => 4]);
         $this->add(self::PHOTOS, ['pho_id' => 8, 'pho_owner_id' => self::OTHER]);
         $this->activity(22, self::OTHER, 8, ['act_module_id' => 4]);
+        // Another member's photo post with the number of this member's photo.
+        $this->activity(23, self::OTHER, 7, ['act_module_id' => 4]);
         $this->add('peepso_activity_views', ['user_id' => self::THIRD, 'act_id' => 21]);
         $this->add('peepso_photos_album', ['pho_album_id' => 1, 'pho_owner_id' => self::MEMBER]);
         $this->add('peepso_photos_album', ['pho_album_id' => 2, 'pho_owner_id' => self::OTHER]);
@@ -460,7 +465,7 @@ final class PeepSoMemberEraserTest extends TestCase
         self::assertSame(Eraser::DONE, Eraser::run(Eraser::STEP_PHOTOS, self::MEMBER));
 
         self::assertSame(['8'], $this->column(self::PHOTOS, 'pho_id'));
-        self::assertSame(['22'], $this->column(self::POSTS, 'act_id'));
+        self::assertSame(['22', '23'], $this->column(self::POSTS, 'act_id'));
         self::assertSame(['2'], $this->column('peepso_photos_album', 'pho_album_id'));
         self::assertSame([], $this->rows('peepso_activity_views'));
     }
@@ -469,12 +474,15 @@ final class PeepSoMemberEraserTest extends TestCase
 
     public function testACommunityAndAPageStayWithoutTheirOwner(): void
     {
+        $this->add('peepso_users', ['usr_id' => self::MEMBER]);
+        $this->add('peepso_users', ['usr_id' => 44, 'usr_role' => 'ban']);
         foreach ([['group', 'gm', 500], ['page', 'pm', 600]] as [$kind, $p, $id]) {
             $table = "peepso_{$kind}_members";
             $this->add('posts', ['ID' => $id, 'post_type' => "peepso-{$kind}", 'post_author' => self::MEMBER]);
             $this->add('posts', ['ID' => $id + 1, 'post_type' => "peepso-{$kind}", 'post_author' => self::OTHER]);
             $this->add($table, ["{$p}_{$kind}_id" => $id, "{$p}_user_id" => self::MEMBER, "{$p}_user_status" => 'member_owner']);
             $this->add($table, ["{$p}_{$kind}_id" => $id, "{$p}_user_id" => self::OTHER]);
+            $this->add($table, ["{$p}_{$kind}_id" => $id, "{$p}_user_id" => 44]);
             $this->add($table, ["{$p}_{$kind}_id" => $id, "{$p}_user_id" => self::THIRD, "{$p}_user_status" => 'pending_admin']);
             $this->add($table, ["{$p}_{$kind}_id" => $id + 1, "{$p}_user_id" => self::OTHER, "{$p}_user_status" => 'member_owner']);
             $this->add($table, ["{$p}_{$kind}_id" => $id + 1, "{$p}_user_id" => self::MEMBER, "{$p}_user_status" => 'pending_admin']);
@@ -487,10 +495,19 @@ final class PeepSoMemberEraserTest extends TestCase
         self::assertSame(['500' => 0, '501' => self::OTHER, '600' => 0, '601' => self::OTHER], array_map('intval', array_column($this->rows('posts'), 'post_author', 'ID')));
         self::assertEqualsCanonicalizing([500, 600], $GLOBALS['__me_cleaned']);
         foreach ([['group', 'gm', 500], ['page', 'pm', 600]] as [$kind, $p, $id]) {
-            self::assertEqualsCanonicalizing([self::OTHER, self::THIRD, self::OTHER], array_map('intval', $this->column("peepso_{$kind}_members", "{$p}_user_id")));
+            self::assertEqualsCanonicalizing([self::OTHER, 44, self::THIRD, self::OTHER], array_map('intval', $this->column("peepso_{$kind}_members", "{$p}_user_id")));
             self::assertSame(['1'], array_column($this->rows('postmeta', "post_id = {$id} AND meta_key = 'peepso_{$kind}_members_count'"), 'meta_value'));
             self::assertSame(['0'], array_column($this->rows('postmeta', 'post_id = ' . ($id + 1) . " AND meta_key = 'peepso_{$kind}_pending_admin_members_count'"), 'meta_value'));
         }
+    }
+
+    public function testAPageThatHasANewOwnerKeepsThem(): void
+    {
+        $this->add('posts', ['ID' => 600, 'post_type' => 'peepso-page', 'post_author' => self::OTHER]);
+
+        self::assertSame(0, Repo::clearOwner(Repo::PAGES, [600], self::MEMBER));
+
+        self::assertSame([(string) self::OTHER], $this->column('posts', 'post_author'));
     }
 
     // ── Everything that goes as a whole ──────────────────────────────────

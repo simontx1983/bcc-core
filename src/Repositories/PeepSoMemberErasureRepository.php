@@ -368,16 +368,16 @@ final class PeepSoMemberErasureRepository
     }
 
     /**
-     * The threads in which someone ELSE still has an account. It counts accounts, not rows, so a
-     * member deleted earlier does not keep a thread alive.
+     * The threads in which someone still has an account. It counts accounts, not rows, so a member
+     * who is gone, this one or an earlier one, does not keep a thread alive.
      *
      * @param list<int> $rootIds
      * @return list<int>|null
      */
-    public static function threadsWithSomeoneElse(array $rootIds, int $userId): ?array
+    public static function threadsWithSomeoneLeft(array $rootIds): ?array
     {
         $rootIds = self::positive($rootIds);
-        if ($rootIds === [] || $userId <= 0) {
+        if ($rootIds === []) {
             return [];
         }
         $table = self::table('peepso_message_participants');
@@ -389,8 +389,8 @@ final class PeepSoMemberErasureRepository
         return self::ids($wpdb->prepare(
             "SELECT DISTINCT mp.mpart_msg_id AS id FROM {$table} mp
               INNER JOIN {$wpdb->users} u ON u.ID = mp.mpart_user_id
-              WHERE mp.mpart_msg_id IN (" . self::marks($rootIds) . ') AND mp.mpart_user_id <> %d',
-            ...[...$rootIds, $userId]
+              WHERE mp.mpart_msg_id IN (" . self::marks($rootIds) . ')',
+            ...$rootIds
         ));
     }
 
@@ -713,14 +713,13 @@ final class PeepSoMemberErasureRepository
         ));
     }
 
-    /** The affected rows, or false. wpdb can also fail without returning false. */
+    /** The affected rows, or false. */
     private static function write(string $sql): int|false
     {
         global $wpdb;
-        self::clearLastError();
         $done = $wpdb->query($sql);
 
-        return is_int($done) && !self::lastReadFailed() ? $done : false;
+        return is_int($done) ? $done : false;
     }
 
     /** @return list<int>|null */
