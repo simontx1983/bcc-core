@@ -424,6 +424,9 @@ final class PeepSoStatusWriter
      * `bcc_blog_post_created`; the BlogStatusTransitionHandler does
      * that on draft→publish.
      *
+     * Pass title, excerpt and text UNSLASHED, as the author wrote them:
+     * they are stored exactly so (after the cleaning), backslashes included.
+     *
      * Returns the wp_post ID on success or 0 on failure. Caller
      * (PostsService) writes any sidecar metadata + fires the §A3 event.
      *
@@ -472,9 +475,13 @@ final class PeepSoStatusWriter
         // Nothing is detached — `wp_insert_post` is WordPress's own hook and
         // emptying it would break far more than it protected — so the pin is
         // the whole control here. {@see PeepSoAddPostGuard::pinOnly()}.
+        //
+        // wp_slash(): wp_insert_post() unslashes what it is given, and the
+        // caller passes the text as the author wrote it. Without it a code
+        // sample loses its backslashes. Slashed last, after the cleaning.
         $postId = PeepSoAddPostGuard::pinOnly(
             [], // a blog post drives nothing through the request
-            static fn () => wp_insert_post([
+            static fn () => wp_insert_post(wp_slash([
                 'post_type'    => 'peepso-post',
                 'post_status'  => $status,
                 'post_author'  => $authorId,
@@ -483,7 +490,7 @@ final class PeepSoStatusWriter
                 // the body. Markdown stays as-is; the frontend renders it.
                 'post_excerpt' => wp_kses_post($excerpt),
                 'post_content' => wp_kses_post($fullText),
-            ], true)
+            ]), true)
         );
 
         if (is_wp_error($postId) || (int) $postId <= 0) {
