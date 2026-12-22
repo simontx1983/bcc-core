@@ -1286,7 +1286,7 @@ final class PeepSoMemberEraserTest extends TestCase
             'the disclosure note'     => [$note, '{"tickers":["ATOM","41"],"note":"with @peepso_user_41(Jane), paid"}', '{"tickers":["ATOM","41"],"note":"with Deleted member, paid"}'],
             'one source of three'     => [$sources, '["https://a.test/x?id=41","@peepso_user_41(Jane) (2026)","@peepso_user_410(Jim)"]', '["https://a.test/x?id=41","Deleted member (2026)","@peepso_user_410(Jim)"]'],
             'a "(" never closed takes nothing of the next source' => [$sources, '["@peepso_user_41(Jane","my book (2026)"]', '["Deleted member(Jane","my book (2026)"]'],
-            'quotes, slashes, lines, accents and emoji stay' => [$sources, '["say \\"hi\\" \\\\ a/b\\nZo\u{eb} \u{1f680} @peepso_user_41(Jane)"]', '["say \\"hi\\" \\\\ a/b\\nZo\u{eb} \u{1f680} Deleted member"]'],
+            'quotes, slashes, lines, accents and emoji stay' => [$sources, '["say \\"hi\\" \\\\ a/b\\nZo' . "\u{eb} \u{1f680}" . ' @peepso_user_41(Jane)"]', '["say \\"hi\\" \\\\ a/b\\nZo' . "\u{eb} \u{1f680}" . ' Deleted member"]'],
             'a name with quotes and brackets, known' => [$sources, '["@peepso_user_41(Jane \\"J\\" (CEO) Doe) ok"]', '["Deleted member ok"]', 'Jane "J" (CEO) Doe'],
             'an accent stored as a code, name known' => [$sources, '["@peepso_user_41(Zo\\u00eb (CEO) Doe) ok"]', '["Deleted member ok"]', "Zo\u{eb} (CEO) Doe"],
             'no JSON any more: the name goes all the same' => [$note, '{"note":"I "like" @peepso_user_41(Jane) a lot"}', '{"note":"I "like" Deleted member a lot"}'],
@@ -1298,6 +1298,7 @@ final class PeepSoMemberEraserTest extends TestCase
     #[DataProvider('articleFields')]
     public function testAMentionGoesFromAnArticlesExtraFields(string $key, string $stored, string $wanted, string $displayName = ''): void
     {
+        self::assertSame(!str_contains($stored, 'I "like"'), json_decode($stored) !== null, 'the case is what its name says');
         $this->post(600, self::OTHER, 'nobody here');
         $this->add('postmeta', ['meta_id' => 9, 'post_id' => 600, 'meta_key' => $key, 'meta_value' => $stored]);
 
