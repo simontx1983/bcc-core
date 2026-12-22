@@ -1183,6 +1183,14 @@ add_filter('bcc_system_health', function (array $health): array {
             'disagreement', // 2026-12-03 — the two endpoints disagree on a vote account
             'owner_key_changed', // 2026-12-03 — re-verify: an agreed different withdraw authority
         ],
+        // member_erasure — bcc-trust's job that removes what a deleted account left behind.
+        //   - stuck: a run of the job while an erasure keeps failing or is overdue. Counted once
+        //     per run, so a lasting problem crosses DegradationAlerter's threshold within
+        //     minutes and a single failed try does not.
+        // Expected steady state is zero. bcc-trust records it from the release that brings the job.
+        'member_erasure' => [
+            'stuck', // 2026-12-22 — an erasure that does not finish by itself
+        ],
     ]);
 
     return $health;

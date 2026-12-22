@@ -12,6 +12,8 @@
  * Every step can be repeated and picks up where it stopped. A failed step never blocks another one,
  * except photos, which wait for the posts (see erasePhotos()).
  *
+ * "Hide" comes first because deleting takes many calls: it puts what the member wrote out of sight at once.
+ *
  * What stays, on purpose:
  *  - a private message as an EMPTY row of author 0, for as long as someone is left in the thread.
  *    When the last participant with an account goes, the whole thread goes, with what people wrote
@@ -57,6 +59,7 @@ final class PeepSoMemberEraser
     public const FAILED  = 'failed';
     public const REFUSED = 'refused';
 
+    public const STEP_HIDE        = 'hide';
     public const STEP_THREADS     = 'threads';
     public const STEP_MESSAGES    = 'messages';
     public const STEP_NOTICES     = 'notices';
@@ -69,6 +72,7 @@ final class PeepSoMemberEraser
 
     /** In this order. */
     public const STEPS = [
+        self::STEP_HIDE,
         self::STEP_THREADS,
         self::STEP_MESSAGES,
         self::STEP_NOTICES,
@@ -107,6 +111,7 @@ final class PeepSoMemberEraser
         }
 
         return match ($step) {
+            self::STEP_HIDE        => self::hidePosts($userId),
             self::STEP_THREADS     => self::leaveThreads($userId),
             self::STEP_MESSAGES    => self::eraseMessages($userId),
             self::STEP_NOTICES     => self::eraseNotices($userId),
@@ -129,6 +134,28 @@ final class PeepSoMemberEraser
     public static function eraseFailedSignIns(array $names): string
     {
         return PeepSoMemberErasureRepository::deleteFailedSignIns($names) === false ? self::FAILED : self::DONE;
+    }
+
+    /**
+     * Posts and comments out of sight, newest first. They get the status a member's own delete gives
+     * them, which no feed, profile, post page or comment list reads.
+     *
+     * Not through wp_update_post(): its hooks would work on each post, and a moment later it is deleted
+     * for good. The caller drops the stored first feed page and the search answers.
+     *
+     * @return self::DONE|self::MORE|self::FAILED
+     */
+    private static function hidePosts(int $userId): string
+    {
+        $ids = PeepSoMemberErasureRepository::visiblePostIdsBy($userId, self::BATCH);
+        if ($ids === null || PeepSoMemberErasureRepository::hidePosts($ids, $userId) === false) {
+            return self::FAILED;
+        }
+        foreach ($ids as $id) {
+            clean_post_cache($id);
+        }
+
+        return count($ids) < self::BATCH ? self::DONE : self::MORE;
     }
 
     /**
@@ -541,14 +568,41 @@ final class PeepSoMemberEraser
     {
         $whole = '';
         if (str_contains($displayName, ')')) {
-            // PeepSo stores a comment with HTML entities. An article's extra fields are JSON, and those
-            // saved without wp_slash() lost their backslashes: an accent stands there as "u00eb".
-            $json  = substr((string) json_encode($displayName), 1, -1);
-            $forms = array_unique(array_filter([$displayName, htmlspecialchars($displayName, ENT_QUOTES), $json, stripslashes($json)]));
-            $whole = '\((?-i:' . implode('|', array_map(static fn (string $form): string => preg_quote($form, '/'), $forms)) . ')\)|';
+            $forms = array_map(static fn (string $form): string => preg_quote($form, '/'), self::storedForms($displayName));
+            $whole = '\((?-i:' . implode('|', $forms) . ')\)|';
         }
 
         return '/@peepso_user_[a-z]*0*' . $userId . '(?!\d)(?:' . $whole . '\([^)]+\))?/i';
+    }
+
+    /**
+     * How a name can stand in a stored text.
+     *
+     * The account itself holds it with "&", "<" and ">" as entities, while the mention was made from the
+     * name as people read it, so both are tried.
+     *
+     * @return list<string>
+     */
+    private static function storedForms(string $displayName): array
+    {
+        $forms = [];
+        foreach ([$displayName, html_entity_decode($displayName, ENT_QUOTES | ENT_HTML5, 'UTF-8')] as $name) {
+            // An article's extra fields are JSON, and those saved without wp_slash() lost their
+            // backslashes: an accent stands there as "u00eb".
+            $json  = substr((string) json_encode($name), 1, -1);
+            $forms = [
+                ...$forms,
+                $name,
+                htmlspecialchars($name, ENT_QUOTES),   // PeepSo, a comment
+                htmlspecialchars($name, ENT_NOQUOTES), // WordPress's cleaning
+                // bcc-trust, an article's title, excerpt and text: PlainTextFields::textToStore()
+                strtr($name, ['&' => '&amp;amp;', '<' => '&amp;lt;', '>' => '&amp;gt;']),
+                $json,
+                stripslashes($json),
+            ];
+        }
+
+        return array_values(array_unique(array_filter($forms, static fn (string $form): bool => $form !== '')));
     }
 
     /**
