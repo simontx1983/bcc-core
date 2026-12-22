@@ -99,6 +99,11 @@ final class PdoWpdb
             $sql = "SELECT name FROM sqlite_master WHERE type = 'table' AND name LIKE {$m[1]} ESCAPE '\\'";
         }
 
+        // Nor CONVERT(... USING ...); its texts are utf-8 already.
+        if ($this->pdo->getAttribute(PDO::ATTR_DRIVER_NAME) === 'sqlite') {
+            $sql = (string) preg_replace('/\bCONVERT\((\w+) USING utf8mb4\)/', '$1', $sql);
+        }
+
         try {
             $statement = $this->pdo->query($sql);
         } catch (\PDOException $e) {

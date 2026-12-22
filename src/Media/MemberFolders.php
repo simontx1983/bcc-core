@@ -5,6 +5,7 @@
  *
  *  - {@see removeFor()} is the account-delete step: it removes the folder of a
  *    member WHO NO LONGER EXISTS. A member that still exists is never touched.
+ *  - {@see removeExportsFor()} does the same for PeepSo's data-export files of that member.
  *  - {@see run()} is the one-time sweep behind `wp bcc-core clean-orphans`:
  *    the same removal, for every folder whose member is already gone.
  *
@@ -44,6 +45,9 @@ final class MemberFolders
     private const PEEPSO_CONFIG_OPTION = 'peepso_config';
     private const PEEPSO_DIR_KEY       = 'site_peepso_dir';
 
+    /** Where PeepSo writes a member's data export, below its working folder (`get_personaldata_dir()`). */
+    private const EXPORTS_DIR = 'personaldata';
+
     /** The most entries one sweep reads in the users folder. */
     private const MAX_ENTRIES = 200000;
 
@@ -63,6 +67,14 @@ final class MemberFolders
      */
     public static function usersRoot(): string
     {
+        $base = self::peepsoRoot();
+
+        return $base === '' ? '' : $base . '/users';
+    }
+
+    /** PeepSo's working folder, found as {@see usersRoot()} says. */
+    private static function peepsoRoot(): string
+    {
         $base = '';
         if (class_exists('PeepSo')) {
             $base = self::folder(\PeepSo::get_peepso_dir());
@@ -74,7 +86,7 @@ final class MemberFolders
             $base = self::folder((string) constant('WP_CONTENT_DIR')) . '/peepso';
         }
 
-        return $base === '' ? '' : $base . '/users';
+        return $base;
     }
 
     /**
@@ -155,6 +167,27 @@ final class MemberFolders
         }
 
         return MemberFileRemover::removeTree($root, $root . '/' . $userId);
+    }
+
+    /**
+     * Remove PeepSo's data-export files (`<peepso dir>/personaldata/<id>/`) of a member who no longer
+     * exists. The root is PeepSo's folder, so `personaldata` itself being a link is refused as well.
+     * A PeepSo folder that is not there is "unavailable", not "nothing there": nobody looked.
+     *
+     * @return array{status: string, files: int, bytes: int}
+     */
+    public static function removeExportsFor(int $userId, ?string $peepsoRoot = null): array
+    {
+        $none = ['files' => 0, 'bytes' => 0];
+        $root = $peepsoRoot ?? self::peepsoRoot();
+        if ($userId <= 0 || $root === '' || !is_dir($root)) {
+            return ['status' => self::STATUS_UNAVAILABLE] + $none;
+        }
+        if (!self::isGone($userId)) {
+            return ['status' => self::STATUS_MEMBER_EXISTS] + $none;
+        }
+
+        return MemberFileRemover::removeTree($root, $root . '/' . self::EXPORTS_DIR . '/' . $userId);
     }
 
     /**

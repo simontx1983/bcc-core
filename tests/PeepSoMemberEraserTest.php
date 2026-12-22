@@ -68,7 +68,7 @@ final class PeepSoMemberEraserTest extends TestCase
         'peepso_activity_read' => 'user_id BIGINT DEFAULT 0, act_id BIGINT DEFAULT 0',
         'peepso_activity_followers' => 'user_id BIGINT DEFAULT 0, post_id BIGINT DEFAULT 0',
         'peepso_saved_posts' => 'user_id BIGINT DEFAULT 0, post_id BIGINT DEFAULT 0',
-        'peepso_revisions' => 'user_id BIGINT DEFAULT 0, post_id BIGINT DEFAULT 0',
+        'peepso_revisions' => "id BIGINT DEFAULT 0, user_id BIGINT DEFAULT 0, post_id BIGINT DEFAULT 0, content_before VARCHAR(255) DEFAULT '', content_after VARCHAR(255) DEFAULT ''",
         'peepso_polls_user_answers' => 'pu_user_id BIGINT DEFAULT 0, pu_poll_id BIGINT DEFAULT 0',
         'peepso_report' => 'rep_user_id BIGINT DEFAULT 0, rep_external_id BIGINT DEFAULT 0, rep_module_id INT DEFAULT 1',
         'peepso_gdpr_request_data' => 'request_user_id BIGINT',
@@ -82,6 +82,7 @@ final class PeepSoMemberEraserTest extends TestCase
     private ?PDO $pdo = null;
     private PdoWpdb $db;
     private string $prefix = '';
+    private string $files = '';
 
     protected function setUp(): void
     {
@@ -94,11 +95,17 @@ final class PeepSoMemberEraserTest extends TestCase
 
         $this->pdo    = $this->connect();
         $this->prefix = 'me' . bin2hex(random_bytes(3)) . '_';
+        $charset      = $this->pdo->getAttribute(PDO::ATTR_DRIVER_NAME) === 'sqlite' ? '' : ' DEFAULT CHARSET=utf8mb4';
         foreach (self::SCHEMA as $table => $columns) {
-            $this->pdo->exec("CREATE TABLE {$this->prefix}{$table} ({$columns})");
+            $this->pdo->exec("CREATE TABLE {$this->prefix}{$table} ({$columns}){$charset}");
         }
         $this->db        = new PdoWpdb($this->pdo, $this->prefix);
         $GLOBALS['wpdb'] = $this->db;
+
+        // Every test runs in its own process, so the constant is this test's own.
+        $this->files = str_replace('\\', '/', (string) realpath(sys_get_temp_dir())) . '/bcc-' . $this->prefix;
+        mkdir($this->files . '/peepso/personaldata', 0777, true);
+        define('WP_CONTENT_DIR', $this->files);
 
         // The member is gone; the other two are there. 410 starts with the same digits as 41.
         foreach ([self::OTHER, self::THIRD] as $id) {
@@ -113,6 +120,16 @@ final class PeepSoMemberEraserTest extends TestCase
             $this->pdo?->exec("DROP TABLE IF EXISTS {$this->prefix}{$table}");
         }
         $this->pdo = null;
+        if ($this->files !== '' && is_dir($this->files)) {
+            $inside = new \RecursiveIteratorIterator(
+                new \RecursiveDirectoryIterator($this->files, \FilesystemIterator::SKIP_DOTS),
+                \RecursiveIteratorIterator::CHILD_FIRST
+            );
+            foreach ($inside as $entry) {
+                $entry->isDir() ? rmdir($entry->getPathname()) : unlink($entry->getPathname());
+            }
+            rmdir($this->files);
+        }
     }
 
     // ── When nothing may be touched ──────────────────────────────────────
@@ -125,6 +142,9 @@ final class PeepSoMemberEraserTest extends TestCase
             'a negative id'                    => [-41, false, Eraser::STEP_POSTS],
             'a member who still has an account' => [self::OTHER, false, Eraser::STEP_OWN_ROWS],
             'an account lookup that failed'    => [self::MEMBER, true, Eraser::STEP_MESSAGES],
+            'mentions of a member who still has an account' => [self::OTHER, false, Eraser::STEP_MENTIONS],
+            'mentions, and a lookup that failed'            => [self::MEMBER, true, Eraser::STEP_MENTIONS],
+            'exports, and a lookup that failed'             => [self::MEMBER, true, Eraser::STEP_EXPORTS],
             'a step that does not exist'       => [self::MEMBER, false, 'everything'],
         ];
     }
@@ -136,12 +156,16 @@ final class PeepSoMemberEraserTest extends TestCase
         $this->message(101, self::OTHER, 100, 'other');
         $this->message(102, self::MEMBER, 100, 'member');
         $this->add('peepso_likes', ['like_user_id' => self::OTHER]);
+        $this->post(200, self::THIRD, '@peepso_user_41(Gone) and @peepso_user_42(Here)');
+        $this->export(self::MEMBER);
+        $this->add('peepso_gdpr_request_data', ['request_user_id' => self::MEMBER]);
         $before = $this->dump();
         $GLOBALS['__me_lookup_fails'] = $lookupFails;
 
         self::assertSame(Eraser::REFUSED, Eraser::run($step, $userId));
 
         self::assertSame($before, $this->dump());
+        self::assertFileExists($this->files . '/peepso/personaldata/41/export.zip');
     }
 
     /** Author 0, participant 0 and `act_repost_id` 0 all exist, so a statement built with 0 would find rows. */
@@ -155,6 +179,7 @@ final class PeepSoMemberEraserTest extends TestCase
         $this->add('peepso_page_members', ['pm_page_id' => 300, 'pm_user_id' => 0]);
         $this->add(self::PHOTOS, ['pho_id' => 0, 'pho_owner_id' => 0]);
         $this->add('peepso_likes', ['like_user_id' => 0]);
+        $this->post(400, self::OTHER, '@peepso_user_10(Ten)');
         $before = $this->dump();
 
         self::assertSame([], Repo::postIdsBy(0, [Repo::TYPE_MESSAGE, Repo::TYPE_POST], 9));
@@ -177,6 +202,9 @@ final class PeepSoMemberEraserTest extends TestCase
         self::assertSame(0, Repo::deleteOwnRows('peepso_likes', 'like_user_id', 0));
         self::assertSame(0, Repo::deleteAlbumsOf(0));
         self::assertSame(0, Repo::deleteThreadParticipants(0));
+        self::assertSame([], Repo::textsThatMayMention('posts', 0, 0, 9));
+        self::assertCount(1, (array) Repo::textsThatMayMention('posts', 10, 0, 9), 'there is one to find');
+        self::assertFalse(Repo::replaceTexts('posts', 0, ['post_content' => ''], ['post_content' => 'x']));
         foreach ([[], [0], [-1]] as $none) {
             self::assertSame(0, Repo::blankActivities($none));
             self::assertSame(0, Repo::deleteActivities($none));
@@ -250,6 +278,21 @@ final class PeepSoMemberEraserTest extends TestCase
 
         $this->db->failOn = '/peepso_message_participants/';
         self::assertNull(PeepSoMessageRepository::conversationsWithDeletedPeerOrUnknown([100]), 'a failed read is not "still here"');
+    }
+
+    public function testAGroupIsAGroupHoweverFewAreLeft(): void
+    {
+        $this->thread(100, [self::OTHER, self::THIRD], true);
+        $this->thread(200, [0, self::OTHER], true);
+        $this->thread(300, [self::OTHER, self::THIRD]);
+        $this->thread(400, [0, self::OTHER]);
+
+        self::assertEqualsCanonicalizing([100, 200], PeepSoMessageRepository::groupConversationsOrUnknown([100, 200, 300, 400, 0, -1]));
+        self::assertSame([], PeepSoMessageRepository::groupConversationsOrUnknown([]));
+        self::assertSame([100], PeepSoMessageRepository::groupConversationsOrUnknown([...range(1000, 1120), 100]), 'also the last one of a long list');
+
+        $this->db->failOn = '/peepso_message_participants/';
+        self::assertNull(PeepSoMessageRepository::groupConversationsOrUnknown([100]), 'a failed read is not "no group"');
     }
 
     public function testAThreadWithNobodyLeftGoesAsAWhole(): void
@@ -806,7 +849,7 @@ final class PeepSoMemberEraserTest extends TestCase
             'peepso_photos_album.pho_album_id', 'peepso_photos_album.pho_owner_id', 'peepso_likes.like_external_id',
             'peepso_reactions.reaction_act_id', 'peepso_notifications.not_external_id', 'peepso_notifications.not_act_id',
             'peepso_superq_notifications.last_user_id', 'peepso_superq_mail.last_user_id', 'peepso_activity_views.act_id',
-            'peepso_activity_read.act_id', 'peepso_activity_followers.post_id', 'peepso_saved_posts.post_id', 'peepso_revisions.post_id',
+            'peepso_activity_read.act_id', 'peepso_activity_followers.post_id', 'peepso_saved_posts.post_id', 'peepso_revisions.id', 'peepso_revisions.post_id',
             'peepso_polls_user_answers.pu_poll_id', 'peepso_report.rep_external_id',
             'peepso_group_members.gm_group_id', 'peepso_group_members.gm_user_id', 'peepso_group_members.gm_invited_by_id', 'peepso_group_members.gm_accepted_by_id',
             'peepso_page_members.pm_page_id', 'peepso_page_members.pm_user_id', 'peepso_page_members.pm_invited_by_id', 'peepso_page_members.pm_accepted_by_id',
@@ -1030,6 +1073,13 @@ final class PeepSoMemberEraserTest extends TestCase
             'profile: reports'             => [Eraser::STEP_OWN_ROWS, '/^DELETE FROM \S*report .*rep_module_id = 0/'],
             'memberships: the read'        => [Eraser::STEP_MEMBERSHIPS, '/^SELECT DISTINCT gm_group_id/'],
             'memberships: the count'       => [Eraser::STEP_MEMBERSHIPS, '/^SELECT COUNT/'],
+            'mentions: is there a table'   => [Eraser::STEP_MENTIONS, '/^SHOW TABLES LIKE .*revisions/'],
+            'mentions: the read'           => [Eraser::STEP_MENTIONS, '/^SELECT ID AS text_id/'],
+            'mentions: the read of photos' => [Eraser::STEP_MENTIONS, '/^SELECT act_id AS text_id/'],
+            'mentions: the rendered copy'  => [Eraser::STEP_MENTIONS, '/^DELETE FROM \S*postmeta/'],
+            'mentions: the text'           => [Eraser::STEP_MENTIONS, '/^UPDATE \S*posts/'],
+            'mentions: the old versions'   => [Eraser::STEP_MENTIONS, '/^UPDATE \S*revisions/'],
+            'exports: the requests'        => [Eraser::STEP_EXPORTS, '/^DELETE FROM \S*gdpr/'],
             'memberships: the owner'       => [Eraser::STEP_MEMBERSHIPS, '/^UPDATE \S*posts/'],
         ];
     }
@@ -1044,6 +1094,7 @@ final class PeepSoMemberEraserTest extends TestCase
         }
         $this->db->failOn = $failOn;
         self::assertSame(Eraser::FAILED, Eraser::run($step, self::MEMBER));
+        self::assertFileExists($this->files . '/peepso/personaldata/41/export.zip');
 
         $this->db->failOn = null;
         $this->runEverything();
@@ -1082,6 +1133,202 @@ final class PeepSoMemberEraserTest extends TestCase
         $this->pdo?->exec("DROP TABLE {$this->prefix}peepso_login_failed_attempts_logs");
     }
 
+    // ── Mentions ─────────────────────────────────────────────────────────
+
+    /** @return array<string, array{string, string, 2?: string}> */
+    public static function mentions(): array
+    {
+        return [
+            'two in one text, and someone else between them' => ['@peepso_user_41(Jane Doe), @peepso_user_42(John) and @peepso_user_41(Jane)!', 'Deleted member, @peepso_user_42(John) and Deleted member!'],
+            'two that touch'                       => ['@peepso_user_41(Jane)@peepso_user_41(Jane)', 'Deleted memberDeleted member'],
+            'longer numbers with the same digits'  => ['@peepso_user_410(Jane Doe) @peepso_user_141(Jane Doe) @peepso_user_4(1)', '@peepso_user_410(Jane Doe) @peepso_user_141(Jane Doe) @peepso_user_4(1)'],
+            'only the longer number stays'         => ['@peepso_user_410(A) @peepso_user_41(B)', '@peepso_user_410(A) Deleted member'],
+            'a name or handle typed by hand'       => ['Jane Doe, @jane-doe and peepso_user_41(Jane)', 'Jane Doe, @jane-doe and peepso_user_41(Jane)'],
+            'the handle inside a web address'      => ['https://example.test/u/jane-doe?id=41 @peepso_user_41(jane-doe)', 'https://example.test/u/jane-doe?id=41 Deleted member'],
+            'no name in it'                        => ['hi @peepso_user_41, (you)', 'hi Deleted member, (you)'],
+            'capitals, and letters before the number' => ['@PeepSo_User_41(Jane) @peepso_user_anon41(Jane)', 'Deleted member Deleted member'],
+            'accents, emoji, entities, spaces and lines' => ["  Zo\u{eb} \u{1f680}\n @peepso_user_41(Zo\u{eb} O&#039;Neil \u{1f680})\t100% \\ 'q' \u{1f680} ", "  Zo\u{eb} \u{1f680}\n Deleted member\t100% \\ 'q' \u{1f680} "],
+            'the author\'s own brackets'           => ['(@peepso_user_41(Jane) (too))', '(Deleted member (too))'],
+            'a name with brackets, known'          => ['@peepso_user_41(Jane (CEO) Doe) Doe)', 'Deleted member Doe)', 'Jane (CEO) Doe'],
+            'known, stored as it was typed'        => ['@peepso_user_41(Jane "J" (CEO) O\'Doe) ok', 'Deleted member ok', 'Jane "J" (CEO) O\'Doe'],
+            'known, stored with entities'          => ['@peepso_user_41(Jane &quot;J&quot; (CEO) O&#039;Doe) ok', 'Deleted member ok', 'Jane "J" (CEO) O\'Doe'],
+            'the name was changed since'           => ['@peepso_user_41(Jane (CEO) Doe)', 'Deleted member Doe)', 'Jane (CTO) Doe'],
+            'other capitals are another name'      => ['@peepso_user_41(Jane (CEO) Doe)', 'Deleted member Doe)', 'Jane (CEO) DOE'],
+            'the name is not known any more'       => ['@peepso_user_41(Jane (CEO) Doe)', 'Deleted member Doe)'],
+            'the name is not a pattern'            => ['@peepso_user_41(Jane xCEO) and more)', 'Deleted member and more)', 'Jane .*)'],
+            'the same name on another number'      => ['@peepso_user_42(Jane (CEO) Doe)', '@peepso_user_42(Jane (CEO) Doe)', 'Jane (CEO) Doe'],
+        ];
+    }
+
+    #[DataProvider('mentions')]
+    public function testOnlyTheMentionChangesAndNoOtherCharacter(string $text, string $wanted, string $displayName = ''): void
+    {
+        $this->post(600, self::OTHER, $text);
+
+        self::assertSame(Eraser::DONE, Eraser::run(Eraser::STEP_MENTIONS, self::MEMBER, $displayName));
+
+        self::assertSame($wanted, $this->text(600));
+        self::assertSame($text === $wanted ? [] : [600], $GLOBALS['__me_cleaned']);
+        self::assertSame($text === $wanted ? 0 : 1, count(preg_grep('/^UPDATE/', $this->db->log) ?: []));
+    }
+
+    public function testAMentionGoesFromEveryPlaceThatHoldsAText(): void
+    {
+        $token = '@peepso_user_41(Jane)';
+        foreach (['peepso-post', 'peepso-comment', 'peepso-message', 'revision', 'page'] as $i => $type) {
+            $this->add('posts', [
+                'ID' => 600 + $i, 'post_author' => self::OTHER, 'post_type' => $type, 'post_status' => 'trash',
+                'post_title' => "t {$token}", 'post_content' => "c {$token}", 'post_excerpt' => "e {$token}", 'post_name' => 'jane-41',
+            ]);
+        }
+        $this->activity(60, self::OTHER, 700, ['act_module_id' => 4, 'act_description' => "a {$token}"]);
+        $this->activity(61, self::OTHER, 701);
+        $this->add('peepso_revisions', ['id' => 62, 'user_id' => self::OTHER, 'content_before' => "b {$token}", 'content_after' => 'nobody']);
+        $this->add('peepso_revisions', ['id' => 63, 'user_id' => self::OTHER, 'content_before' => 'nobody', 'content_after' => "n {$token}"]);
+        $before = $this->dump();
+
+        self::assertSame(Eraser::DONE, Eraser::run(Eraser::STEP_MENTIONS, self::MEMBER));
+
+        $wanted = [];
+        foreach ($before as $table => $rows) {
+            $wanted[$table] = array_map(static fn (array $row): array => array_map(
+                static fn (int|string|null $value): int|string|null => is_string($value) ? str_replace($token, 'Deleted member', $value) : $value,
+                $row
+            ), $rows);
+        }
+        self::assertSame($wanted, $this->dump());
+        self::assertSame([600, 601, 602, 603, 604], $GLOBALS['__me_cleaned']);
+    }
+
+    public function testPeepSosRenderedCopyGoesOnlyFromAPostThatChanges(): void
+    {
+        foreach ([600 => '@peepso_user_41(Jane)', 601 => '@peepso_user_410(Jim)'] as $id => $text) {
+            $this->post($id, self::OTHER, $text);
+            $this->add('postmeta', ['post_id' => $id, 'meta_key' => 'peepso_human_friendly', 'meta_value' => 'a name']);
+            $this->add('postmeta', ['post_id' => $id, 'meta_key' => 'peepso_media', 'meta_value' => 'theirs']);
+        }
+        // A number that is not a post's: the photo row and the history row of another member.
+        $this->activity(601, self::OTHER, 700, ['act_module_id' => 4, 'act_description' => '@peepso_user_41(Jane)']);
+        $this->add('peepso_revisions', ['id' => 601, 'user_id' => self::OTHER, 'content_after' => '@peepso_user_41(Jane)']);
+
+        self::assertSame(Eraser::DONE, Eraser::run(Eraser::STEP_MENTIONS, self::MEMBER));
+
+        self::assertCount(1, $this->rows('postmeta', 'post_id = 600'));
+        self::assertCount(2, $this->rows('postmeta', 'post_id = 601'));
+        self::assertSame([600], $GLOBALS['__me_cleaned']);
+    }
+
+    /** @return array<string, array{string}> */
+    public static function edits(): array
+    {
+        return ['other words' => ['edited @peepso_user_41(Jane)'], 'only a capital' => ['Hi @peepso_user_41(Jane)'], 'only a space' => ['hi @peepso_user_41(Jane) ']];
+    }
+
+    #[DataProvider('edits')]
+    public function testATextItsAuthorChangesAtThatMomentIsNotOverwritten(string $edited): void
+    {
+        $this->post(600, self::OTHER, 'hi @peepso_user_41(Jane)');
+        $this->post(601, self::OTHER, 'yo @peepso_user_41(Jane)');
+        $this->db->beforeQuery = function (string $sql) use ($edited): void {
+            if (preg_match('/^UPDATE \S*posts .*ID = 600 /', $sql) === 1) {
+                $this->db->beforeQuery = null;
+                $this->pdo?->prepare("UPDATE {$this->prefix}posts SET post_content = ? WHERE ID = 600")->execute([$edited]);
+            }
+        };
+
+        self::assertSame(Eraser::FAILED, Eraser::run(Eraser::STEP_MENTIONS, self::MEMBER));
+        self::assertSame($edited, $this->text(600));
+        self::assertSame('yo Deleted member', $this->text(601), 'one text does not keep the others from being done');
+
+        self::assertSame(Eraser::DONE, Eraser::run(Eraser::STEP_MENTIONS, self::MEMBER));
+        self::assertSame(str_replace('@peepso_user_41(Jane)', 'Deleted member', $edited), $this->text(600));
+    }
+
+    public function testATextThatCouldNotBeWrittenStaysAsItWasAndIsFoundAgain(): void
+    {
+        $this->post(600, self::OTHER, 'hi @peepso_user_41(Jane)');
+        $this->activity(60, self::OTHER, 700, ['act_module_id' => 4, 'act_description' => '@peepso_user_41(Jane)']);
+        foreach (['/^UPDATE \S*posts/', '/^DELETE FROM \S*postmeta/', '/^SELECT ID AS text_id/'] as $failOn) {
+            $this->db->failOn = $failOn;
+            self::assertSame(Eraser::FAILED, Eraser::run(Eraser::STEP_MENTIONS, self::MEMBER), $failOn);
+            self::assertSame('hi @peepso_user_41(Jane)', $this->text(600));
+            self::assertSame(['Deleted member'], $this->column(self::POSTS, 'act_description'), 'the other tables are done');
+        }
+
+        $this->db->failOn = null;
+        self::assertSame(Eraser::DONE, Eraser::run(Eraser::STEP_MENTIONS, self::MEMBER));
+        self::assertSame('hi Deleted member', $this->text(600));
+    }
+
+    /** PeepSo's tables have the character set of the database, which is not always utf8mb4. */
+    public function testATextInATableOfAnotherCharacterSetIsChangedToo(): void
+    {
+        if ($this->pdo?->getAttribute(PDO::ATTR_DRIVER_NAME) === 'sqlite') {
+            self::markTestSkipped('SQLite has one character set.');
+        }
+        $this->pdo?->exec("ALTER TABLE {$this->prefix}peepso_revisions CONVERT TO CHARACTER SET latin1");
+        $this->add('peepso_revisions', ['id' => 62, 'content_before' => "Zo\u{eb} \u{20ac}5 @peepso_user_41(Zo\u{eb})", 'content_after' => "\u{eb}"]);
+
+        self::assertSame(Eraser::DONE, Eraser::run(Eraser::STEP_MENTIONS, self::MEMBER));
+
+        self::assertSame(["Zo\u{eb} \u{20ac}5 Deleted member"], $this->column('peepso_revisions', 'content_before'));
+        self::assertSame(["\u{eb}"], $this->column('peepso_revisions', 'content_after'));
+    }
+
+    /** 450 texts with a number that looks alike, before and between the real ones. */
+    public function testManyTextsAreDoneInStepsAndLookAlikesDoNotLoop(): void
+    {
+        $this->pdo?->beginTransaction();
+        for ($id = 1000; $id < 1450; $id++) {
+            $this->post($id, self::OTHER, '@peepso_user_410(Jim)');
+        }
+        for ($id = 1450; $id < 1700; $id++) {
+            $this->post($id, self::OTHER, '@peepso_user_41(Jane)');
+        }
+        $this->pdo?->commit();
+        $this->activity(60, self::OTHER, 700, ['act_module_id' => 4, 'act_description' => '@peepso_user_41(Jane)']);
+
+        self::assertSame(Eraser::MORE, Eraser::run(Eraser::STEP_MENTIONS, self::MEMBER));
+        self::assertNotSame([], $this->rows('posts', "post_content = 'Deleted member'"));
+        self::assertSame(Eraser::DONE, Eraser::run(Eraser::STEP_MENTIONS, self::MEMBER));
+
+        self::assertCount(450, $this->rows('posts', "post_content = '@peepso_user_410(Jim)'"));
+        self::assertCount(250, $this->rows('posts', "post_content = 'Deleted member'"));
+        self::assertSame(['Deleted member'], $this->column(self::POSTS, 'act_description'));
+    }
+
+    // ── Export files ─────────────────────────────────────────────────────
+
+    public function testTheExportGoesAfterTheRequestAndOnlyThisMembers(): void
+    {
+        foreach ([self::MEMBER, self::OTHER, self::THIRD] as $id) {
+            $this->export($id);
+            $this->add('peepso_gdpr_request_data', ['request_user_id' => $id]);
+        }
+        $there = null;
+        $this->db->beforeQuery = function (string $sql) use (&$there): void {
+            if (preg_match('/^DELETE FROM \S*gdpr/', $sql) === 1) {
+                $there = is_file($this->files . '/peepso/personaldata/41/export.zip');
+            }
+        };
+
+        self::assertSame(Eraser::DONE, Eraser::run(Eraser::STEP_EXPORTS, self::MEMBER));
+
+        self::assertTrue($there, 'an open request goes first, or PeepSo writes a new export');
+        self::assertEqualsCanonicalizing(['42', '410'], $this->column('peepso_gdpr_request_data', 'request_user_id'));
+        self::assertSame(['410', '42'], array_values(array_diff((array) scandir($this->files . '/peepso/personaldata'), ['.', '..'])));
+        self::assertSame(Eraser::DONE, Eraser::run(Eraser::STEP_EXPORTS, self::MEMBER), 'nothing there is done');
+    }
+
+    public function testExportsThatCouldNotBeRemovedAreAFailure(): void
+    {
+        file_put_contents($this->files . '/peepso/personaldata/41', 'a file, not a folder');
+        self::assertSame(Eraser::FAILED, Eraser::run(Eraser::STEP_EXPORTS, self::MEMBER));
+
+        rename($this->files . '/peepso', $this->files . '/moved');
+        self::assertSame(Eraser::FAILED, Eraser::run(Eraser::STEP_EXPORTS, self::MEMBER), 'nobody could look');
+    }
+
     // ── Helpers ──────────────────────────────────────────────────────────
 
     private function fullMember(): void
@@ -1115,6 +1362,11 @@ final class PeepSoMemberEraserTest extends TestCase
         foreach (Repo::OWN_ROWS as [$table, $column]) {
             $this->add($table, [$column => self::MEMBER]);
         }
+        $this->post(600, self::OTHER, 'with @peepso_user_41(Gone Name)');
+        $this->add('postmeta', ['post_id' => 600, 'meta_key' => 'peepso_human_friendly', 'meta_value' => 'with Gone Name']);
+        $this->activity(60, self::OTHER, 601, ['act_module_id' => 4, 'act_description' => '@peepso_user_41(Gone Name)']);
+        $this->add('peepso_revisions', ['id' => 61, 'user_id' => self::OTHER, 'content_before' => '@peepso_user_41(Gone Name)', 'content_after' => '@peepso_user_41(Gone Name)!']);
+        $this->export(self::MEMBER);
     }
 
     private function runEverything(): void
@@ -1133,9 +1385,24 @@ final class PeepSoMemberEraserTest extends TestCase
                     self::assertNotSame((string) self::MEMBER, (string) $value, "{$table}.{$column}");
                     self::assertNotSame('10.0.0.' . self::MEMBER, (string) $value, "{$table}.{$column}");
                     self::assertNotContains($value, ['secret', 'post', 'comment', 'left'], "{$table}.{$column}");
+                    self::assertStringNotContainsString('Gone Name', (string) $value, "{$table}.{$column}");
                 }
             }
         }
+        self::assertDirectoryDoesNotExist($this->files . '/peepso/personaldata/41');
+    }
+
+    private function export(int $id): void
+    {
+        $dir = $this->files . '/peepso/personaldata/' . $id;
+        mkdir($dir . '/json', 0777, true);
+        file_put_contents($dir . '/export.zip', 'zip');
+        file_put_contents($dir . '/json/personal-data.json', '{}');
+    }
+
+    private function text(int $postId): string
+    {
+        return (string) $this->rows('posts', "ID = {$postId}")[0]['post_content'];
     }
 
     private function connect(): PDO
