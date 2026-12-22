@@ -1289,6 +1289,9 @@ final class PeepSoMemberEraserTest extends TestCase
             'quotes, slashes, lines, accents and emoji stay' => [$sources, '["say \\"hi\\" \\\\ a/b\\nZo' . "\u{eb} \u{1f680}" . ' @peepso_user_41(Jane)"]', '["say \\"hi\\" \\\\ a/b\\nZo' . "\u{eb} \u{1f680}" . ' Deleted member"]'],
             'a name with quotes and brackets, known' => [$sources, '["@peepso_user_41(Jane \\"J\\" (CEO) Doe) ok"]', '["Deleted member ok"]', 'Jane "J" (CEO) Doe'],
             'an accent stored as a code, name known' => [$sources, '["@peepso_user_41(Zo\\u00eb (CEO) Doe) ok"]', '["Deleted member ok"]', "Zo\u{eb} (CEO) Doe"],
+            'an accent and an emoji that lost their backslashes' => [$sources, '["@peepso_user_41(Zou00eb ud83dude80 (CEO) Doe) ok"]', '["Deleted member ok"]', "Zo\u{eb} \u{1f680} (CEO) Doe"],
+            'the same, and no JSON any more' => [$note, '{"note":"I "like" @peepso_user_41(Zou00eb (CEO) Doe) ok"}', '{"note":"I "like" Deleted member ok"}', "Zo\u{eb} (CEO) Doe"],
+            'cut off, with its backslashes' => [$note, '{"note":"@peepso_user_41(Zo\\u00eb \\"Z\\" (CEO) Doe) ok', '{"note":"Deleted member ok', "Zo\u{eb} \"Z\" (CEO) Doe"],
             'no JSON any more: the name goes all the same' => [$note, '{"note":"I "like" @peepso_user_41(Jane) a lot"}', '{"note":"I "like" Deleted member a lot"}'],
             'only a longer number'    => [$note, '{"tickers":[],"note":"@peepso_user_410(Jim)\\/"}', '{"tickers":[],"note":"@peepso_user_410(Jim)\\/"}'],
         ];
@@ -1298,7 +1301,7 @@ final class PeepSoMemberEraserTest extends TestCase
     #[DataProvider('articleFields')]
     public function testAMentionGoesFromAnArticlesExtraFields(string $key, string $stored, string $wanted, string $displayName = ''): void
     {
-        self::assertSame(!str_contains($stored, 'I "like"'), json_decode($stored) !== null, 'the case is what its name says');
+        self::assertSame(!str_contains($stored, 'I "like"') && str_ends_with($stored, $key === '_bcc_blog_sources' ? ']' : '}'), json_decode($stored) !== null, 'the case is what its name says');
         $this->post(600, self::OTHER, 'nobody here');
         $this->add('postmeta', ['meta_id' => 9, 'post_id' => 600, 'meta_key' => $key, 'meta_value' => $stored]);
 
@@ -1320,6 +1323,39 @@ final class PeepSoMemberEraserTest extends TestCase
 
         self::assertSame(Eraser::DONE, Eraser::run(Eraser::STEP_MENTIONS, self::MEMBER));
 
+        self::assertSame($before, $this->dump());
+    }
+
+    /**
+     * ⭐ When the replacement itself does not run, the answer is null ("failed", nothing written) and never
+     * a field with the author's words gone. Asked directly: the limit would stop the test's database too.
+     */
+    public function testAReplacementThatDidNotRunLosesNothing(): void
+    {
+        $replace = new \ReflectionMethod(Eraser::class, 'replaceInJson');
+        $pattern = (new \ReflectionMethod(Eraser::class, 'mentionPattern'))->invoke(null, self::MEMBER, 'Jane');
+        $stored  = '["my own words","@peepso_user_41(Jane)","mine"]';
+        self::assertSame('["my own words","Deleted member","mine"]', $replace->invoke(null, $pattern, $stored));
+
+        ini_set('pcre.jit', '0');
+        ini_set('pcre.backtrack_limit', '1');
+
+        self::assertNull($replace->invoke(null, $pattern, $stored));
+        self::assertNull($replace->invoke(null, $pattern, 'no JSON @peepso_user_41(Jane)'));
+    }
+
+    /** The same for the whole step. A name too long for a pattern stops every replacement. */
+    public function testAStepWhoseReplacementsDidNotRunSaysFailed(): void
+    {
+        $this->post(600, self::OTHER, 'hi @peepso_user_41(Jane)');
+        $this->add('postmeta', ['meta_id' => 9, 'post_id' => 600, 'meta_key' => '_bcc_blog_sources', 'meta_value' => '["@peepso_user_41(Jane)"]']);
+        $before = $this->dump();
+
+        set_error_handler(static fn (int $type, string $message): bool => str_contains($message, 'Compilation failed'));
+        $outcome = Eraser::run(Eraser::STEP_MENTIONS, self::MEMBER, str_repeat('Jane', 20000) . ')');
+        restore_error_handler();
+
+        self::assertSame(Eraser::FAILED, $outcome);
         self::assertSame($before, $this->dump());
     }
 

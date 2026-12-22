@@ -507,12 +507,20 @@ final class PeepSoMemberEraser
         if (!is_array($value)) {
             return preg_replace($pattern, self::DELETED_MEMBER, $json);
         }
-        $found = false;
-        $ok    = array_walk_recursive($value, static function (mixed &$text) use ($pattern, &$found): void {
-            $new   = is_string($text) ? preg_replace($pattern, self::DELETED_MEMBER, $text) : $text;
-            $found = $found || $new !== $text;
-            $text  = $new;
+        $found  = false;
+        $failed = false;
+        array_walk_recursive($value, static function (mixed &$text) use ($pattern, &$found, &$failed): void {
+            if (!is_string($text)) {
+                return;
+            }
+            $new    = preg_replace($pattern, self::DELETED_MEMBER, $text);
+            $failed = $failed || $new === null;
+            $found  = $found || $new !== $text;
+            $text   = $new;
         });
+        if ($failed) {
+            return null;
+        }
         if (!$found) {
             return $json;
         }
@@ -533,8 +541,10 @@ final class PeepSoMemberEraser
     {
         $whole = '';
         if (str_contains($displayName, ')')) {
-            // PeepSo stores a comment with HTML entities.
-            $forms = array_unique([$displayName, htmlspecialchars($displayName, ENT_QUOTES)]);
+            // PeepSo stores a comment with HTML entities. An article's extra fields are JSON, and those
+            // saved without wp_slash() lost their backslashes: an accent stands there as "u00eb".
+            $json  = substr((string) json_encode($displayName), 1, -1);
+            $forms = array_unique(array_filter([$displayName, htmlspecialchars($displayName, ENT_QUOTES), $json, stripslashes($json)]));
             $whole = '\((?-i:' . implode('|', array_map(static fn (string $form): string => preg_quote($form, '/'), $forms)) . ')\)|';
         }
 
