@@ -257,6 +257,18 @@ final class PeepSoMemberEraserTest extends TestCase
         self::assertSame([203, 202, 201, 200], $GLOBALS['__me_cleaned'], 'the stored copies of what changed, and no other');
     }
 
+    /** The write asks again whose it is and what it is, and does not rely on the list it is given. */
+    public function testHidingNeverTouchesAnothersPostOrACommunity(): void
+    {
+        $this->post(200, self::MEMBER, 'post');
+        $this->post(300, self::OTHER, 'post');
+        $this->post(500, self::MEMBER, 'community', 'peepso-group');
+
+        self::assertSame(1, Repo::hidePosts([200, 300, 500], self::MEMBER));
+
+        self::assertSame(['200'], array_map('strval', array_column($this->rows('posts', "post_status = 'trash'"), 'ID')));
+    }
+
     public function testManyPostsAreHiddenNewestFirstByCallingAgain(): void
     {
         for ($id = 1000; $id < 1201; $id++) {
@@ -1218,6 +1230,7 @@ final class PeepSoMemberEraserTest extends TestCase
             'known, coded twice in an article'     => ['@peepso_user_41(Tom &amp;amp; "J" (CEO) &amp;lt;Doe&amp;gt;) ok)', 'Deleted member ok)', 'Tom & "J" (CEO) <Doe>'],
             'the account holds the name coded, the text as typed' => ['@peepso_user_41(Tom & Jo (CEO) <Doe>) ok', 'Deleted member ok', 'Tom &amp; Jo (CEO) &lt;Doe&gt;'],
             'the account holds the name coded, the article twice' => ['@peepso_user_41(Tom &amp;amp; Jo (CEO) &amp;lt;Doe&amp;gt;) ok', 'Deleted member ok', 'Tom &amp; Jo (CEO) &lt;Doe&gt;'],
+            'the text holds the name exactly as the account does' => ['@peepso_user_41(Jo &hearts; (CEO) Doe) ok', 'Deleted member ok', 'Jo &hearts; (CEO) Doe'],
             'the name was changed since'           => ['@peepso_user_41(Jane (CEO) Doe)', 'Deleted member Doe)', 'Jane (CTO) Doe'],
             'other capitals are another name'      => ['@peepso_user_41(Jane (CEO) Doe)', 'Deleted member Doe)', 'Jane (CEO) DOE'],
             'the name is not known any more'       => ['@peepso_user_41(Jane (CEO) Doe)', 'Deleted member Doe)'],
