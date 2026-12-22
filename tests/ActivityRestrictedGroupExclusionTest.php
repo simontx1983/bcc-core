@@ -8,6 +8,7 @@ namespace BCC\Core\Feed\Tests\RestrictedGroups {
     use BCC\Core\Tests\Stubs\RenderingWpdb;
     use BCC\Core\Tests\Stubs\PageClassSqlSnapshot;
     use PHPUnit\Framework\Attributes\CoversClass;
+    use PHPUnit\Framework\Attributes\DataProvider;
     use PHPUnit\Framework\TestCase;
 
     require_once __DIR__ . '/Stubs/rendering-wpdb.php';
@@ -50,6 +51,9 @@ namespace BCC\Core\Feed\Tests\RestrictedGroups {
 
         // Per-post: a public row must exist AND no other row may, NULL included.
         private const PUBLIC_VIS_ALT = "(EXISTS (SELECT 1 FROM wp_postmeta nmv_pm WHERE nmv_pm.post_id = p.ID AND nmv_pm.meta_key = '_bcc_post_visibility' AND CAST(nmv_pm.meta_value AS BINARY) IN ('public_group','public_all')) AND NOT EXISTS (SELECT 1 FROM wp_postmeta nmv_pm_x WHERE nmv_pm_x.post_id = p.ID AND nmv_pm_x.meta_key = '_bcc_post_visibility' AND (nmv_pm_x.meta_value IS NULL OR CAST(nmv_pm_x.meta_value AS BINARY) NOT IN ('public_group','public_all'))))";
+
+        // A group with no posts row restricts, unless EVERY visibility row is public_all.
+        private const GROUP_EXISTS = "(NOT EXISTS (SELECT 1 FROM wp_postmeta gd_pm LEFT JOIN wp_posts gd_g ON gd_g.ID = CAST(gd_pm.meta_value AS UNSIGNED) AND gd_g.post_type = 'peepso-group' WHERE gd_pm.post_id = p.ID AND gd_pm.meta_key = 'peepso_group_id' AND gd_g.ID IS NULL) OR (EXISTS (SELECT 1 FROM wp_postmeta gdv_pm WHERE gdv_pm.post_id = p.ID AND gdv_pm.meta_key = '_bcc_post_visibility' AND CAST(gdv_pm.meta_value AS BINARY) IN ('public_all')) AND NOT EXISTS (SELECT 1 FROM wp_postmeta gdv_pm_x WHERE gdv_pm_x.post_id = p.ID AND gdv_pm_x.meta_key = '_bcc_post_visibility' AND (gdv_pm_x.meta_value IS NULL OR CAST(gdv_pm_x.meta_value AS BINARY) NOT IN ('public_all')))))";
 
         // ⚠ `a.act_repost_id` added for F-346. The golden SQL did its job:
         // widening COLUMNS changed the rendered query and these two tests
@@ -414,7 +418,7 @@ namespace BCC\Core\Feed\Tests\RestrictedGroups {
             );
 
             self::assertStringContainsString(
-                '(' . self::NO_GROUP_ALT . ' OR ' . self::MEMBER_ALT . ' OR ' . self::PUBLIC_VIS_ALT . ')',
+                '(' . self::NO_GROUP_ALT . ' OR ((' . self::MEMBER_ALT . ' OR ' . self::PUBLIC_VIS_ALT . ') AND ' . self::GROUP_EXISTS . '))',
                 $wpdb->lastSql
             );
         }
@@ -435,7 +439,7 @@ namespace BCC\Core\Feed\Tests\RestrictedGroups {
             );
 
             self::assertStringContainsString(
-                '(' . self::NO_GROUP_ALT . ' OR ' . self::PUBLIC_VIS_ALT . ')',
+                '(' . self::NO_GROUP_ALT . ' OR ((' . self::PUBLIC_VIS_ALT . ') AND ' . self::GROUP_EXISTS . '))',
                 $wpdb->lastSql
             );
             self::assertStringNotContainsString('mg_pm', $wpdb->lastSql);
@@ -475,7 +479,7 @@ namespace BCC\Core\Feed\Tests\RestrictedGroups {
                 PeepSoActivityRepository::GROUP_GATE_VIEWER_ACCESS, null
             );
 
-            self::assertStringContainsString('OR (EXISTS (SELECT 1 FROM wp_postmeta nmv_pm', $wpdb->lastSql);
+            self::assertStringContainsString('OR (((EXISTS (SELECT 1 FROM wp_postmeta nmv_pm', $wpdb->lastSql);
             self::assertStringNotContainsString('nmv_pm.meta_value IS NULL', $wpdb->lastSql);
             self::assertStringNotContainsString('LEFT JOIN wp_postmeta nmv_pm', $wpdb->lastSql);
         }
@@ -557,6 +561,55 @@ namespace BCC\Core\Feed\Tests\RestrictedGroups {
          * render into the visibility IN list and vice versa, which the
          * rendering double catches as a mismatch.
          */
+
+        // ── A group that no longer exists ───────────────────────────────
+
+        /**
+         * The whole tail of the viewer-access statement, so the order of the
+         * clauses and of the values bound into them is pinned with it. The
+         * deny list is empty here on purpose: a missing group is on no list.
+         */
+        public function testViewerAccessRequiresTheGroupToExist(): void
+        {
+            $wpdb = $this->installWpdb();
+
+            PeepSoActivityRepository::getActivities(
+                [42], ['blog'], null, null, 11, null, null, null, null, null, null, null, null, [],
+                PeepSoActivityRepository::GROUP_GATE_VIEWER_ACCESS, [3, 4]
+            );
+
+            self::assertStringEndsWith(
+                ' AND (' . self::NO_GROUP_ALT . ' OR ((' . self::MEMBER_ALT . ' OR ' . self::PUBLIC_VIS_ALT . ')'
+                    . ' AND ' . self::GROUP_EXISTS . '))' . self::TAIL . '11',
+                trim($wpdb->lastSql)
+            );
+        }
+
+        /** @return iterable<string, array{0: list<mixed>}> */
+        public static function readsThatDoNotAskForTheGroup(): iterable
+        {
+            $viewer = PeepSoActivityRepository::GROUP_GATE_VIEWER_ACCESS;
+            $author = PeepSoActivityRepository::GROUP_GATE_AUTHOR_SCOPED;
+            $base   = [[42], ['blog'], null, null, 11, null, null];
+
+            yield 'the default read'                    => [$base];
+            yield 'the author reading their own'        => [[...$base, null, null, null, null, null, null, [], $author, null, 42]];
+            yield 'viewer access refused without a list' => [[...$base, null, null, null, null, null, null, null, $viewer]];
+            yield 'one group\'s feed'                    => [[...$base, 9, null, null, null, null, null, [], $viewer]];
+        }
+
+        /** @param list<mixed> $args */
+        #[DataProvider('readsThatDoNotAskForTheGroup')]
+        public function testNoOtherReadAsksWhetherTheGroupExists(array $args): void
+        {
+            $wpdb = $this->installWpdb();
+
+            PeepSoActivityRepository::getActivities(...$args);
+
+            self::assertStringContainsString('FROM wp_peepso_activities a', $wpdb->lastSql, 'control: the read ran');
+            self::assertStringNotContainsString('gd_pm', $wpdb->lastSql);
+            self::assertStringNotContainsString('gdv_pm', $wpdb->lastSql);
+        }
 
         // ── AUTHOR_SCOPED must PROVE itself ─────────────────────────────
 

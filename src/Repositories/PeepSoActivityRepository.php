@@ -331,7 +331,7 @@ final class PeepSoActivityRepository
      * @param ?string $hallFeed Ranked-Hall channel selector for the GROUP-SCOPED path only (Rank Phase 7, §21.3). Only applies when `$onlyForGroupId !== null`; ignored (no-op) on every global path. 'ranked' → INNER JOIN on `_bcc_ranked_feed = '1'` post-meta so ONLY ranked-channel posts surface. 'main' → LEFT JOIN + IS NULL anti-join so ranked-channel posts are EXCLUDED from the group's main feed. null = no channel filter (legacy callers unchanged). bcc-trust's FeedRankingService passes 'ranked'/'main' for /groups/{id}/feed; the write-side gate (Journeyman+ AND Neutral+ AND Hall member) lives in bcc-trust — bcc-core stays unaware of the policy, same coupling-avoidance pattern as the exclusion channels above.
      * @param int|null $onlyForPageId           null = no page filter; positive int = only activities whose backing wp_post carries {@see self::PAGE_TARGET_META} post-meta matching this page; non-positive = no posts (returns []). Used by /bcc/v1/pages/{id}/feed. INNER JOIN on the marker alone: the author's current standing is deliberately not consulted here. Pure narrowing — the global-feed visibility gate below still applies, since this path leaves `$onlyForGroupId` null.
      * @param list<int>|null $restrictedGroupIds ENFORCED group exclusion — drops any activity whose backing wp_post is in one of these PeepSo groups. null = no list supplied; [] = supplied and empty ("restricted from nothing"); the two are NOT interchangeable, see `$groupGateMode`. ⚠ Deliberately NOT the same thing as `$excludedGroupIds` above, which is INERT: that one is a no-op kept for caller compatibility, so an exclusion passed there filters NOTHING. Use THIS param when a read must actually hide group content — the profile Blog tab (`/users/{handle}/blog`) passes the viewer's restricted-group list so a blog written inside a group the viewer may not see cannot surface on a public profile. Enforced as a per-post `NOT EXISTS` subquery, NOT a join: a post carrying two `peepso_group_id` rows (one restricted, one allowed) is DROPPED, where a join plus `NOT IN` would have let the allowed row satisfy the predicate and `SELECT DISTINCT` would have collapsed it back in. A post in no group always survives. Ids are de-duplicated and integer-cast before binding. Capped at {@see self::RESTRICTED_GROUP_IDS_MAX} — a longer list is REFUSED and the global gate kept, never silently truncated. bcc-core stays unaware of WHY a group is restricted — bcc-trust computes the list, same coupling-avoidance pattern as `$excludedAuthorIds`.
-     * @param string|null $groupGateMode Which group-visibility rule this read wants, in place of the global-feed `public_all` gate. null (DEFAULT, every pre-existing caller) = unchanged: a group-tagged post reaches a non-group-scoped read only when it carries `_bcc_post_visibility = 'public_all'`. {@see self::GROUP_GATE_VIEWER_ACCESS} = "can the viewer see the group", for reading SOMEONE ELSE's profile Blog tab — HONOURED ONLY when `$restrictedGroupIds` is non-null and within the cap, so a caller whose lookup degraded and passed nothing keeps the stricter gate instead of leaking; it also applies the members_only parity clause, which needs `$viewerMemberGroupIds`. {@see self::GROUP_GATE_AUTHOR_SCOPED} = the author reading their OWN rows, where no deny list is required or consulted because every row the query can return is already theirs (and stays visible to them after they leave the group). ⚠ AUTHOR_SCOPED is PROVEN, not trusted: it is honoured only when `$authorIds` is exactly one id and it equals `$viewerId`, so passing the mode on a site-wide read relaxes nothing. ⚠ An unrecognised value relaxes NOTHING — this is deliberately not a boolean, because a boolean allowed `[]` to drop the gate and `[]` is also what a failed membership lookup produces. Ignored when `$onlyForGroupId !== null`, which has its own gate.
+     * @param string|null $groupGateMode Which group-visibility rule this read wants, in place of the global-feed `public_all` gate. null (DEFAULT, every pre-existing caller) = unchanged: a group-tagged post reaches a non-group-scoped read only when it carries `_bcc_post_visibility = 'public_all'`. {@see self::GROUP_GATE_VIEWER_ACCESS} = "can the viewer see the group", for reading SOMEONE ELSE's profile Blog tab — HONOURED ONLY when `$restrictedGroupIds` is non-null and within the cap, so a caller whose lookup degraded and passed nothing keeps the stricter gate instead of leaking; it also applies the members_only parity clause, which needs `$viewerMemberGroupIds`. It also drops a post tagged with a group that no longer exists, unless every visibility row of the post is `public_all`. {@see self::GROUP_GATE_AUTHOR_SCOPED} = the author reading their OWN rows, where no deny list is required or consulted because every row the query can return is already theirs (and stays visible to them after they leave the group). ⚠ AUTHOR_SCOPED is PROVEN, not trusted: it is honoured only when `$authorIds` is exactly one id and it equals `$viewerId`, so passing the mode on a site-wide read relaxes nothing. ⚠ An unrecognised value relaxes NOTHING — this is deliberately not a boolean, because a boolean allowed `[]` to drop the gate and `[]` is also what a failed membership lookup produces. Ignored when `$onlyForGroupId !== null`, which has its own gate.
      * @param int $viewerId The viewer this read is for. Required to make {@see self::GROUP_GATE_AUTHOR_SCOPED} stick: that mode is honoured ONLY when `$authorIds` is exactly one id AND it equals this viewer, so the repository proves the read really is confined to the viewer's own rows instead of trusting a mode string. 0 (default) means "no viewer asserted", which makes AUTHOR_SCOPED a no-op. Not used by any other mode.
      * @param list<int>|null $viewerMemberGroupIds The groups the viewer BELONGS to. Only read on the {@see self::GROUP_GATE_VIEWER_ACCESS} path, where it carries the members_only parity rule: a post in one of these groups is visible at ANY visibility, while a post in a group the viewer merely can SEE (an open group they have not joined) is visible only at `public_group` / `public_all` — matching what the group feed already does for a non-member. Absent visibility meta counts as members_only and is therefore hidden from a non-member. null/[] = treat the viewer as a member of nothing, which is correct for an anonymous reader. Bounded by {@see self::RESTRICTED_GROUP_IDS_MAX}; over the bound the membership clause is dropped, which costs a member sight of their own groups' members_only posts and leaks nothing.
      * @param list<int>|null $viewerFriendIds The authors the VIEWER is a friend of, for the level-30 branch of `$enforcePostVisibility`. ⚠ bcc-core deliberately does NOT discover this itself: friendship lives in `peepso_user_friends`, a table owned by the OPTIONAL peepso-friends plugin, and joining it would make the main feed query depend on an add-on that may not be installed - a missing table turns the most important read in the product into a SQL error. bcc-trust computes the list (it already wraps `PeepSoFriendsModel` behind `PeepSoFriendGate`) and passes it, exactly the coupling-avoidance pattern `$excludedAuthorIds`, `$excludedActIds` and `$restrictedGroupIds` already use - bcc-core stays unaware of what a "friend" is and only applies the rule. null/[] = the viewer is a friend of nobody, which is correct for an anonymous reader and makes every level-30 post invisible except the viewer's own. Ids are de-duplicated and integer-cast. Capped at {@see self::VIEWER_FRIEND_IDS_MAX}, and over the cap treated as EMPTY (deny), never truncated.
@@ -872,6 +872,8 @@ final class PeepSoActivityRepository
         //   3. the post is public_group or public_all         → the two
         //      values that are not member-private
         //
+        // (2) and (3) also need the post's groups to exist, below.
+        //
         // Absent visibility meta deliberately fails (3): absent means
         // members_only, which is the same INNER-JOIN-not-LEFT-JOIN
         // invariant the group feed relies on.
@@ -898,12 +900,11 @@ final class PeepSoActivityRepository
                 }
             }
 
-            $alternatives = [
-                'NOT EXISTS (SELECT 1 FROM ' . $wpdb->postmeta . ' mg_abs'
-                    . ' WHERE mg_abs.post_id = p.ID'
-                    . ' AND mg_abs.meta_key = \'peepso_group_id\')',
-            ];
+            $inNoGroup = 'NOT EXISTS (SELECT 1 FROM ' . $wpdb->postmeta . ' mg_abs'
+                . ' WHERE mg_abs.post_id = p.ID'
+                . ' AND mg_abs.meta_key = \'peepso_group_id\')';
 
+            $alternatives = [];
             if ($memberGroupsClean !== []) {
                 $mgPlaceholders = implode(',', array_fill(0, count($memberGroupsClean), '%s'));
                 $alternatives[] = 'EXISTS (SELECT 1 FROM ' . $wpdb->postmeta . ' mg_pm'
@@ -928,14 +929,45 @@ final class PeepSoActivityRepository
             );
             $alternatives[] = $nonMember['where'];
 
-            $where[] = '(' . implode(' OR ', $alternatives) . ')';
+            // A group that no longer EXISTS restricts like a closed one. The
+            // deny list can only name groups that still have a posts row, so
+            // it says nothing about a post tagged with one that was deleted.
+            // The group's own rule already answers "no such group" there
+            // (bcc-trust's GroupContextResolver), so the list agrees with it.
+            //
+            // Per post, as the deny list is: one missing group is enough. The
+            // exception is a post its author shared with everyone, read as
+            // everywhere else (EVERY visibility row is public_all), because
+            // that sharing never depended on the group. A trashed or draft
+            // group still has its row and is judged by the deny list.
+            $sharedWithAll = \BCC\Core\Feed\GroupSyndicationGate::everyRowIn(
+                $wpdb->postmeta,
+                'p',
+                'gdv_pm',
+                \BCC\Core\Feed\GroupSyndicationGate::META_VISIBILITY,
+                [\BCC\Core\Feed\GroupSyndicationGate::VISIBILITY_GLOBAL]
+            );
+            $groupExists = 'NOT EXISTS (SELECT 1 FROM ' . $wpdb->postmeta . ' gd_pm'
+                . ' LEFT JOIN ' . $wpdb->posts . ' gd_g'
+                . ' ON gd_g.ID = CAST(gd_pm.meta_value AS UNSIGNED)'
+                . ' AND gd_g.post_type = \'peepso-group\''
+                . ' WHERE gd_pm.post_id = p.ID'
+                . ' AND gd_pm.meta_key = \'peepso_group_id\''
+                . ' AND gd_g.ID IS NULL)';
 
-            // Params in clause order: member ids, then the visibility values
-            // twice — once for the positive EXISTS, once for the negative.
+            // Nested, not a clause of its own: a post in no group has no
+            // missing group, so only group posts that qualified pay for it.
+            $where[] = '(' . $inNoGroup
+                . ' OR ((' . implode(' OR ', $alternatives) . ')'
+                . ' AND (' . $groupExists . ' OR ' . $sharedWithAll['where'] . ')))';
+
+            // Params in clause order: member ids, the non-member visibility
+            // values twice (the positive EXISTS, then the negative), then
+            // the shared-with-everyone value twice.
             foreach ($memberGroupsClean as $mgid) {
                 $params[] = (string) $mgid;
             }
-            foreach ($nonMember['params'] as $param) {
+            foreach ([...$nonMember['params'], ...$sharedWithAll['params']] as $param) {
                 $params[] = $param;
             }
         }
