@@ -142,6 +142,8 @@ final class PeepSoMemberEraserTest extends TestCase
             'a negative id'                    => [-41, false, Eraser::STEP_POSTS],
             'a member who still has an account' => [self::OTHER, false, Eraser::STEP_OWN_ROWS],
             'an account lookup that failed'    => [self::MEMBER, true, Eraser::STEP_MESSAGES],
+            'hiding a member who still has an account' => [self::THIRD, false, Eraser::STEP_HIDE],
+            'hiding, and a lookup that failed' => [self::MEMBER, true, Eraser::STEP_HIDE],
             'mentions of a member who still has an account' => [self::OTHER, false, Eraser::STEP_MENTIONS],
             'mentions, and a lookup that failed'            => [self::MEMBER, true, Eraser::STEP_MENTIONS],
             'exports, and a lookup that failed'             => [self::MEMBER, true, Eraser::STEP_EXPORTS],
@@ -157,6 +159,7 @@ final class PeepSoMemberEraserTest extends TestCase
         $this->message(102, self::MEMBER, 100, 'member');
         $this->add('peepso_likes', ['like_user_id' => self::OTHER]);
         $this->post(200, self::THIRD, '@peepso_user_41(Gone) and @peepso_user_42(Here)');
+        $this->post(201, self::MEMBER, 'member');
         $this->export(self::MEMBER);
         $this->add('peepso_gdpr_request_data', ['request_user_id' => self::MEMBER]);
         $before = $this->dump();
@@ -183,6 +186,8 @@ final class PeepSoMemberEraserTest extends TestCase
         $before = $this->dump();
 
         self::assertSame([], Repo::postIdsBy(0, [Repo::TYPE_MESSAGE, Repo::TYPE_POST], 9));
+        self::assertSame([], Repo::visiblePostIdsBy(0, 9));
+        self::assertSame(0, Repo::hidePosts([200], 0));
         self::assertSame([], Repo::activitiesOf([200], 0));
         self::assertSame([], Repo::plainRepostsOf([0], 9));
         self::assertSame([], Repo::threadsOf(0, 9));
@@ -206,6 +211,7 @@ final class PeepSoMemberEraserTest extends TestCase
         self::assertCount(1, (array) Repo::textsThatMayMention('posts', 10, 0, 9), 'there is one to find');
         self::assertFalse(Repo::replaceTexts('posts', 0, ['post_content' => ''], ['post_content' => 'x']));
         foreach ([[], [0], [-1]] as $none) {
+            self::assertSame(0, Repo::hidePosts($none, self::OTHER));
             self::assertSame(0, Repo::blankActivities($none));
             self::assertSame(0, Repo::deleteActivities($none));
             self::assertSame(0, Repo::deletePostMeta($none));
@@ -220,6 +226,71 @@ final class PeepSoMemberEraserTest extends TestCase
         }
 
         self::assertSame($before, $this->dump());
+    }
+
+    // ── Out of sight ─────────────────────────────────────────────────────
+
+    /** Whatever its status was: a draft and a post waiting for approval can be seen by someone too. */
+    public function testEverythingTheyWroteIsHiddenAndNothingElseChanges(): void
+    {
+        $this->post(200, self::MEMBER, 'post');
+        $this->post(201, self::MEMBER, 'comment', Repo::TYPE_COMMENT);
+        $this->post(202, self::MEMBER, 'draft', Repo::TYPE_POST, 'draft');
+        $this->post(203, self::MEMBER, 'waiting', Repo::TYPE_POST, 'pending');
+        $this->post(204, self::MEMBER, 'own delete', Repo::TYPE_POST, 'trash');
+        $this->post(300, self::OTHER, 'post');
+        $this->post(301, self::THIRD, 'comment', Repo::TYPE_COMMENT);
+        $this->message(400, self::MEMBER, 0, 'message');
+        $this->post(500, self::MEMBER, 'community', 'peepso-group');
+        $this->post(501, self::MEMBER, 'page', 'peepso-page');
+        $before = $this->dump();
+
+        self::assertSame(Eraser::DONE, Eraser::run(Eraser::STEP_HIDE, self::MEMBER));
+
+        foreach ($before['posts'] as &$row) {
+            if ((int) $row['ID'] < 300) {
+                $row['post_status'] = 'trash';
+            }
+        }
+        unset($row);
+        self::assertSame($before, $this->dump());
+        self::assertSame([203, 202, 201, 200], $GLOBALS['__me_cleaned'], 'the stored copies of what changed, and no other');
+    }
+
+    /** The write asks again whose it is and what it is, and does not rely on the list it is given. */
+    public function testHidingNeverTouchesAnothersPostOrACommunity(): void
+    {
+        $this->post(200, self::MEMBER, 'post');
+        $this->post(300, self::OTHER, 'post');
+        $this->post(500, self::MEMBER, 'community', 'peepso-group');
+
+        self::assertSame(1, Repo::hidePosts([200, 300, 500], self::MEMBER));
+
+        self::assertSame(['200'], array_map('strval', array_column($this->rows('posts', "post_status = 'trash'"), 'ID')));
+    }
+
+    public function testManyPostsAreHiddenNewestFirstByCallingAgain(): void
+    {
+        for ($id = 1000; $id < 1201; $id++) {
+            $this->post($id, self::MEMBER, 'post');
+        }
+
+        self::assertSame(Eraser::MORE, Eraser::run(Eraser::STEP_HIDE, self::MEMBER));
+        self::assertSame(['1000'], array_map('strval', array_column($this->rows('posts', "post_status <> 'trash'"), 'ID')));
+        self::assertSame(Eraser::DONE, Eraser::run(Eraser::STEP_HIDE, self::MEMBER));
+        self::assertSame([], $this->rows('posts', "post_status <> 'trash'"));
+    }
+
+    /** Hiding is only the first step: the posts step still finds and removes all of it. */
+    public function testHiddenPostsAreStillErased(): void
+    {
+        self::assertSame(Eraser::STEP_HIDE, Eraser::STEPS[0]);
+        $this->fullMember();
+
+        self::assertSame(Eraser::DONE, Eraser::run(Eraser::STEP_HIDE, self::MEMBER));
+        self::assertSame(Eraser::DONE, Eraser::run(Eraser::STEP_POSTS, self::MEMBER));
+
+        self::assertSame([], $this->rows('posts', 'post_author = ' . self::MEMBER . " AND post_type IN ('peepso-post', 'peepso-comment')"));
     }
 
     // ── Private messages ─────────────────────────────────────────────────
@@ -1047,6 +1118,8 @@ final class PeepSoMemberEraserTest extends TestCase
     public static function failures(): array
     {
         return [
+            'hide: the read'               => [Eraser::STEP_HIDE, '/^SELECT ID AS id/'],
+            'hide: the status'             => [Eraser::STEP_HIDE, '/^UPDATE \S*posts/'],
             'threads: the read'            => [Eraser::STEP_THREADS, '/^SELECT mpart_key/'],
             'threads: who else is there'   => [Eraser::STEP_THREADS, '/^SELECT DISTINCT mp\./'],
             'threads: taking the member out' => [Eraser::STEP_THREADS, '/^UPDATE \S*participants/'],
@@ -1153,6 +1226,11 @@ final class PeepSoMemberEraserTest extends TestCase
             'a name with brackets, known'          => ['@peepso_user_41(Jane (CEO) Doe) Doe)', 'Deleted member Doe)', 'Jane (CEO) Doe'],
             'known, stored as it was typed'        => ['@peepso_user_41(Jane "J" (CEO) O\'Doe) ok', 'Deleted member ok', 'Jane "J" (CEO) O\'Doe'],
             'known, stored with entities'          => ['@peepso_user_41(Jane &quot;J&quot; (CEO) O&#039;Doe) ok', 'Deleted member ok', 'Jane "J" (CEO) O\'Doe'],
+            'known, coded once, quotes as typed'   => ['@peepso_user_41(Tom &amp; "J" (CEO) &lt;Doe&gt;) ok', 'Deleted member ok', 'Tom & "J" (CEO) <Doe>'],
+            'known, coded twice in an article'     => ['@peepso_user_41(Tom &amp;amp; "J" (CEO) &amp;lt;Doe&amp;gt;) ok)', 'Deleted member ok)', 'Tom & "J" (CEO) <Doe>'],
+            'the account holds the name coded, the text as typed' => ['@peepso_user_41(Tom & Jo (CEO) <Doe>) ok', 'Deleted member ok', 'Tom &amp; Jo (CEO) &lt;Doe&gt;'],
+            'the account holds the name coded, the article twice' => ['@peepso_user_41(Tom &amp;amp; Jo (CEO) &amp;lt;Doe&amp;gt;) ok', 'Deleted member ok', 'Tom &amp; Jo (CEO) &lt;Doe&gt;'],
+            'the text holds the name exactly as the account does' => ['@peepso_user_41(Jo &hearts; (CEO) Doe) ok', 'Deleted member ok', 'Jo &hearts; (CEO) Doe'],
             'the name was changed since'           => ['@peepso_user_41(Jane (CEO) Doe)', 'Deleted member Doe)', 'Jane (CTO) Doe'],
             'other capitals are another name'      => ['@peepso_user_41(Jane (CEO) Doe)', 'Deleted member Doe)', 'Jane (CEO) DOE'],
             'the name is not known any more'       => ['@peepso_user_41(Jane (CEO) Doe)', 'Deleted member Doe)'],

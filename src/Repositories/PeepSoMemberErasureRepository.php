@@ -45,6 +45,9 @@ final class PeepSoMemberErasureRepository
     /** PeepSo's own spelling: the column is too short for the last letter. */
     public const TYPE_NOTICE  = 'peepso-message-notic';
 
+    /** What a member's own delete gives a post or comment. */
+    private const STATUS_HIDDEN = 'trash';
+
     public const GROUPS = 'groups';
     public const PAGES  = 'pages';
 
@@ -197,6 +200,50 @@ final class PeepSoMemberErasureRepository
               ORDER BY ID DESC LIMIT %d',
             $userId,
             ...[...$types, max(1, $limit)]
+        ));
+    }
+
+    /**
+     * Their posts and comments that are not hidden yet, drafts and posts waiting for approval too.
+     *
+     * @return list<int>|null
+     */
+    public static function visiblePostIdsBy(int $userId, int $limit): ?array
+    {
+        if ($userId <= 0) {
+            return [];
+        }
+        global $wpdb;
+
+        return self::ids($wpdb->prepare(
+            "SELECT ID AS id FROM {$wpdb->posts}
+              WHERE post_author = %d AND post_type IN (%s, %s) AND post_status <> %s
+              ORDER BY ID DESC LIMIT %d",
+            $userId,
+            self::TYPE_POST,
+            self::TYPE_COMMENT,
+            self::STATUS_HIDDEN,
+            max(1, $limit)
+        ));
+    }
+
+    /**
+     * Hide these posts. The author is asked again, so only this member's can change.
+     *
+     * @param list<int> $postIds
+     */
+    public static function hidePosts(array $postIds, int $userId): int|false
+    {
+        $postIds = self::positive($postIds);
+        if ($postIds === [] || $userId <= 0) {
+            return 0;
+        }
+        global $wpdb;
+
+        return self::write($wpdb->prepare(
+            "UPDATE {$wpdb->posts} SET post_status = %s
+              WHERE ID IN (" . self::marks($postIds) . ') AND post_author = %d AND post_type IN (%s, %s)',
+            ...[self::STATUS_HIDDEN, ...$postIds, $userId, self::TYPE_POST, self::TYPE_COMMENT]
         ));
     }
 
