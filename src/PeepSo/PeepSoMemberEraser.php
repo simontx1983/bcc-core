@@ -16,7 +16,8 @@
  *  - a private message as an EMPTY row of author 0, for as long as someone is left in the thread.
  *    When the last participant with an account goes, the whole thread goes, with what people wrote
  *    who left it earlier and still have an account;
- *  - other members' comments and quotes;
+ *  - other members' comments and quotes. A mention of the member in them becomes "Deleted member"; a
+ *    name or handle that somebody typed by hand stays, because nothing says whom it means;
  *  - the member's communities and pages, without an owner, and the albums in them, also one this
  *    member made: PeepSo stores the community as its owner and does not say who typed its name;
  *  - the member's bare number where it says nothing by itself: `act_owner_id` and the automatic
@@ -41,6 +42,7 @@ declare(strict_types=1);
 
 namespace BCC\Core\PeepSo;
 
+use BCC\Core\Media\MemberFileRemover;
 use BCC\Core\Media\MemberFolders;
 use BCC\Core\Repositories\PeepSoMemberErasureRepository;
 
@@ -62,6 +64,8 @@ final class PeepSoMemberEraser
     public const STEP_PHOTOS      = 'photos';
     public const STEP_MEMBERSHIPS = 'memberships';
     public const STEP_OWN_ROWS    = 'own_rows';
+    public const STEP_MENTIONS    = 'mentions';
+    public const STEP_EXPORTS     = 'exports';
 
     /** In this order. */
     public const STEPS = [
@@ -72,7 +76,12 @@ final class PeepSoMemberEraser
         self::STEP_PHOTOS,
         self::STEP_MEMBERSHIPS,
         self::STEP_OWN_ROWS,
+        self::STEP_MENTIONS,
+        self::STEP_EXPORTS,
     ];
+
+    /** What a mention becomes. No "@" in front: in an article that would become a link to a profile. */
+    public const DELETED_MEMBER = 'Deleted member';
 
     /** Rows per call where one statement handles them all. */
     private const BATCH = 200;
@@ -85,9 +94,12 @@ final class PeepSoMemberEraser
     /**
      * Do one batch of one step.
      *
+     * @param string $displayName the name the member had, for the mentions step only. It can only be read
+     *                            while the account exists, so the caller passes it in if it still has it
+     *                            ({@see mentionPattern()} says what it is for)
      * @return self::DONE|self::MORE|self::FAILED|self::REFUSED
      */
-    public static function run(string $step, int $userId): string
+    public static function run(string $step, int $userId, string $displayName = ''): string
     {
         // The account must be PROVEN gone; a lookup that failed is not proof.
         if ($userId <= 0 || !in_array($step, self::STEPS, true) || !MemberFolders::isGone($userId)) {
@@ -101,6 +113,8 @@ final class PeepSoMemberEraser
             self::STEP_POSTS       => self::erasePosts($userId),
             self::STEP_PHOTOS      => self::erasePhotos($userId),
             self::STEP_MEMBERSHIPS => self::eraseMemberships($userId),
+            self::STEP_MENTIONS    => self::replaceMentions($userId, $displayName),
+            self::STEP_EXPORTS     => self::eraseExports($userId),
             default                => self::eraseOwnRows($userId),
         };
     }
@@ -426,5 +440,92 @@ final class PeepSoMemberEraser
         }
 
         return $ok ? self::DONE : self::FAILED;
+    }
+
+    /**
+     * Mentions in what OTHER members wrote. Only the mention changes, never another character of theirs.
+     *
+     * Not through wp_update_post(): that would filter the text, change its edit date and notify people.
+     * A text that fails does not keep the others from being done, and is found again by the next run.
+     *
+     * @return self::DONE|self::MORE|self::FAILED
+     */
+    private static function replaceMentions(int $userId, string $displayName): string
+    {
+        $pattern = self::mentionPattern($userId, $displayName);
+        $failed  = false;
+        $changed = 0;
+        foreach (array_keys(PeepSoMemberErasureRepository::TEXTS) as $table) {
+            $after = 0;
+            do {
+                $rows = PeepSoMemberErasureRepository::textsThatMayMention($table, $userId, $after, self::BATCH);
+                if ($rows === null) {
+                    $failed = true;
+                    break;
+                }
+                foreach ($rows as $row) {
+                    $after = $row['id'];
+                    $new   = [];
+                    foreach ($row['texts'] as $column => $text) {
+                        $replaced = preg_replace($pattern, self::DELETED_MEMBER, $text);
+                        if ($replaced === null) {
+                            $failed = true;
+                        } elseif ($replaced !== $text) {
+                            $new[$column] = $replaced;
+                        }
+                    }
+                    if ($new === []) {
+                        continue; // Another member's number that looks alike.
+                    }
+                    $changed++;
+                    $failed = !PeepSoMemberErasureRepository::replaceTexts($table, $row['id'], $row['texts'], $new) || $failed;
+                    if ($table === PeepSoMemberErasureRepository::TEXTS_OF_POSTS) {
+                        clean_post_cache($row['id']);
+                    }
+                }
+            } while (count($rows) === self::BATCH && $changed < self::BATCH);
+
+            if ($changed >= self::BATCH) {
+                return $failed ? self::FAILED : self::MORE;
+            }
+        }
+
+        return $failed ? self::FAILED : self::DONE;
+    }
+
+    /**
+     * A mention is stored as `@peepso_user_<id>(<name>)`. The pattern is the one of PeepSo's
+     * classes/tags.php and bcc-trust's MentionExtractor, for this one number.
+     *
+     * Both end the name at the first ")", so of "Jane (CEO) Doe" the last part would stay in the text.
+     * When the name is known and stands there EXACTLY, all of it goes. Otherwise the rest stays: what
+     * follows could be the author's own words.
+     */
+    private static function mentionPattern(int $userId, string $displayName): string
+    {
+        $whole = '';
+        if (str_contains($displayName, ')')) {
+            // PeepSo stores a comment with HTML entities.
+            $forms = array_unique([$displayName, htmlspecialchars($displayName, ENT_QUOTES)]);
+            $whole = '\((?-i:' . implode('|', array_map(static fn (string $form): string => preg_quote($form, '/'), $forms)) . ')\)|';
+        }
+
+        return '/@peepso_user_[a-z]*0*' . $userId . '(?!\d)(?:' . $whole . '\([^)]+\))?/i';
+    }
+
+    /**
+     * PeepSo's data-export files. The requests go first (own rows does this too): PeepSo's job runs every
+     * few minutes and would write a new export for one that is still open.
+     *
+     * @return self::DONE|self::FAILED
+     */
+    private static function eraseExports(int $userId): string
+    {
+        if (PeepSoMemberErasureRepository::deleteOwnRows('peepso_gdpr_request_data', 'request_user_id', $userId) === false) {
+            return self::FAILED;
+        }
+        $status = MemberFolders::removeExportsFor($userId)['status'];
+
+        return in_array($status, [MemberFileRemover::REMOVED, MemberFileRemover::MISSING], true) ? self::DONE : self::FAILED;
     }
 }
