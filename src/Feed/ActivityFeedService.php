@@ -133,10 +133,11 @@ final class ActivityFeedService
      * @param list<int>|null $onlyForGroupIds F-416, read ONLY on {@see self::SCOPE_GROUPS}: the groups the viewer is an active member of, as the caller already resolved them. null = read them here ({@see resolveViewerMemberGroupIds()}). `[]` = a member of nothing → an empty page, no query. Forwarded to {@see PeepSoActivityRepository::getActivities()}, which reads the posts of those groups as a MEMBER (members_only included, no public_all gate). Ignored on every other scope and alongside `$onlyForGroupId`.
      * @param list<int>|null $softExcludedAuthorIds Authors dropped except inside `$softExclusionExemptGroupIds` (the shadow-limit channel for "My Groups"; see the repository). Hard exclusions stay in `$excludedAuthorIds`.
      * @param list<int>|null $softExclusionExemptGroupIds Groups whose posts are exempt from `$softExcludedAuthorIds`.
+     * @param list<int>|null $onlyModuleIds Module ALLOWLIST, for a feed of one kind (the Articles list passes the blog module). null (the default, and every pre-existing caller) = unchanged. `[]` = no rows, no query. It can only NARROW: it is intersected with the scope's own module filter, and the repository cuts every list down to the public feed's modules. Applied in the WHERE, so pages stay full and the cursor stays honest. bcc-core decides nothing about which kinds a surface shows. ⚠ Appended LAST: a caller must probe for it before passing it by name, because an older bcc-core would fatal on an unknown named parameter.
      * @return array{items: list<array<string, mixed>>, pagination: array{next_cursor: ?string, has_more: bool}}
      * @throws ActivityReadFailedException only when built with `$throwOnReadFailure`
      */
-    public function getFeed(int $viewerId, string $scope, ?string $cursor = null, int $limit = 20, ?array $excludedAuthorIds = null, ?array $excludedActIds = null, ?int $onlyForGroupId = null, ?array $excludedGroupIds = null, ?array $groupVisibilityIn = null, ?string $hashtag = null, ?string $hallFeed = null, ?array $viewerFriendIds = null, bool $enforcePostVisibility = false, ?array $onlyForGroupIds = null, ?array $softExcludedAuthorIds = null, ?array $softExclusionExemptGroupIds = null): array
+    public function getFeed(int $viewerId, string $scope, ?string $cursor = null, int $limit = 20, ?array $excludedAuthorIds = null, ?array $excludedActIds = null, ?int $onlyForGroupId = null, ?array $excludedGroupIds = null, ?array $groupVisibilityIn = null, ?string $hashtag = null, ?string $hallFeed = null, ?array $viewerFriendIds = null, bool $enforcePostVisibility = false, ?array $onlyForGroupIds = null, ?array $softExcludedAuthorIds = null, ?array $softExclusionExemptGroupIds = null, ?array $onlyModuleIds = null): array
     {
         if (!in_array($scope, self::VALID_SCOPES, true)) {
             $scope = self::SCOPE_FOR_YOU;
@@ -169,6 +170,7 @@ final class ActivityFeedService
             $authorIds = $this->resolveAuthorFilter($viewerId, $scope);
             $moduleIds = self::resolveModuleFilter($scope);
         }
+        $moduleIds = self::narrowModules($moduleIds, $onlyModuleIds);
 
         // Over-fetch by 1 to detect has_more without a separate count query.
         $rows = PeepSoActivityRepository::getActivities(
@@ -657,6 +659,27 @@ final class ActivityFeedService
             return ['signal'];
         }
         return null;
+    }
+
+    /**
+     * The scope's own module filter, narrowed to the caller's list. A caller
+     * list never replaces the scope's, so it cannot widen a scope: the two
+     * are intersected, and an empty result is "no rows".
+     *
+     * @param list<string>|null $scopeModules null = every public module
+     * @param list<int>|null $onlyModuleIds   null = the caller asked for nothing narrower
+     * @return list<int|string>|null
+     */
+    private static function narrowModules(?array $scopeModules, ?array $onlyModuleIds): ?array
+    {
+        if ($onlyModuleIds === null || $scopeModules === null) {
+            return $onlyModuleIds ?? $scopeModules;
+        }
+
+        return array_values(array_intersect(
+            FeedItemNormalizer::moduleIdsFor($scopeModules),
+            FeedItemNormalizer::moduleIdsFor($onlyModuleIds)
+        ));
     }
 
     /**
