@@ -22,7 +22,12 @@
  *  - the member's bare number where it says nothing by itself: `act_owner_id` and the automatic
  *    titles of others' comments on their wall, names in `peepso_mayfly` (they expire), `last_user_id`
  *    in the queues;
- *  - an activity row that may be another member's photo with the same number, without its IP address.
+ *  - an activity row that may be another member's, when a photo and a photo post have the same number
+ *    and a later edit gave both a text, or neither: then nothing tells the two apart. The IP address
+ *    goes, a text on it stays;
+ *  - an activity row on its own that may be another member's: a photo's row, when a post of theirs has
+ *    that number and is not an article, or a post's row with a text, when a photo of theirs has it. It
+ *    stays as it is, IP address and text too. A post's row without a text loses its IP address.
  *
  * ⚠ RUN IT WHILE THE MEMBER'S POSTS STILL EXIST: before PeepSo's own `deleted_user` clean-up, or
  * instead of it. An activity row does not say who wrote the post, so it is found through the post.
@@ -257,9 +262,9 @@ final class PeepSoMemberEraser
         if ($photoIds === null || !self::deletePhotoActivities($photoIds, $userId)) {
             return self::FAILED;
         }
-        // A post with no row that is surely its own: a photo has its number.
+        // A post with no row that is surely its own: a draft, or a photo has its number.
         $unclear = array_values(array_diff($postIds, array_column($activities, 'post_id')));
-        if (PeepSoMemberErasureRepository::clearIpOfPhotoRows($unclear, 1) === false) {
+        if (PeepSoMemberErasureRepository::clearIpOfPhotoRows($unclear, true) === false) {
             return self::FAILED;
         }
 
@@ -319,11 +324,11 @@ final class PeepSoMemberEraser
             return false;
         }
         $actIds = array_column($rows, 'act_id');
-        // Another member's photo post has this photo's number: two rows, and nothing says which is
-        // whose. One row is theirs: a post always has one, a photo in a comment or message has none.
+        // Another member's photo post has this photo's number. Two rows: nothing says which is whose.
+        // One: it is theirs, because a post always has a row and a photo in a comment or message none.
         $unclear = array_values(array_diff($photoIds, array_column($rows, 'post_id')));
 
-        return PeepSoMemberErasureRepository::clearIpOfPhotoRows($unclear, 2) !== false
+        return PeepSoMemberErasureRepository::clearIpOfPhotoRows($unclear, false) !== false
             && PeepSoMemberErasureRepository::deleteAttachedRows($actIds, [])
             && PeepSoMemberErasureRepository::deleteRowsOnPhotos($photoIds)
             && PeepSoMemberErasureRepository::deleteActivities($actIds) !== false;

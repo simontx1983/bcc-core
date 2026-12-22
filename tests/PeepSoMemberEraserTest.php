@@ -188,7 +188,7 @@ final class PeepSoMemberEraserTest extends TestCase
             self::assertSame(0, Repo::leaveThreads($none, false));
             self::assertTrue(Repo::deleteAttachedRows($none, $none));
             self::assertTrue(Repo::deleteRowsOnPhotos($none));
-            self::assertSame(0, Repo::clearIpOfPhotoRows($none, 1));
+            self::assertSame(0, Repo::clearIpOfPhotoRows($none, true));
         }
 
         self::assertSame($before, $this->dump());
@@ -512,7 +512,116 @@ final class PeepSoMemberEraserTest extends TestCase
         self::assertSame([], $this->rows(self::POSTS));
     }
 
-    /** Both rows say module 4 and the same number, and nothing says which one is whose. */
+    /** PeepSo gives a photo's row a text, '' or more, and a post's row none. */
+    public function testThePostsRowAndThePhotosRowAreToldApartByTheirText(): void
+    {
+        // A photo post of this member and a photo of another one.
+        $this->post(200, self::MEMBER, 'photo post');
+        $this->activity(20, self::OTHER, 200, ['act_module_id' => 4]);
+        $this->add(self::PHOTOS, ['pho_id' => 200, 'pho_owner_id' => self::OTHER, 'pho_post_id' => 900]);
+        $this->activity(21, self::OTHER, 200, ['act_module_id' => 4, 'act_description' => '']);
+        // The other way round, without and with a text.
+        foreach ([300 => '', 310 => 'secret'] as $id => $text) {
+            $this->add(self::PHOTOS, ['pho_id' => $id, 'pho_owner_id' => self::MEMBER, 'pho_post_id' => 150]);
+            $this->activity($id + 1, self::OTHER, $id, ['act_module_id' => 4, 'act_description' => $text]);
+            $this->post($id, self::OTHER, 'their photo post');
+            $this->activity($id + 2, self::OTHER, $id, ['act_module_id' => 4]);
+        }
+
+        $this->runEverything();
+
+        self::assertSame(['21' => '10.0.0.42', '302' => '10.0.0.42', '312' => '10.0.0.42'], $this->ips());
+    }
+
+    /** A draft has no row, so the only row with its number is the other member's. */
+    public function testAnotherMembersPhotoWithADraftsNumberKeepsItsIp(): void
+    {
+        $this->post(200, self::MEMBER, 'draft', Repo::TYPE_POST, 'draft');
+        $this->add(self::PHOTOS, ['pho_id' => 200, 'pho_owner_id' => self::OTHER, 'pho_post_id' => 900]);
+        $this->activity(21, self::OTHER, 200, ['act_module_id' => 4, 'act_description' => '']);
+
+        $this->runEverything();
+
+        self::assertSame(['21' => '10.0.0.42'], $this->ips());
+    }
+
+    /** An article draft has no activity row, and bcc-trust's mark says it is an article. */
+    public function testAnotherMembersArticleDraftDoesNotKeepAPhotosRow(): void
+    {
+        foreach ([300 => 'secret', 310 => '', 320 => null] as $id => $text) {
+            $this->add(self::PHOTOS, ['pho_id' => $id, 'pho_owner_id' => self::MEMBER, 'pho_post_id' => 150]);
+            $this->add(self::POSTS, ['act_id' => $id + 1, 'act_owner_id' => self::MEMBER, 'act_external_id' => $id, 'act_module_id' => 4, 'act_ip' => 'ip', 'act_description' => $text]);
+            $this->post($id, self::OTHER, 'their draft', Repo::TYPE_POST, 'draft');
+            $this->add('postmeta', ['post_id' => $id, 'meta_key' => '_bcc_activity_module', 'meta_value' => 'blog']);
+        }
+
+        $this->runEverything();
+
+        self::assertSame([], $this->ips());
+        self::assertSame(['300', '310', '320'], $this->column('posts', 'ID'));
+    }
+
+    /** WordPress restores a photo post from the trash as a draft. It still has its row. */
+    public function testAnotherMembersRestoredPhotoPostKeepsItsRow(): void
+    {
+        foreach ([300 => 'theirs', 310 => null] as $id => $text) {
+            $this->add(self::PHOTOS, ['pho_id' => $id, 'pho_owner_id' => self::MEMBER, 'pho_post_id' => 150]);
+            $this->post($id, self::OTHER, 'their photo post', Repo::TYPE_POST, 'draft');
+            $this->add('postmeta', ['post_id' => $id, 'meta_key' => 'peepso_group_id', 'meta_value' => '5']);
+            $this->add(self::POSTS, ['act_id' => $id + 1, 'act_owner_id' => self::OTHER, 'act_external_id' => $id, 'act_module_id' => 4, 'act_ip' => 'ip', 'act_description' => $text]);
+        }
+
+        $this->runEverything();
+
+        self::assertSame(['301' => 'ip', '311' => 'ip'], $this->ips());
+        self::assertSame(['', 'theirs'], $this->column(self::POSTS, 'act_description'));
+    }
+
+    /** bcc-trust marks a page's posts with the same key. They can be photo posts. */
+    public function testAnotherMembersPhotoPostOnAPageKeepsItsRow(): void
+    {
+        foreach ([300 => 'page_status', 310 => 'page_announcement'] as $id => $module) {
+            $this->add(self::PHOTOS, ['pho_id' => $id, 'pho_owner_id' => self::MEMBER, 'pho_post_id' => 150]);
+            $this->post($id, self::OTHER, 'their photo post');
+            $this->add('postmeta', ['post_id' => $id, 'meta_key' => '_bcc_activity_module', 'meta_value' => $module]);
+            $this->activity($id + 1, self::OTHER, $id, ['act_module_id' => 4, 'act_description' => 'theirs']);
+        }
+
+        $this->runEverything();
+
+        self::assertSame(['301' => '10.0.0.42', '311' => '10.0.0.42'], $this->ips());
+        self::assertSame(['theirs', 'theirs'], $this->column(self::POSTS, 'act_description'));
+    }
+
+    /** PeepSo's text editor can write to either row. A text on a post's row does not make it a photo's. */
+    public function testAnotherMembersPhotoPostWithATextStays(): void
+    {
+        $this->add(self::PHOTOS, ['pho_id' => 300, 'pho_owner_id' => self::MEMBER, 'pho_post_id' => 150]);
+        $this->post(300, self::OTHER, 'their photo post');
+        $this->activity(30, self::OTHER, 300, ['act_module_id' => 4, 'act_description' => 'theirs']);
+
+        $this->runEverything();
+
+        self::assertSame(['30' => '10.0.0.42'], $this->ips());
+    }
+
+    public function testTwoRowsThatBothHaveATextStayWithoutTheirIp(): void
+    {
+        $this->add(self::PHOTOS, ['pho_id' => 300, 'pho_owner_id' => self::MEMBER, 'pho_post_id' => 150]);
+        $this->activity(29, self::OTHER, 300, ['act_module_id' => 4, 'act_description' => '']);
+        $this->post(300, self::OTHER, 'their photo post');
+        $this->activity(30, self::OTHER, 300, ['act_module_id' => 4, 'act_description' => 'theirs']);
+        $this->post(200, self::MEMBER, 'photo post');
+        $this->activity(20, self::OTHER, 200, ['act_module_id' => 4, 'act_description' => 'mine']);
+        $this->add(self::PHOTOS, ['pho_id' => 200, 'pho_owner_id' => self::OTHER, 'pho_post_id' => 900]);
+        $this->activity(21, self::OTHER, 200, ['act_module_id' => 4, 'act_description' => '']);
+
+        $this->runEverything();
+
+        self::assertSame(['20' => '', '21' => '', '29' => '', '30' => ''], $this->ips());
+    }
+
+    /** Emptying a photo's text makes it NULL, as on a post's row. Then nothing says which one is whose. */
     public function testRowsThatCannotBeToldApartStayWithoutTheirIp(): void
     {
         // A photo post of this member and a photo of another one.

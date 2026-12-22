@@ -54,6 +54,10 @@ final class PeepSoMemberErasureRepository
     private const MODULE_PHOTOS   = 4;
     private const MODULE_MESSAGES = 6;
 
+    /** bcc-trust marks an article with this, drafts too. ⚠ Only this value: a page's photo post has the key too. */
+    private const META_MODULE  = '_bcc_activity_module';
+    private const META_ARTICLE = 'blog';
+
     /**
      * The modules whose number is always a post's: posts and comments (1), communities (8), pages (9),
      * polls (30), post backgrounds (111), blog posts (6661) and bcc-trust's own (200 to 206). Not 0:
@@ -193,9 +197,11 @@ final class PeepSoMemberErasureRepository
      * The activity rows behind a member's own posts and comments.
      *
      * ⚠ A photo's activity row carries the PHOTO's id in the same column, so a row of the photo module
-     * counts only when no other member has a photo with that number. The wall does not help: PeepSo
-     * puts the wall's owner on it, whoever posted. A row of a module we do not know counts only on
-     * the member's own wall.
+     * counts only when no other member has a photo with that number, or when it is the post's row of
+     * the two: PeepSo writes `act_description` as '' or a text for a photo and leaves it NULL for a
+     * post. A later edit can change either, so it only counts when the other row has the opposite.
+     * The wall does not help: PeepSo puts the wall's owner on it, whoever posted. A row of a module we
+     * do not know counts only on the member's own wall.
      *
      * @param list<int> $postIds
      * @return list<ActivityRef>|null
@@ -219,19 +225,25 @@ final class PeepSoMemberErasureRepository
               WHERE a.act_external_id IN (" . self::marks($postIds) . ')
                 AND (a.act_module_id IN (' . self::POST_MODULES . ")
                   OR (a.act_module_id <> %d AND a.act_owner_id = %d)
-                  OR (a.act_module_id = %d{$noPhoto}))",
-            ...[...$postIds, self::MODULE_PHOTOS, $userId, self::MODULE_PHOTOS]
+                  OR (a.act_module_id = %d{$noPhoto})
+                  OR (a.act_module_id = %d AND a.act_description IS NULL AND EXISTS (
+                      SELECT 1 FROM {$table} b
+                       WHERE b.act_external_id = a.act_external_id AND b.act_module_id = a.act_module_id
+                         AND b.act_description IS NOT NULL)))",
+            ...[...$postIds, self::MODULE_PHOTOS, $userId, self::MODULE_PHOTOS, self::MODULE_PHOTOS]
         ));
     }
 
     /**
-     * Take the IP address out of photo-module rows that have one of these numbers, where at least
-     * `$atLeast` rows share it. For the rows that cannot be told apart from another member's: they
-     * stay, and nothing reads this column.
+     * Take the IP address out of photo-module rows that share one of these numbers. For the rows that
+     * cannot be told apart from another member's ({@see activitiesOf()}): they stay, and nothing reads
+     * this column.
      *
      * @param list<int> $numbers
+     * @param bool $single also a row that shares its number with no other, if it has no text (NULL),
+     *                     as a post's row has none
      */
-    public static function clearIpOfPhotoRows(array $numbers, int $atLeast): int|false
+    public static function clearIpOfPhotoRows(array $numbers, bool $single): int|false
     {
         $numbers = self::positive($numbers);
         if ($numbers === []) {
@@ -245,8 +257,8 @@ final class PeepSoMemberErasureRepository
         $shared = self::ids($wpdb->prepare(
             "SELECT act_external_id AS id FROM {$table}
               WHERE act_external_id IN (" . self::marks($numbers) . ') AND act_module_id = %d
-              GROUP BY act_external_id HAVING COUNT(*) >= %d',
-            ...[...$numbers, self::MODULE_PHOTOS, $atLeast]
+              GROUP BY act_external_id HAVING COUNT(*) > 1 OR COUNT(act_description) < %d',
+            ...[...$numbers, self::MODULE_PHOTOS, $single ? 1 : 0]
         ));
         if ($shared === null || $shared === []) {
             return $shared === null ? false : 0;
@@ -603,8 +615,11 @@ final class PeepSoMemberErasureRepository
      * The activity rows of a member's photos (the photo's own row, which can hold a text). `post_id` is
      * the photo's number here.
      *
-     * ⚠ Another member's photo post can have that number in the same module. A post of theirs that has
-     * a row in a post module is not one, so it does not count.
+     * ⚠ Another member's photo post can have that number in the same module, so the row counts only
+     * when no post of theirs can own it, or when it is the photo's row of the two
+     * ({@see activitiesOf()}). A post with a row in a post module cannot own it, nor can an article:
+     * its draft has no row yet. The status says nothing: WordPress restores a photo post from the
+     * trash as a draft, with its row.
      *
      * @param list<int> $photoIds
      * @return list<ActivityRef>|null
@@ -625,12 +640,19 @@ final class PeepSoMemberErasureRepository
             "SELECT a.act_id, a.act_external_id AS post_id FROM {$table} a
               WHERE a.act_external_id IN (" . self::marks($photoIds) . ")
                 AND a.act_module_id = %d
-                AND NOT EXISTS (
+                AND ((a.act_description IS NOT NULL AND EXISTS (
+                    SELECT 1 FROM {$table} c
+                     WHERE c.act_external_id = a.act_external_id AND c.act_module_id = a.act_module_id
+                       AND c.act_description IS NULL)) OR NOT EXISTS (
                     SELECT 1 FROM {$wpdb->posts} wp
                      WHERE wp.ID = a.act_external_id AND wp.post_type = %s AND wp.post_author <> %d
                        AND NOT EXISTS (
+                           SELECT 1 FROM {$wpdb->postmeta} pm
+                            WHERE pm.post_id = wp.ID AND pm.meta_key = '" . self::META_MODULE . "'
+                               AND pm.meta_value = '" . self::META_ARTICLE . "')
+                       AND NOT EXISTS (
                            SELECT 1 FROM {$table} b
-                            WHERE b.act_external_id = wp.ID AND b.act_module_id IN (" . self::POST_MODULES . ')))',
+                            WHERE b.act_external_id = wp.ID AND b.act_module_id IN (" . self::POST_MODULES . '))))',
             ...[...$photoIds, self::MODULE_PHOTOS, self::TYPE_POST, $userId]
         ));
     }
