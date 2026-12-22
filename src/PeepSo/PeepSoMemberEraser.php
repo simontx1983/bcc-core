@@ -467,7 +467,9 @@ final class PeepSoMemberEraser
                     $after = $row['id'];
                     $new   = [];
                     foreach ($row['texts'] as $column => $text) {
-                        $replaced = preg_replace($pattern, self::DELETED_MEMBER, $text);
+                        $replaced = $table === PeepSoMemberErasureRepository::TEXTS_OF_META
+                            ? self::replaceInJson($pattern, $text)
+                            : preg_replace($pattern, self::DELETED_MEMBER, $text);
                         if ($replaced === null) {
                             $failed = true;
                         } elseif ($replaced !== $text) {
@@ -479,8 +481,8 @@ final class PeepSoMemberEraser
                     }
                     $changed++;
                     $failed = !PeepSoMemberErasureRepository::replaceTexts($table, $row['id'], $row['texts'], $new) || $failed;
-                    if ($table === PeepSoMemberErasureRepository::TEXTS_OF_POSTS) {
-                        clean_post_cache($row['id']);
+                    if ($row['post'] > 0) {
+                        clean_post_cache($row['post']);
                     }
                 }
             } while (count($rows) === self::BATCH && $changed < self::BATCH);
@@ -491,6 +493,32 @@ final class PeepSoMemberEraser
         }
 
         return $failed ? self::FAILED : self::DONE;
+    }
+
+    /**
+     * The same in a field that holds JSON: text by text, so a "(" that is never closed can't take
+     * anything of the next text with it.
+     *
+     * A field that is no JSON any more is shown nowhere, but the name is still in it: it is done as one text.
+     */
+    private static function replaceInJson(string $pattern, string $json): ?string
+    {
+        $value = json_decode($json, true);
+        if (!is_array($value)) {
+            return preg_replace($pattern, self::DELETED_MEMBER, $json);
+        }
+        $found = false;
+        $ok    = array_walk_recursive($value, static function (mixed &$text) use ($pattern, &$found): void {
+            $new   = is_string($text) ? preg_replace($pattern, self::DELETED_MEMBER, $text) : $text;
+            $found = $found || $new !== $text;
+            $text  = $new;
+        });
+        if (!$found) {
+            return $json;
+        }
+        $new = json_encode($value, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
+
+        return $new === false ? null : $new;
     }
 
     /**
