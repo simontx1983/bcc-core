@@ -30,7 +30,7 @@ declare(strict_types=1);
 namespace BCC\Core\PeepSo;
 
 use BCC\Core\Media\MemberFolders;
-use BCC\Core\Repositories\PeepSoMemberErasureRepository as Repo;
+use BCC\Core\Repositories\PeepSoMemberErasureRepository;
 
 if (!defined('ABSPATH')) {
     exit;
@@ -102,7 +102,7 @@ final class PeepSoMemberEraser
      */
     public static function eraseFailedSignIns(array $names): string
     {
-        return Repo::deleteFailedSignIns($names) === false ? self::FAILED : self::DONE;
+        return PeepSoMemberErasureRepository::deleteFailedSignIns($names) === false ? self::FAILED : self::DONE;
     }
 
     /**
@@ -112,11 +112,11 @@ final class PeepSoMemberEraser
      */
     private static function leaveThreads(int $userId): string
     {
-        $threads = Repo::threadsOf($userId, self::BATCH);
+        $threads = PeepSoMemberErasureRepository::threadsOf($userId, self::BATCH);
         if ($threads === null) {
             return self::FAILED;
         }
-        $kept = Repo::threadsWithSomeoneLeft(array_column($threads, 'root'));
+        $kept = PeepSoMemberErasureRepository::threadsWithSomeoneLeft(array_column($threads, 'root'));
         if ($kept === null) {
             return self::FAILED;
         }
@@ -134,8 +134,8 @@ final class PeepSoMemberEraser
             }
         }
 
-        $pairsLeft  = Repo::leaveThreads($pairs, false);
-        $groupsLeft = Repo::leaveThreads($groups, true);
+        $pairsLeft  = PeepSoMemberErasureRepository::leaveThreads($pairs, false);
+        $groupsLeft = PeepSoMemberErasureRepository::leaveThreads($groups, true);
         if ($pairsLeft === false || $groupsLeft === false) {
             return self::FAILED;
         }
@@ -157,7 +157,7 @@ final class PeepSoMemberEraser
      */
     private static function deleteThread(int $rootId): string
     {
-        $ids = Repo::threadPostIds($rootId, self::POST_BATCH);
+        $ids = PeepSoMemberErasureRepository::threadPostIds($rootId, self::POST_BATCH);
         if ($ids === null || !self::deleteMessagePosts($ids)) {
             return self::FAILED;
         }
@@ -165,7 +165,7 @@ final class PeepSoMemberEraser
             return self::MORE;
         }
 
-        return Repo::deleteThreadParticipants($rootId) === false ? self::FAILED : self::DONE;
+        return PeepSoMemberErasureRepository::deleteThreadParticipants($rootId) === false ? self::FAILED : self::DONE;
     }
 
     /**
@@ -175,12 +175,12 @@ final class PeepSoMemberEraser
      */
     private static function eraseMessages(int $userId): string
     {
-        $ids = Repo::postIdsBy($userId, [Repo::TYPE_MESSAGE], self::BATCH);
+        $ids = PeepSoMemberErasureRepository::postIdsBy($userId, [PeepSoMemberErasureRepository::TYPE_MESSAGE], self::BATCH);
         if (
             $ids === null
-            || Repo::deletePostMeta($ids) === false
-            || Repo::deleteMessageActivities($ids) === false
-            || Repo::blankMessages($ids, $userId) === false
+            || PeepSoMemberErasureRepository::deletePostMeta($ids) === false
+            || PeepSoMemberErasureRepository::deleteMessageActivities($ids) === false
+            || PeepSoMemberErasureRepository::blankMessages($ids, $userId) === false
         ) {
             return self::FAILED;
         }
@@ -198,7 +198,7 @@ final class PeepSoMemberEraser
      */
     private static function eraseNotices(int $userId): string
     {
-        $ids = Repo::postIdsBy($userId, [Repo::TYPE_NOTICE], self::POST_BATCH);
+        $ids = PeepSoMemberErasureRepository::postIdsBy($userId, [PeepSoMemberErasureRepository::TYPE_NOTICE], self::POST_BATCH);
         if ($ids === null || !self::deleteMessagePosts($ids)) {
             return self::FAILED;
         }
@@ -209,7 +209,7 @@ final class PeepSoMemberEraser
     /** @param list<int> $ids */
     private static function deleteMessagePosts(array $ids): bool
     {
-        if (Repo::deleteMessageActivities($ids) === false || Repo::deleteInboxRowsOf($ids) === false) {
+        if (PeepSoMemberErasureRepository::deleteMessageActivities($ids) === false || PeepSoMemberErasureRepository::deleteInboxRowsOf($ids) === false) {
             return false;
         }
 
@@ -224,17 +224,17 @@ final class PeepSoMemberEraser
      */
     private static function erasePosts(int $userId): string
     {
-        $postIds = Repo::postIdsBy($userId, [Repo::TYPE_POST, Repo::TYPE_COMMENT], self::POST_BATCH);
+        $postIds = PeepSoMemberErasureRepository::postIdsBy($userId, [PeepSoMemberErasureRepository::TYPE_POST, PeepSoMemberErasureRepository::TYPE_COMMENT], self::POST_BATCH);
         if ($postIds === null) {
             return self::FAILED;
         }
-        $activities = Repo::activitiesOf($postIds, $userId);
+        $activities = PeepSoMemberErasureRepository::activitiesOf($postIds, $userId);
         if ($activities === null) {
             return self::FAILED;
         }
 
         // Before the originals: without the original's activity id its reposts cannot be found.
-        $reposts = Repo::plainRepostsOf(array_column($activities, 'act_id'), self::POST_BATCH);
+        $reposts = PeepSoMemberErasureRepository::plainRepostsOf(array_column($activities, 'act_id'), self::POST_BATCH);
         if ($reposts === null || !self::deleteWithRows(array_column($reposts, 'post_id'), $reposts)) {
             return self::FAILED;
         }
@@ -259,7 +259,7 @@ final class PeepSoMemberEraser
     private static function deleteWithRows(array $postIds, array $activities): bool
     {
         $actIds = array_column($activities, 'act_id');
-        if (Repo::blankActivities($actIds) === false || !Repo::deleteAttachedRows($actIds, $postIds)) {
+        if (PeepSoMemberErasureRepository::blankActivities($actIds) === false || !PeepSoMemberErasureRepository::deleteAttachedRows($actIds, $postIds)) {
             return false;
         }
         $left = self::deletePosts($postIds);
@@ -268,7 +268,7 @@ final class PeepSoMemberEraser
         }
         $gone = array_filter($activities, static fn (array $row): bool => !in_array($row['post_id'], $left, true));
 
-        return Repo::deleteActivities(array_values(array_column($gone, 'act_id'))) !== false && $left === [];
+        return PeepSoMemberErasureRepository::deleteActivities(array_values(array_column($gone, 'act_id'))) !== false && $left === [];
     }
 
     /**
@@ -283,7 +283,7 @@ final class PeepSoMemberEraser
             wp_delete_post($id, true);
         }
 
-        return Repo::existingPosts($ids);
+        return PeepSoMemberErasureRepository::existingPosts($ids);
     }
 
     /**
@@ -294,7 +294,7 @@ final class PeepSoMemberEraser
      */
     private static function erasePhotos(int $userId): string
     {
-        $posts = Repo::postIdsBy($userId, [Repo::TYPE_POST], 1);
+        $posts = PeepSoMemberErasureRepository::postIdsBy($userId, [PeepSoMemberErasureRepository::TYPE_POST], 1);
         if ($posts === null) {
             return self::FAILED;
         }
@@ -302,16 +302,16 @@ final class PeepSoMemberEraser
             return self::MORE;
         }
 
-        $photoIds = Repo::photoIdsOf($userId, self::BATCH);
+        $photoIds = PeepSoMemberErasureRepository::photoIdsOf($userId, self::BATCH);
         if ($photoIds === null) {
             return self::FAILED;
         }
-        $actIds = Repo::photoActivityIds($photoIds, $userId);
+        $actIds = PeepSoMemberErasureRepository::photoActivityIds($photoIds, $userId);
         if (
             $actIds === null
-            || !Repo::deleteAttachedRows($actIds, [])
-            || Repo::deleteActivities($actIds) === false
-            || Repo::deletePhotos($photoIds) === false
+            || !PeepSoMemberErasureRepository::deleteAttachedRows($actIds, [])
+            || PeepSoMemberErasureRepository::deleteActivities($actIds) === false
+            || PeepSoMemberErasureRepository::deletePhotos($photoIds) === false
         ) {
             return self::FAILED;
         }
@@ -319,7 +319,7 @@ final class PeepSoMemberEraser
             return self::MORE;
         }
 
-        return Repo::deleteAlbumsOf($userId) === false ? self::FAILED : self::DONE;
+        return PeepSoMemberErasureRepository::deleteAlbumsOf($userId) === false ? self::FAILED : self::DONE;
     }
 
     /**
@@ -332,29 +332,29 @@ final class PeepSoMemberEraser
     private static function eraseMemberships(int $userId): string
     {
         $more = false;
-        foreach ([Repo::GROUPS, Repo::PAGES] as $kind) {
-            $owned = Repo::ownedIds($kind, $userId, self::BATCH);
-            if ($owned === null || Repo::clearOwner($kind, $owned, $userId) === false) {
+        foreach ([PeepSoMemberErasureRepository::GROUPS, PeepSoMemberErasureRepository::PAGES] as $kind) {
+            $owned = PeepSoMemberErasureRepository::ownedIds($kind, $userId, self::BATCH);
+            if ($owned === null || PeepSoMemberErasureRepository::clearOwner($kind, $owned, $userId) === false) {
                 return self::FAILED;
             }
             foreach ($owned as $id) {
                 clean_post_cache($id);
             }
 
-            $rows = Repo::membershipsOf($kind, $userId, self::BATCH);
+            $rows = PeepSoMemberErasureRepository::membershipsOf($kind, $userId, self::BATCH);
             if ($rows === null) {
                 return self::FAILED;
             }
             // Counted without the member BEFORE the row goes, so an interruption cannot leave a wrong number.
             foreach ($rows as $row) {
                 $status = in_array($row['status'], self::COUNTED_STATUSES, true) ? $row['status'] : '';
-                $total  = Repo::countWithout($kind, $row['id'], $userId, $status);
+                $total  = PeepSoMemberErasureRepository::countWithout($kind, $row['id'], $userId, $status);
                 if ($total === null) {
                     return self::FAILED;
                 }
                 update_post_meta($row['id'], $total['key'], $total['count']);
             }
-            if (Repo::deleteMemberships($kind, array_column($rows, 'id'), $userId) === false) {
+            if (PeepSoMemberErasureRepository::deleteMemberships($kind, array_column($rows, 'id'), $userId) === false) {
                 return self::FAILED;
             }
             $more = $more || count($owned) === self::BATCH || count($rows) === self::BATCH;
@@ -371,8 +371,8 @@ final class PeepSoMemberEraser
     private static function eraseOwnRows(int $userId): string
     {
         $ok = true;
-        foreach (Repo::OWN_ROWS as [$suffix, $column]) {
-            $ok = Repo::deleteOwnRows($suffix, $column, $userId) !== false && $ok;
+        foreach (PeepSoMemberErasureRepository::OWN_ROWS as [$suffix, $column]) {
+            $ok = PeepSoMemberErasureRepository::deleteOwnRows($suffix, $column, $userId) !== false && $ok;
         }
 
         return $ok ? self::DONE : self::FAILED;
