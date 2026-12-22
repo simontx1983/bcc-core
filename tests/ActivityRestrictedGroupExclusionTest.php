@@ -418,7 +418,7 @@ namespace BCC\Core\Feed\Tests\RestrictedGroups {
             );
 
             self::assertStringContainsString(
-                '(' . self::NO_GROUP_ALT . ' OR ' . self::MEMBER_ALT . ' OR ' . self::PUBLIC_VIS_ALT . ')',
+                '(' . self::NO_GROUP_ALT . ' OR ((' . self::MEMBER_ALT . ' OR ' . self::PUBLIC_VIS_ALT . ') AND ' . self::GROUP_EXISTS . '))',
                 $wpdb->lastSql
             );
         }
@@ -439,7 +439,7 @@ namespace BCC\Core\Feed\Tests\RestrictedGroups {
             );
 
             self::assertStringContainsString(
-                '(' . self::NO_GROUP_ALT . ' OR ' . self::PUBLIC_VIS_ALT . ')',
+                '(' . self::NO_GROUP_ALT . ' OR ((' . self::PUBLIC_VIS_ALT . ') AND ' . self::GROUP_EXISTS . '))',
                 $wpdb->lastSql
             );
             self::assertStringNotContainsString('mg_pm', $wpdb->lastSql);
@@ -479,7 +479,7 @@ namespace BCC\Core\Feed\Tests\RestrictedGroups {
                 PeepSoActivityRepository::GROUP_GATE_VIEWER_ACCESS, null
             );
 
-            self::assertStringContainsString('OR (EXISTS (SELECT 1 FROM wp_postmeta nmv_pm', $wpdb->lastSql);
+            self::assertStringContainsString('OR (((EXISTS (SELECT 1 FROM wp_postmeta nmv_pm', $wpdb->lastSql);
             self::assertStringNotContainsString('nmv_pm.meta_value IS NULL', $wpdb->lastSql);
             self::assertStringNotContainsString('LEFT JOIN wp_postmeta nmv_pm', $wpdb->lastSql);
         }
@@ -579,8 +579,8 @@ namespace BCC\Core\Feed\Tests\RestrictedGroups {
             );
 
             self::assertStringEndsWith(
-                ' AND (' . self::NO_GROUP_ALT . ' OR ' . self::MEMBER_ALT . ' OR ' . self::PUBLIC_VIS_ALT . ')'
-                    . ' AND ' . self::GROUP_EXISTS . self::TAIL . '11',
+                ' AND (' . self::NO_GROUP_ALT . ' OR ((' . self::MEMBER_ALT . ' OR ' . self::PUBLIC_VIS_ALT . ')'
+                    . ' AND ' . self::GROUP_EXISTS . '))' . self::TAIL . '11',
                 trim($wpdb->lastSql)
             );
         }

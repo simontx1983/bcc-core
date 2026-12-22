@@ -872,6 +872,8 @@ final class PeepSoActivityRepository
         //   3. the post is public_group or public_all         → the two
         //      values that are not member-private
         //
+        // (2) and (3) also need the post's groups to exist, below.
+        //
         // Absent visibility meta deliberately fails (3): absent means
         // members_only, which is the same INNER-JOIN-not-LEFT-JOIN
         // invariant the group feed relies on.
@@ -898,12 +900,11 @@ final class PeepSoActivityRepository
                 }
             }
 
-            $alternatives = [
-                'NOT EXISTS (SELECT 1 FROM ' . $wpdb->postmeta . ' mg_abs'
-                    . ' WHERE mg_abs.post_id = p.ID'
-                    . ' AND mg_abs.meta_key = \'peepso_group_id\')',
-            ];
+            $inNoGroup = 'NOT EXISTS (SELECT 1 FROM ' . $wpdb->postmeta . ' mg_abs'
+                . ' WHERE mg_abs.post_id = p.ID'
+                . ' AND mg_abs.meta_key = \'peepso_group_id\')';
 
+            $alternatives = [];
             if ($memberGroupsClean !== []) {
                 $mgPlaceholders = implode(',', array_fill(0, count($memberGroupsClean), '%s'));
                 $alternatives[] = 'EXISTS (SELECT 1 FROM ' . $wpdb->postmeta . ' mg_pm'
@@ -928,17 +929,6 @@ final class PeepSoActivityRepository
             );
             $alternatives[] = $nonMember['where'];
 
-            $where[] = '(' . implode(' OR ', $alternatives) . ')';
-
-            // Params in clause order: member ids, then the visibility values
-            // twice — once for the positive EXISTS, once for the negative.
-            foreach ($memberGroupsClean as $mgid) {
-                $params[] = (string) $mgid;
-            }
-            foreach ($nonMember['params'] as $param) {
-                $params[] = $param;
-            }
-
             // A group that no longer EXISTS restricts like a closed one. The
             // deny list can only name groups that still have a posts row, so
             // it says nothing about a post tagged with one that was deleted.
@@ -957,15 +947,27 @@ final class PeepSoActivityRepository
                 \BCC\Core\Feed\GroupSyndicationGate::META_VISIBILITY,
                 [\BCC\Core\Feed\GroupSyndicationGate::VISIBILITY_GLOBAL]
             );
-            $where[] = '(NOT EXISTS (SELECT 1 FROM ' . $wpdb->postmeta . ' gd_pm'
+            $groupExists = 'NOT EXISTS (SELECT 1 FROM ' . $wpdb->postmeta . ' gd_pm'
                 . ' LEFT JOIN ' . $wpdb->posts . ' gd_g'
                 . ' ON gd_g.ID = CAST(gd_pm.meta_value AS UNSIGNED)'
                 . ' AND gd_g.post_type = \'peepso-group\''
                 . ' WHERE gd_pm.post_id = p.ID'
                 . ' AND gd_pm.meta_key = \'peepso_group_id\''
-                . ' AND gd_g.ID IS NULL)'
-                . ' OR ' . $sharedWithAll['where'] . ')';
-            foreach ($sharedWithAll['params'] as $param) {
+                . ' AND gd_g.ID IS NULL)';
+
+            // Nested, not a clause of its own: a post in no group has no
+            // missing group, so only group posts that qualified pay for it.
+            $where[] = '(' . $inNoGroup
+                . ' OR ((' . implode(' OR ', $alternatives) . ')'
+                . ' AND (' . $groupExists . ' OR ' . $sharedWithAll['where'] . ')))';
+
+            // Params in clause order: member ids, the non-member visibility
+            // values twice (the positive EXISTS, then the negative), then
+            // the shared-with-everyone value twice.
+            foreach ($memberGroupsClean as $mgid) {
+                $params[] = (string) $mgid;
+            }
+            foreach ([...$nonMember['params'], ...$sharedWithAll['params']] as $param) {
                 $params[] = $param;
             }
         }
