@@ -3,6 +3,7 @@
 namespace BCC\Core\Repositories;
 
 use BCC\Core\Contracts\ActivityReadFailedException;
+use BCC\Core\DB\DB;
 use BCC\Core\Feed\FeedItemNormalizer;
 use BCC\Core\Feed\PostVisibilityLevel;
 
@@ -189,6 +190,12 @@ final class PeepSoActivityRepository
     public const PAGE_TARGET_META = '_bcc_page_id';
 
     /**
+     * Post-meta key holding a blog post's one category slug. bcc-trust
+     * writes it (PostsService); here it is only read, as a filter.
+     */
+    public const BLOG_CATEGORY_META = '_bcc_blog_category';
+
+    /**
      * Ceiling on `$restrictedGroupIds` and on `$viewerMemberGroupIds`,
      * for §3 bounded queries.
      *
@@ -340,6 +347,8 @@ final class PeepSoActivityRepository
      * @param list<int>|null $onlyForGroupIds F-416 "My Groups": the groups the viewer is an ACTIVE member of. null (the default, and every pre-existing caller) = no such filter, byte-identical SQL. Non-null = a MEMBER read across those groups: a post qualifies when it is in at least one of them (a per-post EXISTS, so a duplicate `peepso_group_id` row cannot multiply rows) - the same admission as a group's own feed, which admits any post carrying the group, so the union of the viewer's rooms shows exactly what each room shows. The global `public_all` gate and the F-23 syndication gate are SKIPPED, as on the `$onlyForGroupId` path, because members see every post in their own groups, members_only included. ⚠ bcc-core does not check membership here: the caller passes the list (bcc-trust reads it through {@see PeepSoGroupRepository::getActiveMemberGroupIdsOrFail()}). `[]` = a member of nothing → no rows; over {@see self::RESTRICTED_GROUP_IDS_MAX} → no rows (refused, never truncated). Ignored when `$onlyForGroupId` is set. ⚠ Appended LAST: the parameters before it are passed positionally by existing callers.
      * @param list<int>|null $softExcludedAuthorIds Authors dropped EXCEPT on a post inside one of `$softExclusionExemptGroupIds` (F-416: bcc-trust's reputation shadow-limit on "My Groups", which a group's own feed lifts inside NFT holder rooms). null/[] = no such filter. Hard exclusions (blocks) belong in `$excludedAuthorIds`, which no group exempts. A channel only: bcc-core does not know why an author is listed.
      * @param list<int>|null $softExclusionExemptGroupIds Groups whose posts are exempt from `$softExcludedAuthorIds`. Per-post EXISTS. null/[] or over {@see self::RESTRICTED_GROUP_IDS_MAX} = no exemption, so the soft exclusion applies everywhere (restrictive, never leaky). Read only when `$softExcludedAuthorIds` is non-empty.
+     * @param string|null $onlyForBlogCategory  null (the default, and every pre-existing caller) = no such filter, byte-identical SQL. Non-null = only posts whose {@see self::BLOG_CATEGORY_META} post-meta is this value; '' = no rows. Pure narrowing: one more AND, so every visibility and exclusion clause still applies. bcc-trust owns the list of categories and validates the value.
+     * @param int|null $onlyForBlogChainId      null (the default) = no such filter, byte-identical SQL. Positive = only posts tagged with this chain in `bcc_blog_chain_tags`; non-positive = no rows. Pure narrowing, as above. ⚠ That table belongs to bcc-trust, so it is named ONLY when a caller asks for this filter; no other feed read depends on it. ⚠ Both appended LAST: the parameters before them are passed positionally by existing callers.
      * @return list<ActivityRow>
      * @phpstan-return list<ActivityRow>
      * @throws ActivityReadFailedException only when `$throwOnReadFailure` is true
@@ -367,7 +376,9 @@ final class PeepSoActivityRepository
         bool $throwOnReadFailure = false,
         ?array $onlyForGroupIds = null,
         ?array $softExcludedAuthorIds = null,
-        ?array $softExclusionExemptGroupIds = null
+        ?array $softExclusionExemptGroupIds = null,
+        ?string $onlyForBlogCategory = null,
+        ?int $onlyForBlogChainId = null
     ): array {
         global $wpdb;
 
@@ -399,6 +410,10 @@ final class PeepSoActivityRepository
             return [];
         }
         if ($onlyForPageId !== null && $onlyForPageId <= 0) {
+            return [];
+        }
+        // Asked for, but nothing can match: no rows, never "no filter".
+        if ($onlyForBlogCategory === '' || ($onlyForBlogChainId !== null && $onlyForBlogChainId <= 0)) {
             return [];
         }
 
@@ -533,6 +548,22 @@ final class PeepSoActivityRepository
             foreach ($onlyForGroupIdsClean as $gid) {
                 $params[] = (string) $gid;
             }
+        }
+
+        // Blog category and chain filters. Per-post EXISTS, so a duplicate
+        // row cannot multiply rows, and each is one more AND: they can drop
+        // a post, never admit one.
+        if ($onlyForBlogCategory !== null) {
+            $where[] = 'EXISTS (SELECT 1 FROM ' . $wpdb->postmeta . ' bc_pm'
+                . ' WHERE bc_pm.post_id = p.ID'
+                . ' AND bc_pm.meta_key = \'' . self::BLOG_CATEGORY_META . '\''
+                . ' AND bc_pm.meta_value = %s)';
+            $params[] = $onlyForBlogCategory;
+        }
+        if ($onlyForBlogChainId !== null) {
+            $where[] = 'EXISTS (SELECT 1 FROM ' . DB::table('blog_chain_tags') . ' bt'
+                . ' WHERE bt.post_id = p.ID AND bt.chain_id = %d)';
+            $params[] = $onlyForBlogChainId;
         }
 
         // Module allowlist gate (fail-closed). A null $moduleIds
