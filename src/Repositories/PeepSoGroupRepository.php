@@ -1042,6 +1042,116 @@ final class PeepSoGroupRepository
         return is_int($id) ? $id : null;
     }
 
+    /** Most groups {@see ownersOrUnknown()} and {@see ownerlessGroupIds()} take or answer at once. */
+    public const OWNERS_BATCH_MAX = 100;
+
+    /**
+     * Published groups of every kind that have no owner, ascending by id,
+     * strictly after $afterId.
+     *
+     * "No owner" = the account in the owner pointer (post_author) does not
+     * exist, whatever the membership rows say. The pointer is the last thing
+     * PeepSoGroupWriter::appointOwner() writes, so a group stays in this list
+     * until its appointment is complete.
+     *
+     * @return list<int>|null null = the read failed, or arguments out of range
+     */
+    public static function ownerlessGroupIds(int $afterId, int $limit): ?array
+    {
+        if ($afterId < 0 || $limit < 1 || $limit > self::OWNERS_BATCH_MAX) {
+            return null;
+        }
+        global $wpdb;
+
+        $rows = self::trustedRowsAssoc((string) $wpdb->prepare(
+            "SELECT p.ID AS id
+               FROM {$wpdb->posts} p
+          LEFT JOIN {$wpdb->users} u ON u.ID = p.post_author
+              WHERE p.post_type = %s
+                AND p.post_status = %s
+                AND p.ID > %d
+                AND u.ID IS NULL
+              ORDER BY p.ID ASC
+              LIMIT %d",
+            self::POST_TYPE,
+            self::POST_STATUS,
+            $afterId,
+            $limit
+        ));
+
+        return $rows === null ? null : array_map(static fn (array $row): int => (int) $row['id'], $rows);
+    }
+
+    /**
+     * Who owns these groups, on both of PeepSo's books: the owner pointer
+     * (post_author), and the member_owner rows. Groups of any post status; an
+     * id that is no group is left out.
+     *
+     *   owner_id     the account the pointer names, null when it does not exist
+     *   living_rows  accounts with a member_owner row
+     *   gone_rows    the same, for accounts that do not exist (0 included)
+     *
+     * @param list<int> $groupIds
+     * @return array<int, array{owner_id: int|null, living_rows: list<int>, gone_rows: list<int>}>|null
+     *         null = a read failed, or arguments out of range. Never read it as "no owner".
+     */
+    public static function ownersOrUnknown(array $groupIds): ?array
+    {
+        $groupIds = array_values(array_unique($groupIds));
+        if ($groupIds === []) {
+            return [];
+        }
+        if (min($groupIds) <= 0 || count($groupIds) > self::OWNERS_BATCH_MAX) {
+            return null;
+        }
+        global $wpdb;
+        $marks = implode(',', array_fill(0, count($groupIds), '%d'));
+
+        $posts = self::trustedRowsAssoc((string) $wpdb->prepare(
+            "SELECT p.ID AS id, u.ID AS owner_id
+               FROM {$wpdb->posts} p
+          LEFT JOIN {$wpdb->users} u ON u.ID = p.post_author
+              WHERE p.ID IN ({$marks})
+                AND p.post_type = %s
+              LIMIT %d",
+            ...[...$groupIds, self::POST_TYPE, count($groupIds)]
+        ));
+        if ($posts === null) {
+            return null;
+        }
+        $owners = [];
+        foreach ($posts as $post) {
+            $owners[(int) $post['id']] = [
+                'owner_id'    => $post['owner_id'] === null ? null : (int) $post['owner_id'],
+                'living_rows' => [],
+                'gone_rows'   => [],
+            ];
+        }
+
+        // One row per owner is normal. A list that does not fit is refused, not cut.
+        $cap  = 10 * self::OWNERS_BATCH_MAX;
+        $rows = self::trustedRowsAssoc((string) $wpdb->prepare(
+            'SELECT DISTINCT gm.gm_group_id AS id, gm.gm_user_id AS user_id, u.ID AS account
+               FROM ' . self::membersTable() . " gm
+          LEFT JOIN {$wpdb->users} u ON u.ID = gm.gm_user_id
+              WHERE gm.gm_group_id IN ({$marks})
+                AND gm.gm_user_status = %s
+              ORDER BY gm.gm_user_id ASC
+              LIMIT %d",
+            ...[...$groupIds, 'member_owner', $cap + 1]
+        ));
+        if ($rows === null || count($rows) > $cap) {
+            return null;
+        }
+        foreach ($rows as $row) {
+            if (isset($owners[(int) $row['id']])) {
+                $owners[(int) $row['id']][$row['account'] === null ? 'gone_rows' : 'living_rows'][] = (int) $row['user_id'];
+            }
+        }
+
+        return $owners;
+    }
+
     /**
      * How many User-kind (member-created) groups this user CURRENTLY
      * owns. Backs the §21.2 ownership caps (Rank Phase 7): the

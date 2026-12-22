@@ -962,6 +962,69 @@ final class PeepSoGroupWriter
 
         // Step 3 — switch the owner pointer (post_author). PeepSo's
         // update() maps owner_id through post_data_map → wp_update_post.
+        // {@see moveOwnerPointer()} writes it and reads it back.
+        //
+        // Step 3b — VERIFY the pointer actually moved. PeepSoGroup::update()
+        // is void and swallows a wp_update_post failure, so a silent miss
+        // here would leave the receiver promoted (step 2) while post_author
+        // still names the old owner — and we'd then demote the old owner
+        // and fire success hooks on top of a broken pointer. Re-read via a
+        // fresh PeepSoGroup (wp_update_post cleans the post cache, so this
+        // reflects the DB) and fail fast BEFORE the step-4 demote and the
+        // step-5 hooks, which have not run yet. PARTIAL-state semantics on
+        // this branch: receiver row = member_owner, old-owner row =
+        // member_owner, owner_id = old owner. No rollback of the
+        // already-applied step-2 promote is attempted; note that a retry
+        // of transferOwnership will be REFUSED by the receiver-status
+        // precondition (to_status is now member_owner), so the operator
+        // sees the partial state loudly instead of a double-fire.
+        $pointer = self::moveOwnerPointer($groupId, $toUserId);
+        if ($pointer !== $toUserId) {
+            \BCC\Core\Log\Logger::error('[bcc-core] group transfer PARTIAL — owner pointer did not move', [
+                'group_id'      => $groupId,
+                'from_user_id'  => $fromUserId,
+                'to_user_id'    => $toUserId,
+                'current_owner' => $pointer,
+            ]);
+            return false;
+        }
+
+        // Step 4 — demote the previous owner to member_manager. On
+        // failure the group would carry TWO member_owner rows — surface
+        // loudly and return false; a retry re-runs the sequence safely
+        // (the owner_id check above will then refuse, so the operator
+        // sees the partial state instead of a silent success).
+        $oldOwner = new \PeepSoGroupUser($groupId, $fromUserId);
+        if ($oldOwner->member_modify('member_manager') !== true) {
+            \BCC\Core\Log\Logger::error('[bcc-core] group transfer PARTIAL — old-owner demote did not apply', [
+                'group_id'     => $groupId,
+                'from_user_id' => $fromUserId,
+                'to_user_id'   => $toUserId,
+            ]);
+            return false;
+        }
+
+        // Step 5 — fire both role-change hooks in PeepSo's AJAX order
+        // (manager for the demoted old owner, then owner for the
+        // receiver) so downstream subscribers see identical events.
+        do_action('peepso_action_group_user_role_change_manager', $groupId, $fromUserId);
+        do_action('peepso_action_group_user_role_change_owner', $groupId, $toUserId);
+
+        return true;
+    }
+
+    /**
+     * Switch the owner pointer (post_author) and answer who it names
+     * afterwards (0 = nobody), read from a fresh PeepSoGroup. transferOwnership() and
+     * appointOwner() share it.
+     */
+    private static function moveOwnerPointer(int $groupId, int $toUserId): int
+    {
+        if (!class_exists('PeepSoGroup')) {
+            return 0;
+        }
+        $group = new \PeepSoGroup($groupId);
+
         // ⚠ F-361 — the other PeepSo model write: `update()` maps
         // owner_id through post_data_map to `wp_update_post()`
         // (group.php:355), which fires the action. Reached from
@@ -991,58 +1054,153 @@ final class PeepSoGroupWriter
                 $group->update(['owner_id' => $toUserId]);
 
                 // update() is void and swallows a wp_update_post failure —
-                // step 3b below is what actually verifies the pointer moved,
+                // the re-read below is what actually verifies the pointer moved,
                 // so this `true` claims nothing about success.
                 return true;
             }
         );
 
-        // Step 3b — VERIFY the pointer actually moved. PeepSoGroup::update()
-        // is void and swallows a wp_update_post failure, so a silent miss
-        // here would leave the receiver promoted (step 2) while post_author
-        // still names the old owner — and we'd then demote the old owner
-        // and fire success hooks on top of a broken pointer. Re-read via a
-        // fresh PeepSoGroup (wp_update_post cleans the post cache, so this
-        // reflects the DB) and fail fast BEFORE the step-4 demote and the
-        // step-5 hooks, which have not run yet. PARTIAL-state semantics on
-        // this branch: receiver row = member_owner, old-owner row =
-        // member_owner, owner_id = old owner. No rollback of the
-        // already-applied step-2 promote is attempted; note that a retry
-        // of transferOwnership will be REFUSED by the receiver-status
-        // precondition (to_status is now member_owner), so the operator
-        // sees the partial state loudly instead of a double-fire.
-        $reread = new \PeepSoGroup($groupId);
-        if ((int) $reread->get('owner_id') !== $toUserId) {
-            \BCC\Core\Log\Logger::error('[bcc-core] group transfer PARTIAL — owner pointer did not move', [
-                'group_id'      => $groupId,
-                'from_user_id'  => $fromUserId,
-                'to_user_id'    => $toUserId,
-                'current_owner' => (int) $reread->get('owner_id'),
-            ]);
-            return false;
+        return (int) (new \PeepSoGroup($groupId))->get('owner_id');
+    }
+
+    /** The lock of one group's ownership; {@see appointOwner()} takes it before the pair lock. */
+    private static function ownerLockKey(int $groupId): string
+    {
+        return 'bcc_group_owner_' . $groupId;
+    }
+
+    /**
+     * Make $userId the owner of a group that has NO owner: the account its
+     * owner pointer (post_author) names does not exist.
+     *
+     * This is the SANCTIONED WRITE PATH ONLY, like transferOwnership(). Who
+     * may appoint, and who may be appointed (rank, ownership limit, Halls
+     * for administrators only), is decided in bcc-trust; callers MUST gate
+     * first. The suspension check here is defense in depth: it runs under
+     * the lock, right before the write.
+     *
+     * Order: promote the member's EXISTING row, remove owner rows of accounts
+     * that are gone (otherwise the group has two), refresh the member count,
+     * move the pointer, fire PeepSo's "new owner" action. The pointer goes
+     * LAST: if anything before it fails, the group still counts as one
+     * without an owner, and calling again for the same member finishes it.
+     *
+     * Each membership write names what it relies on in its own statement
+     * ({@see \BCC\Core\Repositories\PeepSoGroupMembershipWriteRepository}), so
+     * a ban or an account that changes after the check is not overwritten.
+     *
+     * Outcomes:
+     *   - DONE         $userId is the owner on both books, also when that was
+     *                  already so
+     *   - CONFLICT     another living owner, on either book, or the member's
+     *                  row changed at that moment; nothing was written
+     *   - REFUSED      no such group, or $userId is not an active member of it
+     *                  or is suspended; nothing was written
+     *   - UNAVAILABLE  PeepSo missing, a busy lock, or a read or write that
+     *                  failed; calling again is safe
+     *
+     * `removed` holds the account numbers whose owner row went, also when a
+     * later step failed, so the caller can log them.
+     *
+     * @return array{outcome: self::OUTCOME_*, removed: list<int>}
+     */
+    public static function appointOwner(int $groupId, int $userId): array
+    {
+        if ($groupId <= 0 || $userId <= 0) {
+            return self::appointed(self::OUTCOME_REFUSED);
         }
 
-        // Step 4 — demote the previous owner to member_manager. On
-        // failure the group would carry TWO member_owner rows — surface
-        // loudly and return false; a retry re-runs the sequence safely
-        // (the owner_id check above will then refuse, so the operator
-        // sees the partial state instead of a silent success).
-        $oldOwner = new \PeepSoGroupUser($groupId, $fromUserId);
-        if ($oldOwner->member_modify('member_manager') !== true) {
-            \BCC\Core\Log\Logger::error('[bcc-core] group transfer PARTIAL — old-owner demote did not apply', [
-                'group_id'     => $groupId,
-                'from_user_id' => $fromUserId,
-                'to_user_id'   => $toUserId,
-            ]);
-            return false;
+        $key = self::ownerLockKey($groupId);
+        if (!\BCC\Core\DB\AdvisoryLock::acquire($key, self::MEMBER_LOCK_WAIT_SECONDS)) {
+            return self::appointed(self::OUTCOME_UNAVAILABLE);
+        }
+        try {
+            return self::withMemberLock(
+                $groupId,
+                $userId,
+                static fn (): array => self::appointOwnerLocked($groupId, $userId),
+                self::appointed(self::OUTCOME_UNAVAILABLE)
+            );
+        } finally {
+            \BCC\Core\DB\AdvisoryLock::release($key);
+        }
+    }
+
+    /**
+     * appointOwner() under both locks.
+     *
+     * @return array{outcome: self::OUTCOME_*, removed: list<int>}
+     */
+    private static function appointOwnerLocked(int $groupId, int $userId): array
+    {
+        if (!class_exists('PeepSoGroup') || !class_exists('PeepSoGroupUsers')) {
+            \BCC\Core\Log\Logger::warning('[bcc-core] PeepSo not loaded — degraded path in ' . __METHOD__);
+            return self::appointed(self::OUTCOME_UNAVAILABLE);
+        }
+        $owners = \BCC\Core\Repositories\PeepSoGroupRepository::ownersOrUnknown([$groupId]);
+        if ($owners === null) {
+            return self::appointed(self::OUTCOME_UNAVAILABLE);
+        }
+        if (!isset($owners[$groupId]) || (int) (new \PeepSoGroup($groupId))->get('id') !== $groupId) {
+            return self::appointed(self::OUTCOME_REFUSED);
         }
 
-        // Step 5 — fire both role-change hooks in PeepSo's AJAX order
-        // (manager for the demoted old owner, then owner for the
-        // receiver) so downstream subscribers see identical events.
-        do_action('peepso_action_group_user_role_change_manager', $groupId, $fromUserId);
-        do_action('peepso_action_group_user_role_change_owner', $groupId, $toUserId);
+        ['owner_id' => $pointer, 'living_rows' => $living, 'gone_rows' => $gone] = $owners[$groupId];
+        if ($pointer !== null) {
+            return self::appointed($pointer === $userId && $living === [$userId] ? self::OUTCOME_DONE : self::OUTCOME_CONFLICT);
+        }
+        if ($living !== [] && $living !== [$userId]) {
+            return self::appointed(self::OUTCOME_CONFLICT);
+        }
 
-        return true;
+        $status = \BCC\Core\Repositories\PeepSoGroupRepository::getMembershipStatusOrFail($userId, $groupId);
+        $barred = \BCC\Core\Permissions\Permissions::suspensionState($userId, false);
+        if ($status === false || $barred === null) {
+            return self::appointed(self::OUTCOME_UNAVAILABLE);
+        }
+        if ($barred || $status === null || !str_starts_with($status, 'member')) {
+            return self::appointed(self::OUTCOME_REFUSED);
+        }
+
+        // Already the owner row: an earlier call stopped halfway.
+        if ($status !== 'member_owner') {
+            $promoted = \BCC\Core\Repositories\PeepSoGroupMembershipWriteRepository::promoteToOwner($userId, $groupId, $status);
+            if ($promoted === false) {
+                self::logWriteFailure('owner appointment', $userId, $groupId);
+                return self::appointed(self::OUTCOME_UNAVAILABLE);
+            }
+            if ($promoted !== 1) {
+                return self::appointed(self::OUTCOME_CONFLICT);
+            }
+        }
+
+        $removed = [];
+        foreach ($gone as $goneId) {
+            // 0 rows is not good enough either: the row would still say that someone else owns the group.
+            if (\BCC\Core\Repositories\PeepSoGroupMembershipWriteRepository::deleteOwnerRowOfGoneAccount($goneId, $groupId) !== 1) {
+                self::logWriteFailure('owner appointment', $userId, $groupId);
+                return self::appointed(self::OUTCOME_UNAVAILABLE, $removed);
+            }
+            $removed[] = $goneId;
+        }
+        (new \PeepSoGroupUsers($groupId))->update_members_count();
+
+        if (self::moveOwnerPointer($groupId, $userId) !== $userId) {
+            self::logWriteFailure('owner appointment', $userId, $groupId);
+            return self::appointed(self::OUTCOME_UNAVAILABLE, $removed);
+        }
+        do_action('peepso_action_group_user_role_change_owner', $groupId, $userId);
+
+        return self::appointed(self::OUTCOME_DONE, $removed);
+    }
+
+    /**
+     * @param self::OUTCOME_* $outcome
+     * @param list<int>       $removed
+     * @return array{outcome: self::OUTCOME_*, removed: list<int>}
+     */
+    private static function appointed(string $outcome, array $removed = []): array
+    {
+        return ['outcome' => $outcome, 'removed' => $removed];
     }
 }
