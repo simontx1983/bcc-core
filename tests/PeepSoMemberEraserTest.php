@@ -212,7 +212,7 @@ final class PeepSoMemberEraserTest extends TestCase
         }
         self::assertSame('their answer', $this->rows('posts', 'ID = 101')[0]['post_content']);
         self::assertSame(['theirs'], array_column($this->rows('postmeta'), 'meta_value'));
-        self::assertSame(['1101', '50'], $this->column(self::POSTS, 'act_id'), 'the other member\'s message, and a photo with the same number');
+        self::assertSame(['50', '1101'], $this->column(self::POSTS, 'act_id'), 'the other member\'s message, and a photo with the same number');
         self::assertEqualsCanonicalizing([100, 102], $GLOBALS['__me_cleaned']);
     }
 
