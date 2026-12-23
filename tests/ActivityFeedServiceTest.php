@@ -20,6 +20,7 @@ namespace BCC\Core\Feed\Tests {
 
     use BCC\Core\Feed\ActivityFeedService;
     use BCC\Core\Feed\FeedItemNormalizer;
+    use BCC\Core\Tests\Stubs\GroupStatusWpdb;
     use PHPUnit\Framework\Attributes\CoversClass;
     use PHPUnit\Framework\TestCase;
     use ReflectionClass;
@@ -34,9 +35,24 @@ namespace BCC\Core\Feed\Tests {
     #[CoversClass(ActivityFeedService::class)]
     final class ActivityFeedServiceTest extends TestCase
     {
+        private GroupStatusWpdb $db;
+        private mixed $priorWpdb;
+
+        protected function tearDown(): void
+        {
+            if ($this->priorWpdb === null) {
+                unset($GLOBALS['wpdb']);
+            } else {
+                $GLOBALS['wpdb'] = $this->priorWpdb;
+            }
+        }
+
         protected function setUp(): void
         {
             require_once dirname(__DIR__) . '/tests/Stubs/nonopen-groups-seed.php';
+            require_once dirname(__DIR__) . '/tests/Stubs/group-status-wpdb.php';
+            $this->priorWpdb = $GLOBALS['wpdb'] ?? null;
+            $this->db        = GroupStatusWpdb::install([7 => 'publish', 12 => 'publish', 13 => 'publish']);
             // F-23 gate: default to "no group is non-open" so the rendered
             // SQL is the pre-F-23 shape these tests pin.
             \bcc_test_seed_nonopen_groups([]);
@@ -277,10 +293,30 @@ namespace BCC\Core\Feed\Tests {
             self::assertFalse(self::isVisibleGlobally(123));
         }
 
-        public function testMadeWhileNonOpenSurvivesAFailedLookup(): void
+        /** A community that is not published shows no post outside itself, however it was shared. */
+        public function testAPostSharedWithEveryoneIsHiddenWhileItsGroupIsNotPublished(): void
         {
-            // Deliberate non-open syndication is allowed whatever the
-            // group's state is now, so it needs no lookup at all.
+            \bcc_test_seed_nonopen_groups([7]);
+            foreach (['0', '1', '2'] as $privacyAtPost) {
+                $GLOBALS['__test_post_meta'][123] = [
+                    'peepso_group_id'                  => '7',
+                    '_bcc_post_visibility'             => 'public_all',
+                    '_bcc_post_group_privacy_at_post'  => $privacyAtPost,
+                ];
+                $this->db = GroupStatusWpdb::install([7 => 'unpublish']);
+                \bcc_test_seed_nonopen_groups([7]);
+                self::assertFalse(self::isVisibleGlobally(123), "at post: {$privacyAtPost}");
+
+                $this->db = GroupStatusWpdb::install([7 => 'publish']);
+                \bcc_test_seed_nonopen_groups([7]);
+                self::assertSame($privacyAtPost !== '0', self::isVisibleGlobally(123), "published again, at post: {$privacyAtPost}");
+            }
+        }
+
+        public function testMadeWhileNonOpenNeedsNoNonOpenSet(): void
+        {
+            // The cache is cold and GroupStatusWpdb refuses the set's query,
+            // so reading the set would throw. Only the status is asked.
             \BccTestPersistentCache::reset();
             $GLOBALS['__test_post_meta'][123] = [
                 'peepso_group_id'                  => '7',
@@ -288,6 +324,7 @@ namespace BCC\Core\Feed\Tests {
                 '_bcc_post_group_privacy_at_post'  => '2',
             ];
             self::assertTrue(self::isVisibleGlobally(123));
+            self::assertCount(1, $this->db->reads);
         }
 
         // No record (posts written before the record existed): treated
@@ -330,6 +367,7 @@ namespace BCC\Core\Feed\Tests {
             $GLOBALS['wpdb'] = new class {
                 public string $posts = 'wp_posts';
                 public string $postmeta = 'wp_postmeta';
+                public string $prefix = 'wp_';
                 public string $last_error = '';
                 /** @param mixed ...$a */
                 public function prepare(string $q, ...$a): string { return $q; }

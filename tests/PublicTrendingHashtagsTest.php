@@ -168,9 +168,9 @@ final class PublicTrendingHashtagsTest extends TestCase
     private static function countsBySql(): \Closure
     {
         return static function (string $sql): array {
-            $gated      = str_contains($sql, 'gsg_g.');
-            $listed     = preg_match("/gsg_g\.meta_value IN \([^)]*'" . self::SECRET_GROUP . "'/", $sql) === 1;
-            $failClosed = $gated && !str_contains($sql, 'gsg_g.meta_value IN');
+            $gated      = str_contains($sql, 'gsg_at.');
+            $listed     = preg_match("/gsg_s\.meta_value IN \([^)]*'" . self::SECRET_GROUP . "'/", $sql) === 1;
+            $failClosed = $gated && !str_contains($sql, 'gsg_s.meta_value IN');
             return self::totals([$listed || $failClosed ? 0 : 5, 1]);
         };
     }
@@ -260,13 +260,16 @@ final class PublicTrendingHashtagsTest extends TestCase
         }
     }
 
-    public function testNoNonOpenGroupAddsNoSyndicationClause(): void
+    public function testNoNonOpenGroupAsksOnlyWhetherTheGroupIsPublished(): void
     {
         $GLOBALS['__pt']['results'] = [self::candidates(['a']), self::totals([1])];
 
         PeepSoHashtagRepository::getTrendingPubliclyVisible(5);
 
-        self::assertStringNotContainsString('gsg_', $GLOBALS['__pt']['sql'][1]);
+        $published = \BCC\Core\Repositories\PeepSoGroupRepository::everyGroupPublishedSql('wp_postmeta', 'p');
+        self::assertStringContainsString(' AND ' . $published . ' AND EXISTS (SELECT 1 FROM wp_peepso_activities a_pub', $GLOBALS['__pt']['sql'][1]);
+        self::assertStringNotContainsString('gsg_s.meta_value IN', $GLOBALS['__pt']['sql'][1]);
+        self::assertStringNotContainsString('gsg_at', $GLOBALS['__pt']['sql'][1]);
     }
 
     /**
