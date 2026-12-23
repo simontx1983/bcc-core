@@ -80,6 +80,7 @@ final class PeepSoGroupWriterEditTest extends TestCase
         self::assertSame($other, $this->stored(self::OTHER));
         self::assertSame([['2026-01-02 03:00:00', '2026-01-02 08:00:00', 'publish', 1]], $this->pdo->query('SELECT post_modified, post_modified_gmt, post_status, post_author FROM t_posts WHERE ID = 40')->fetchAll(PDO::FETCH_NUM));
         self::assertSame(['then'], $this->column('SELECT post_modified FROM t_posts WHERE ID = 41'));
+        self::assertSame(['t_posts', 't_postmeta'], array_map(static fn (string $sql): string => explode(' ', $sql)[1], array_values(preg_grep('/^UPDATE/', $this->db->log) ?: [])), 'the privacy last');
         self::assertSame([], $GLOBALS['__ge']['actions'], 'no rename or privacy notice to every member');
         self::assertSame(self::LOCKS, $GLOBALS['__ge']['locks']);
     }
@@ -437,15 +438,15 @@ final class PeepSoGroupWriterEditTest extends TestCase
     public static function lostWrites(): array
     {
         return [
-            'the text is lost'    => [[], '/^UPDATE t_posts/', ['privacy'], 'unconfirmed'],
+            'the text is lost'    => [[], '/^UPDATE t_posts/', [], 'unavailable'],
             'the privacy is lost' => [['privacy'], null, ['name', 'description'], 'unconfirmed'],
-            'both are lost'       => [['privacy'], '/^UPDATE t_posts/', [], 'unavailable'],
         ];
     }
 
     /**
      * PeepSo's update() answers nothing. The answer comes from what is stored afterwards: part of
-     * the edit is "unconfirmed", and when all is as before, nothing was written.
+     * the edit is "unconfirmed", and when all is as before, nothing was written. Either way the
+     * community is as open as it was, so staff can try again.
      *
      * @param list<string> $lose
      * @param list<string> $stored
@@ -461,11 +462,59 @@ final class PeepSoGroupWriterEditTest extends TestCase
         self::assertSame(self::LOCKS, $GLOBALS['__ge']['locks'], 'the lock is given back');
 
         self::assertCount($failOn === null ? 6 : 0, $GLOBALS['__ge']['saved'], 'text that was not stored is not announced');
+        self::assertCount($failOn === null ? 1 : 0, $GLOBALS['__ge']['sent'], 'without the text the privacy is not even tried');
+        self::assertSame(['0'], $this->stored()[3]);
 
         $GLOBALS['__ge']['lose'] = [];
         $this->db->failOn        = null;
-        self::assertSame('done', Writer::updatePlainGroup(self::GROUP, $edit)['outcome'], 'calling again finishes it');
+        self::assertSame(['outcome' => 'done', 'reason' => null, 'changed' => array_values(array_diff(['name', 'description', 'privacy'], $stored)), 'privacy_from' => 0], Writer::updatePlainGroup(self::GROUP, $edit), 'calling again finishes it');
         self::assertSame(['New name', 'New text', 'old-name', ['1']], $this->stored());
+    }
+
+    /** @return array<string, array{string, list<string>}> what is wrong when the text is read back */
+    public static function doubtfulTexts(): array
+    {
+        return [
+            'half of it is there'  => ['half', ['description']],
+            'it cannot be read'    => ['/^SELECT ID, post_title/', []],
+        ];
+    }
+
+    /** @param list<string> $stored */
+    #[DataProvider('doubtfulTexts')]
+    public function testATextThatIsNotConfirmedStopsBeforeThePrivacy(string $what, array $stored): void
+    {
+        $written = false;
+        $this->db->beforeQuery = function (string $sql) use ($what, &$written): void {
+            if ($written && $what === 'half') {
+                $this->pdo->exec("UPDATE t_posts SET post_title = 'New na' WHERE ID = 40");
+            } elseif ($written) {
+                $this->db->failOn = $what;
+            }
+            $written = $written || str_starts_with($sql, 'UPDATE t_posts');
+        };
+        self::assertSame(
+            ['outcome' => 'unconfirmed', 'reason' => null, 'changed' => $stored, 'privacy_from' => 0],
+            Writer::updatePlainGroup(self::GROUP, ['name' => 'New name', 'description' => 'New text', 'privacy' => 2])
+        );
+        self::assertSame([], $GLOBALS['__ge']['sent']);
+        self::assertSame(['0'], $this->stored()[3], 'still in reach for a second try');
+    }
+
+    /** The text is stored, then the community is gone for PeepSo. */
+    public function testATextThatIsStoredIsSaidWhenThePrivacyCannotBeTried(): void
+    {
+        $reads = 0;
+        $this->db->beforeQuery = function (string $sql) use (&$reads): void {
+            if (str_starts_with($sql, 'SELECT') && str_contains($sql, "post_status <> 'trash'") && ++$reads === 3) {
+                $this->pdo->exec("UPDATE t_posts SET post_status = 'trash' WHERE ID = 40");
+            }
+        };
+        self::assertSame(
+            ['outcome' => 'unconfirmed', 'reason' => null, 'changed' => ['name'], 'privacy_from' => 0],
+            Writer::updatePlainGroup(self::GROUP, ['name' => 'New name', 'privacy' => 1])
+        );
+        self::assertSame([], $GLOBALS['__ge']['sent']);
     }
 
     /** The text is stored before anybody is told, so a listener that fails changes nothing about that. */
@@ -483,8 +532,9 @@ final class PeepSoGroupWriterEditTest extends TestCase
     public function testAnEditThatThrowsHalfwayIsNotConfirmed(): void
     {
         $GLOBALS['__ge']['throw'] = true;
-        $GLOBALS['__ge']['lose']  = ['privacy'];
-        self::assertSame(['outcome' => 'unconfirmed', 'reason' => null, 'changed' => ['name'], 'privacy_from' => 0], Writer::updatePlainGroup(self::GROUP, ['name' => 'New name', 'privacy' => 1]));
+        $this->during('/^UPDATE t_posts/', fn () => $this->db->failOn = '/^SELECT post_id, MAX/');
+        self::assertSame(['outcome' => 'unconfirmed', 'reason' => null, 'changed' => [], 'privacy_from' => 0], Writer::updatePlainGroup(self::GROUP, ['name' => 'New name', 'privacy' => 1]));
+        self::assertSame(['New name', ['0']], [$this->stored()[0], $this->stored()[3]]);
     }
 
     /** @return array<string, array{string}> */

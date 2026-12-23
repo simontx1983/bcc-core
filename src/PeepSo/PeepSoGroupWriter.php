@@ -1344,6 +1344,10 @@ final class PeepSoGroupWriter
      * Only the text itself and the "modified" time are written to the post,
      * never the owner or the status, so a change of either stands.
      *
+     * The name and description are stored first, the privacy last and only when
+     * the text is confirmed. So after a text that failed the community is as
+     * open as it was, and the same call can be made again.
+     *
      * `privacy_from` is the privacy read under the lock, before the write: the
      * one to record. Null when nothing was compared (refused or unavailable
      * before that).
@@ -1400,9 +1404,51 @@ final class PeepSoGroupWriter
         }
         $data = array_intersect_key($wanted, array_flip($todo));
 
-        $wrote = true; // also when it throws: a write may have come first
+        // The text first, the privacy last. After "secret" staff can't reach the
+        // community, so a text that was not stored could not be tried again.
+        // A step that can't be confirmed ends the edit.
+        $text = $data;
+        unset($text['privacy']);
+        $steps = $text === [] ? [] : [$text];
+        if (isset($data['privacy'])) {
+            $steps[] = ['privacy' => $data['privacy']];
+        }
+        $wrote = false;
+        $after = $before;
+        foreach ($steps as $step) {
+            $wrote = self::writeEdit($groupId, $step) || $wrote;
+            $after = self::storedGroup($groupId);
+            if ($after === null || array_diff_assoc($step, $after) !== []) {
+                break;
+            }
+        }
+
+        $changed = $after === null ? [] : array_keys(array_intersect_assoc($data, $after));
+        if ($changed !== $todo) {
+            \BCC\Core\Log\Logger::error('[bcc-core] group edit could not be confirmed', [
+                'group_id' => $groupId,
+                'fields'   => implode('|', $todo),
+                'stored'   => implode('|', $changed),
+            ]);
+            // It never ran, or all of it is seen to be as before: nothing was written.
+            return !$wrote || $after === $before
+                ? self::edited(self::OUTCOME_UNAVAILABLE, null, [], $before['privacy'])
+                : self::edited(self::UNCONFIRMED, null, $changed, $before['privacy']);
+        }
+
+        return self::edited(self::OUTCOME_DONE, null, $changed, $before['privacy']);
+    }
+
+    /**
+     * One step of an edit. The answer only says whether it ran; what is stored
+     * is read afterwards.
+     *
+     * @param array{name?: string, description?: string, privacy?: int} $data
+     */
+    private static function writeEdit(int $groupId, array $data): bool
+    {
         try {
-            $wrote = PeepSoAddPostGuard::pinOnly(
+            return PeepSoAddPostGuard::pinOnly(
                 [], // an edit drives nothing through the request
                 static function () use ($groupId, $data): bool {
                     if (!class_exists('PeepSoGroup')) {
@@ -1420,28 +1466,13 @@ final class PeepSoGroupWriter
                     if (isset($data['name']) || isset($data['description'])) {
                         self::storeText($groupId, $data['name'] ?? null, $data['description'] ?? null);
                     }
-                    return true; // it ran; no write here says that it failed, the read-back decides
+                    return true;
                 }
             );
         } catch (\Throwable $error) {
             \BCC\Core\Log\Logger::error('[bcc-core] group edit threw', ['group_id' => $groupId, 'error' => $error->getMessage()]);
+            return true; // a write may have come first
         }
-
-        $after   = self::storedGroup($groupId);
-        $changed = $after === null ? [] : array_keys(array_intersect_assoc($data, $after));
-        if ($changed !== $todo) {
-            \BCC\Core\Log\Logger::error('[bcc-core] group edit could not be confirmed', [
-                'group_id' => $groupId,
-                'fields'   => implode('|', $todo),
-                'stored'   => implode('|', $changed),
-            ]);
-            // It never ran, or all of it is seen to be as before: nothing was written.
-            return !$wrote || $after === $before
-                ? self::edited(self::OUTCOME_UNAVAILABLE, null, [], $before['privacy'])
-                : self::edited(self::UNCONFIRMED, null, $changed, $before['privacy']);
-        }
-
-        return self::edited(self::OUTCOME_DONE, null, $changed, $before['privacy']);
     }
 
     /**
