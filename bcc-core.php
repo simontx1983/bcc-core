@@ -301,6 +301,12 @@ add_action('added_post_meta',   $bccBustNonOpenGroupCache, 10, 3);
 add_action('updated_post_meta', $bccBustNonOpenGroupCache, 10, 3);
 add_action('deleted_post_meta', $bccBustNonOpenGroupCache, 10, 3);
 add_action('transition_post_status', [\BCC\Core\Repositories\PeepSoGroupRepository::class, 'bustOnGroupStatusChange'], 10, 3);
+// The trending ranking follows what a signed-out reader's feeds show, so it
+// is dropped when bcc-trust says that changed for a post or for a member.
+add_action('bcc_trust_activity_visibility_changed', [\BCC\Core\Repositories\PeepSoHashtagRepository::class, 'bustPublicTrendingCache'], 10, 0);
+add_action('bcc_user_suspension_changed', [\BCC\Core\Repositories\PeepSoHashtagRepository::class, 'bustPublicTrendingCache'], 10, 0);
+add_action('bcc_public_exclusion_changed', [\BCC\Core\Repositories\PeepSoHashtagRepository::class, 'bustPublicTrendingCache'], 10, 0);
+add_action('bcc_profile_visibility_changed', [\BCC\Core\Repositories\PeepSoHashtagRepository::class, 'bustPublicTrendingCache'], 10, 0);
 
 // ── PeepSo media (avatar/cover) cache invalidation ─────────────
 // PeepSoMediaCache caches resolved avatar + cover-photo URLs (each costs
