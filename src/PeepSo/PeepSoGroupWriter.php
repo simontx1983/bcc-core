@@ -1290,7 +1290,10 @@ final class PeepSoGroupWriter
     //   CONFLICT     the person's row changed at that moment; nothing was
     //                written, look again
     //   UNAVAILABLE  PeepSo missing, a busy lock, or a read or write that
-    //                failed; nothing was written
+    //                failed; nothing was written. One exception: liftBan(),
+    //                when a second, active row lay beside the ban and then
+    //                deleting the ban failed. That row is banned too by then,
+    //                so the person stays banned
     //   UNCONFIRMED  the two doors on the community itself: the write ran, and
     //                part or all of it may be stored. `changed` lists what of
     //                an edit was seen to be stored
