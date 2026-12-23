@@ -40,7 +40,7 @@ final class PeepSoGroupWriterAppointOwnerTest extends TestCase
     protected function setUp(): void
     {
         require_once __DIR__ . '/Stubs/group-owner-stubs.php';
-        $GLOBALS['__go'] = ['busy' => [], 'locks' => [], 'suspended' => [], 'default_suspension' => false, 'pointer_ok' => true, 'counted' => [], 'actions' => []];
+        $GLOBALS['__go'] = ['busy' => [], 'locks' => [], 'suspended' => [], 'default_suspension' => false, 'pointer_ok' => true, 'counted' => [], 'cleaned' => [], 'actions' => []];
 
         $this->pdo    = $this->connect();
         $this->prefix = 'go' . bin2hex(random_bytes(3)) . '_';

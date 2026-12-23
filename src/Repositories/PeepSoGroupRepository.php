@@ -1612,13 +1612,14 @@ final class PeepSoGroupRepository
     }
 
     /**
-     * IDs of every peepso-group whose privacy is NOT open — a
-     * `peepso_group_privacy` row that reads 1 or 2, i.e. closed OR secret
-     * (NFT-gated groups are a closed-privacy subset) — through
-     * {@see PeepSoGroupPrivacy::nonOpenSql()}, or NULL when the answer
-     * cannot be proven complete. Its callers use it as a deny list (the
-     * F-23 syndication gate, bcc-trust's report and blog gates), so a short
-     * list is never served as a complete one.
+     * IDs of every peepso-group whose posts are not for everyone: its
+     * privacy is NOT open — a `peepso_group_privacy` row that reads 1 or 2,
+     * i.e. closed OR secret (NFT-gated groups are a closed-privacy subset),
+     * through {@see PeepSoGroupPrivacy::nonOpenSql()} — or it is not
+     * published. NULL when the answer cannot be proven complete. Its callers
+     * use it as a deny list (the F-23 syndication gate, bcc-trust's report,
+     * blog and album gates), so a short list is never served as a complete
+     * one.
      *
      * It returns NULL for both failure modes:
      *
@@ -1634,40 +1635,35 @@ final class PeepSoGroupRepository
      *     established private communities.
      *
      * An empty return is therefore trustworthy: it means the query ran
-     * and no group is non-open.
+     * and every group is open and published.
      *
-     * ⚠ It IGNORES `post_status` for privacy: a trashed or draft secret
-     * group is still secret, so it stays on the deny list.
+     * ⚠ The privacy half IGNORES `post_status`: a closed or secret group is
+     * listed whatever its status.
      *
-     * ⚠ It ALSO lists every Hall (a `_bcc_group_kind` row of 'hall') that
-     * is not published, whatever its privacy (topic Halls 3b, F-597). An
-     * archived Hall is unpublished, and Halls are open, so the privacy
-     * half alone would leave its posts in every feed. The same list keeps
-     * them out of the global, hot and tag feeds, the permalink, trending,
-     * and bcc-trust's report and blog gates.
+     * ⚠ EVERY group that is not published is listed, whatever its kind and
+     * its privacy (owner decision, 2026-12-22): an unpublished community's
+     * posts, articles and photos are not shown. "Not published" is any
+     * status but `publish`, never a list of known ones: PeepSo's bulk action
+     * writes `unpublish`, an archived Hall is `private`, and there are
+     * `draft` and `trash`. Publishing the group again takes it off the list.
      *
-     * The one exception: a `public_all` post made while its Hall was
-     * closed passes the gate's "made while non-open" rule, as it does for
-     * any group (GroupSyndicationGate). Halls are created open and BCC
-     * never closes one, so only PeepSo's own admin could make such a post.
+     * The one exception: a `public_all` post made while its group was
+     * closed or secret passes the gate's "made while non-open" rule, as it
+     * does for a published group (GroupSyndicationGate).
      *
-     * ⚠⚠ CONSEQUENCE FOR THE CAP: trashed and draft non-open groups now
-     * count toward `$limit`. A site that has accumulated many trashed
-     * non-open groups therefore reaches truncation — and so a `null`
-     * answer — sooner than its live group count suggests. That degrades
-     * CLOSED (the caller keeps its stricter gate), so it is a
-     * reduced-visibility risk rather than a disclosure one, but it is a
-     * real change in when the bound bites. The live counts are worth
-     * knowing before this ships widely:
+     * ⚠⚠ THE CAP COUNTS UNPUBLISHED GROUPS TOO, trashed ones and
+     * WordPress's own auto-drafts included, so a site with many of them
+     * reaches truncation — a `null` answer — sooner than its published
+     * groups suggest. That degrades CLOSED: the caller keeps its stricter
+     * gate, so less is shown, never more. The number that counts:
      *
-     *     SELECT p.post_status, COUNT(*) AS groups
-     *       FROM wp_posts p
+     *     SELECT COUNT(*) FROM wp_posts p
      *      WHERE p.post_type = 'peepso-group'
-     *        AND EXISTS (SELECT 1 FROM wp_postmeta pm
-     *                     WHERE pm.post_id = p.ID
-     *                       AND pm.meta_key = 'peepso_group_privacy'
-     *                       AND CAST(pm.meta_value AS UNSIGNED) IN (1, 2))
-     *      GROUP BY p.post_status;
+     *        AND (p.post_status <> 'publish'
+     *             OR EXISTS (SELECT 1 FROM wp_postmeta pm
+     *                         WHERE pm.post_id = p.ID
+     *                           AND pm.meta_key = 'peepso_group_privacy'
+     *                           AND CAST(pm.meta_value AS UNSIGNED) IN (1, 2)));
      *
      * `$fresh` (default false): read the database, never the cache. For a
      * caller that has just read a newer bust signal from the store and needs
@@ -1691,12 +1687,12 @@ final class PeepSoGroupRepository
             $limit = self::NONOPEN_DEFAULT_LIMIT;
         }
 
-        // Only a PROVEN-complete list is ever stored. The `:halls` segment
-        // retires every list cached before unpublished Halls joined the
-        // set, so none of those is served after this deploys.
+        // Only a PROVEN-complete list is ever stored. The `:unpublished`
+        // segment retires every list cached before all unpublished groups
+        // joined the set, so none of those is served after this deploys.
         $genKey = null;
         if (!$fresh) {
-            $genKey = self::nonOpenCacheKey($limit) . ':strict:halls';
+            $genKey = self::nonOpenCacheKey($limit) . ':strict:unpublished';
             $cached = wp_cache_get($genKey, self::NONOPEN_CACHE_GROUP);
             if (is_array($cached)) {
                 /** @var list<int> $cached */
@@ -1706,17 +1702,11 @@ final class PeepSoGroupRepository
 
         global $wpdb;
 
-        // ⚠ NO post_status FILTER ON THE PRIVACY HALF.
-        //
-        // A deny list must be OVER-inclusive to be safe, and filtering to
-        // `publish` made it under-inclusive: a TRASHED or draft secret
-        // group dropped out of the set, so its posts stopped being
-        // excluded. A trashed secret group is still secret — nothing about
-        // moving the group row to the trash makes its content public — and
-        // a caller that replaces its visibility gate with this list would
-        // then show those posts to anyone. Under-inclusion is the LEAKING
-        // direction, so this query asks only "is this group non-open",
-        // whatever state the group row is in.
+        // ⚠ THE STATUS TEST ONLY EVER ADDS GROUPS. It is OR-ed beside the
+        // privacy half, never AND-ed onto it: a deny list must be
+        // OVER-inclusive to be safe, so a closed or secret group is listed
+        // whatever its status, and an unpublished group whatever its
+        // privacy.
         //
         // ⚠ PeepSoGroupPrivacy::nonOpenSql(), never a JOIN or a string
         // compare of meta_value: it reads the value with the same CAST as
@@ -1724,15 +1714,9 @@ final class PeepSoGroupRepository
         // privacy rows it carries, so the `$limit + 1` truncation detector
         // counts groups, not privacy rows. The EXISTS probe uses the
         // postmeta (post_id, meta_key) index per group.
-        //
-        // The Hall half asks for status, but only as "NOT published", which
-        // only ever ADDS groups. It is an EXISTS too, so a group is still
-        // returned once, and it reads the kind exactly as listHalls() does.
         $params = [
             self::POST_TYPE,
             self::POST_STATUS,
-            self::META_KIND,
-            self::KIND_HALL,
             // limit + 1: the extra row is the truncation detector.
             $limit + 1,
         ];
@@ -1741,11 +1725,7 @@ final class PeepSoGroupRepository
                   FROM {$wpdb->posts} p
                  WHERE p.post_type   = %s
                    AND (" . PeepSoGroupPrivacy::nonOpenSql('p.ID') . "
-                        OR (p.post_status <> %s
-                            AND EXISTS (SELECT 1 FROM {$wpdb->postmeta} bcc_hall_kind
-                                         WHERE bcc_hall_kind.post_id    = p.ID
-                                           AND bcc_hall_kind.meta_key   = %s
-                                           AND bcc_hall_kind.meta_value = %s)))
+                        OR p.post_status <> %s)
                  ORDER BY p.ID DESC
                  LIMIT %d";
 
@@ -1812,14 +1792,12 @@ final class PeepSoGroupRepository
     /**
      * `transition_post_status` listener, bound in bcc-core.php: a group
      * entering or leaving `publish` drops the deny list (which lists every
-     * unpublished Hall) and the public trending ranking (which counts only
-     * posts the deny list lets through). Archiving a Hall and bringing it
-     * back are both such moves, so neither waits out a cache TTL.
+     * unpublished group) and the public trending ranking (which counts only
+     * posts the deny list lets through). Taking a community offline and
+     * bringing it back are both such moves, so neither waits out a cache TTL.
      *
-     * Any group, not only a Hall: telling them apart costs a meta read on
-     * every save, and a group changes status rarely enough that one extra
-     * recompute is free. A move that keeps the group as published or as
-     * unpublished (draft → trash, publish → publish) changes nothing.
+     * A move that keeps the group as published or as unpublished
+     * (draft → trash, publish → publish) changes nothing.
      */
     public static function bustOnGroupStatusChange(string $newStatus, string $oldStatus, mixed $post): void
     {
