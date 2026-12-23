@@ -62,7 +62,7 @@ final class PeepSoNotificationWriter
      *
      * @param int    $fromUserId   actor (the user who took the action)
      * @param int    $toUserId     recipient
-     * @param string $message      pre-rendered headline (≤200 chars; PeepSo truncates)
+     * @param string $message      pre-rendered headline; cut after 200 BYTES, between two characters
      * @param string $type         notification type slug (see NotificationType)
      * @param int    $moduleId     BCC module id (use BCC_NOTIFICATION_MODULE_ID)
      * @param int    $externalId   click-target id (post_id, page_id, etc.)
@@ -103,6 +103,10 @@ final class PeepSoNotificationWriter
             }
             return ['ok' => false, 'reason' => 'unavailable'];
         }
+
+        // PeepSo cuts after 200 bytes too, but also inside a character, and
+        // wpdb then refuses the row: no bell at all.
+        $message = mb_strcut($message, 0, 200, 'UTF-8');
 
         $service = \PeepSoNotifications::get_instance();
         $result = $service->add_notification(
