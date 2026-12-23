@@ -342,15 +342,38 @@ namespace BCC\Core\Repositories\Tests\GroupPrivacyRead {
         private const NON_GROUP_POST       = 61;
 
         /**
-         * Topic Halls 3b (F-597), for the strict deny list only: it also
-         * lists every unpublished Hall, whatever its privacy.
+         * For the strict deny list only: it also lists every group that is
+         * not published, whatever its privacy and its kind.
+         *
+         * @return array<int, array{type: string, status: string, privacy: string|null, kinds: list<string>, denied: bool}>
          */
-        private const ARCHIVED_HALL          = 62; // private, open: denied
-        private const TRASHED_HALL_NO_ROW    = 63; // trash, no privacy row: denied
-        private const PUBLISHED_HALL         = 64; // publish, open: not denied
-        private const UNPUBLISHED_OPEN_GROUP = 65; // private, open, not a Hall: not denied
-        private const HALL_KIND_ON_A_POST    = 66; // a post, not a group: not denied
-        private const ARCHIVED_HALL_TWO_ROWS = 67; // two 'hall' rows: denied ONCE
+        private static function statusRows(): array
+        {
+            $row = static fn (string $status, ?string $privacy, bool $denied, array $kinds = [], string $type = 'peepso-group'): array
+                => ['type' => $type, 'status' => $status, 'privacy' => $privacy, 'kinds' => $kinds, 'denied' => $denied];
+
+            return [
+                // Open groups: listed exactly while they are not published.
+                62 => $row('publish', '0', false),
+                63 => $row('unpublish', '0', true),   // the status PeepSo's bulk action writes
+                64 => $row('trash', '0', true),
+                65 => $row('private', '0', true),
+                66 => $row('draft', '0', true),
+                67 => $row('trash', null, true),      // no privacy row: open
+                68 => $row('publish', null, false),
+                // Closed and secret groups: listed whatever their status, ONCE.
+                69 => $row('publish', '1', true),
+                70 => $row('unpublish', '1', true),
+                71 => $row('draft', '2', true),
+                // Every kind of group follows the same rule.
+                72 => $row('publish', '0', false, ['hall']),
+                73 => $row('private', '0', true, ['hall', 'hall']),
+                74 => $row('unpublish', '0', true, ['holders']),
+                75 => $row('unpublish', '0', true, ['delegators']),
+                // Not a group at all.
+                76 => $row('private', '0', false, [], 'post'),
+            ];
+        }
 
         public function testTheRuleExecutesOnSqlite(): void
         {
@@ -563,20 +586,18 @@ namespace BCC\Core\Repositories\Tests\GroupPrivacyRead {
 
         /**
          * Both deny lists on the seeded engine: a group is denied exactly when
-         * `privacyForGroup()` answers 1 or 2, ONCE however many rows it has,
-         * newest first. Strict also keeps the trashed secret group.
+         * `privacyForGroup()` answers 1 or 2 or it is not published, ONCE
+         * however many rows it has, newest first.
          */
         private function assertDenyListsOnEngine(PDO $pdo): void
         {
             require_once __DIR__ . '/Stubs/object-cache-stubs.php';
             \BccTestPersistentCache::reset();
 
-            // Plain tables: the strict list reads postmeta in two subqueries
-            // (privacy and the Hall kind), which MySQL refuses on a
-            // TEMPORARY table (error 1137).
+            // Plain tables, dropped after.
             $expected = $this->seedEngine($pdo, false);
             try {
-                $this->seedHalls($pdo);
+                $this->seedStatusRows($pdo);
                 $this->assertDenyListsOnSeededEngine($pdo, $expected);
             } finally {
                 $this->dropEngineTables($pdo);
@@ -592,55 +613,58 @@ namespace BCC\Core\Repositories\Tests\GroupPrivacyRead {
                 self::assertSame($expected[$groupId], PeepSoGroupPrivacy::privacyForGroup($groupId), "group {$groupId} reads non-open");
             }
 
-            // The unpublished Halls join the trashed secret group, newest
-            // first, once each. The published Hall, the unpublished open
-            // group that is not a Hall, and the post that is not a group
-            // stay off.
-            $strict = array_merge(
-                [self::ARCHIVED_HALL_TWO_ROWS, self::TRASHED_HALL_NO_ROW, self::ARCHIVED_HALL, self::TRASHED_SECRET_GROUP],
-                $nonOpen
-            );
+            $strict = array_merge(self::deniedIds(self::statusRows()), [self::TRASHED_SECRET_GROUP], $nonOpen);
             self::assertSame($strict, PeepSoGroupRepository::getNonOpenGroupIdsStrict(500), 'the strict deny list');
 
             // At exactly the number of denied groups the strict list still
-            // answers: a group's second row (privacy or kind) never takes a
+            // answers: a group's second row, or its second reason, never takes a
             // slot and trips the truncation detector.
             \BccTestPersistentCache::reset();
             self::assertSame($strict, PeepSoGroupRepository::getNonOpenGroupIdsStrict(count($strict)), 'one slot per group');
 
-            // Brought back: a republished Hall leaves the list.
-            $pdo->exec('UPDATE ' . self::PREFIX . "posts SET post_status = 'publish' WHERE ID = " . self::ARCHIVED_HALL);
+            // Published again: the open ones leave the list, the closed and
+            // secret ones stay.
+            $rows = self::statusRows();
+            foreach ($rows as $id => $row) {
+                if ($row['type'] === 'peepso-group') {
+                    $pdo->exec('UPDATE ' . self::PREFIX . "posts SET post_status = 'publish' WHERE ID = " . $id);
+                    $rows[$id]['denied'] = in_array($row['privacy'], ['1', '2'], true);
+                }
+            }
             \BccTestPersistentCache::reset();
             self::assertSame(
-                array_values(array_diff($strict, [self::ARCHIVED_HALL])),
+                array_merge(self::deniedIds($rows), [self::TRASHED_SECRET_GROUP], $nonOpen),
                 PeepSoGroupRepository::getNonOpenGroupIdsStrict(500),
-                'a published Hall is not denied'
+                'publishing a group again takes the unpublished reason away, and only that'
             );
         }
 
-        /** The Hall rows for the strict deny list (see the constants). */
-        private function seedHalls(PDO $pdo): void
+        /**
+         * @param array<int, array{denied: bool}> $rows
+         * @return list<int> newest first
+         */
+        private static function deniedIds(array $rows): array
+        {
+            $ids = array_keys(array_filter($rows, static fn (array $row): bool => $row['denied']));
+            rsort($ids);
+
+            return $ids;
+        }
+
+        private function seedStatusRows(PDO $pdo): void
         {
             $metaId     = 5000;
             $insertPost = $pdo->prepare('INSERT INTO ' . self::PREFIX . 'posts (ID, post_type, post_status) VALUES (?, ?, ?)');
             $insertMeta = $pdo->prepare('INSERT INTO ' . self::PREFIX . 'postmeta (meta_id, post_id, meta_key, meta_value) VALUES (?, ?, ?, ?)');
-            /** @param list<string> $kinds */
-            $row        = static function (int $id, string $type, string $status, ?string $privacy, array $kinds) use ($insertPost, $insertMeta, &$metaId): void {
-                $insertPost->execute([$id, $type, $status]);
-                if ($privacy !== null) {
-                    $insertMeta->execute([$metaId++, $id, PeepSoGroupPrivacy::META_KEY, $privacy]);
+            foreach (self::statusRows() as $id => $row) {
+                $insertPost->execute([$id, $row['type'], $row['status']]);
+                if ($row['privacy'] !== null) {
+                    $insertMeta->execute([$metaId++, $id, PeepSoGroupPrivacy::META_KEY, $row['privacy']]);
                 }
-                foreach ($kinds as $kind) {
+                foreach ($row['kinds'] as $kind) {
                     $insertMeta->execute([$metaId++, $id, '_bcc_group_kind', $kind]);
                 }
-            };
-
-            $row(self::ARCHIVED_HALL, 'peepso-group', 'private', '0', ['hall']);
-            $row(self::TRASHED_HALL_NO_ROW, 'peepso-group', 'trash', null, ['hall']);
-            $row(self::PUBLISHED_HALL, 'peepso-group', 'publish', '0', ['hall']);
-            $row(self::UNPUBLISHED_OPEN_GROUP, 'peepso-group', 'private', '0', ['holders']);
-            $row(self::HALL_KIND_ON_A_POST, 'post', 'private', '0', ['hall']);
-            $row(self::ARCHIVED_HALL_TWO_ROWS, 'peepso-group', 'private', '0', ['hall', 'hall']);
+            }
         }
 
         private function assertRuleOnEngine(PDO $pdo): void

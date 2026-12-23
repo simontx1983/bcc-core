@@ -7,6 +7,7 @@ namespace BCC\Core\Repositories\Tests\NonOpenStrict;
 use BCC\Core\Repositories\PeepSoGroupPrivacy;
 use BCC\Core\Repositories\PeepSoGroupRepository;
 use PHPUnit\Framework\Attributes\CoversMethod;
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\PreserveGlobalState;
 use PHPUnit\Framework\Attributes\RunTestsInSeparateProcesses;
 use PHPUnit\Framework\TestCase;
@@ -236,72 +237,54 @@ final class NonOpenGroupIdsStrictTest extends TestCase
     }
 
 
-    // ── post_status: the deny list ignores it ──────────────────────────
+    // ── post_status: it only ever adds groups ──────────────────────────
 
     /**
-     * THE FIX. A deny list must be OVER-inclusive. Filtering to `publish`
-     * dropped a TRASHED or draft secret group out of the set, so its posts
-     * stopped being excluded — and a caller that replaces its visibility
-     * gate with this list would then show them to anyone. Nothing about
-     * moving a group row to the trash makes its content public.
+     * A deny list must be OVER-inclusive: a closed or secret group is listed
+     * whatever its status, and an unpublished group whatever its privacy or
+     * its kind. PeepSoGroupPrivacyReadTest executes the statement; this pins
+     * its shape.
      */
-    public function testTheStrictQueryDoesNotFilterOnPostStatus(): void
+    public function testTheStatusTestStandsBesideThePrivacyHalfAndOnlyAdds(): void
     {
         $wpdb = $this->installWpdb([]);
 
         PeepSoGroupRepository::getNonOpenGroupIdsStrict(500);
 
-        // The one status test in the query is the Hall half's "NOT
-        // published", OR-ed beside the privacy half: it can only add groups.
-        self::assertSame(1, substr_count($wpdb->lastSql, 'post_status'), 'no status filter beyond the Hall half');
         self::assertStringContainsString(
-            '(' . PeepSoGroupPrivacy::nonOpenSql('p.ID') . " OR (p.post_status <> 'publish' AND EXISTS (",
+            "WHERE p.post_type = 'peepso-group' AND ("
+                . PeepSoGroupPrivacy::nonOpenSql('p.ID')
+                . " OR p.post_status <> 'publish') ORDER BY",
             $wpdb->lastSql,
-            'the privacy half stands alone, whatever the status'
+            'two halves, OR-ed inside one bracket, both inside the group-type filter'
         );
-        self::assertStringNotContainsString("p.post_status = 'publish'", $wpdb->lastSql);
-        self::assertStringContainsString("p.post_type = 'peepso-group'", $wpdb->lastSql);
+        self::assertSame(1, substr_count($wpdb->lastSql, 'post_status'), 'no other status filter');
+        self::assertStringNotContainsString('_bcc_group_kind', $wpdb->lastSql, 'the kind of group does not matter');
     }
 
-    // ── topic Halls 3b: an unpublished Hall is denied ──────────────────
-
-    /**
-     * An archived Hall is unpublished, and Halls are open, so the privacy
-     * half alone would leave its posts in every feed. The Hall half lists
-     * every group with a 'hall' kind row that is not published, whatever
-     * its privacy, read as an EXISTS (a group comes back once) with the
-     * kind compared exactly as listHalls() compares it.
-     */
-    public function testAnUnpublishedHallIsOnTheDenyList(): void
+    /** @return array<string, array{string}> the key endings used before every unpublished group was listed */
+    public static function retiredKeyEndings(): array
     {
-        $wpdb = $this->installWpdb([]);
-
-        PeepSoGroupRepository::getNonOpenGroupIdsStrict(500);
-
-        $hallHalf = "(p.post_status <> 'publish' AND EXISTS (SELECT 1 FROM wp_postmeta bcc_hall_kind"
-            . ' WHERE bcc_hall_kind.post_id = p.ID'
-            . " AND bcc_hall_kind.meta_key = '_bcc_group_kind'"
-            . " AND bcc_hall_kind.meta_value = 'hall'))";
-        self::assertStringContainsString(' OR ' . $hallHalf . ')', $wpdb->lastSql, 'OR-ed with the privacy half, inside one bracket');
-        self::assertStringContainsString("WHERE p.post_type = 'peepso-group' AND (", $wpdb->lastSql, 'both halves stay inside the group-type filter');
+        return ['before Halls joined' => [':strict'], 'when only Halls had joined' => [':strict:halls']];
     }
 
     /**
-     * Lists cached before unpublished Halls joined the set are never
+     * Lists cached before every unpublished group joined the set are never
      * served: the new key has a segment no earlier key had.
      */
-    public function testTheCacheKeyRetiresListsCachedBeforeHallsJoined(): void
+    #[DataProvider('retiredKeyEndings')]
+    public function testTheCacheKeyRetiresEarlierLists(string $ending): void
     {
         $wpdb = $this->installWpdb(['9']);
 
         $cacheKey = new \ReflectionMethod(PeepSoGroupRepository::class, 'nonOpenCacheKey');
         $group    = (new \ReflectionClassConstant(PeepSoGroupRepository::class, 'NONOPEN_CACHE_GROUP'))->getValue();
-        $oldKey   = $cacheKey->invoke(null, 500) . ':strict';
-        wp_cache_set($oldKey, [4], $group);
+        $base     = $cacheKey->invoke(null, 500);
+        wp_cache_set($base . $ending, [4], $group);
 
         self::assertSame([9], PeepSoGroupRepository::getNonOpenGroupIdsStrict(500), 'the old list is not read');
         self::assertSame(1, $wpdb->queryCount);
-        self::assertSame([9], wp_cache_get($oldKey . ':halls', $group), 'stored under the new key');
+        self::assertSame([9], wp_cache_get($base . ':strict:unpublished', $group), 'stored under the new key');
     }
 
     /**
@@ -336,15 +319,15 @@ final class NonOpenGroupIdsStrictTest extends TestCase
     }
 
     /**
-     * The cap now counts trashed and draft non-open groups too, so
-     * truncation arrives sooner on a site with many of them. It still
-     * degrades CLOSED — null, and the caller keeps its stricter gate.
+     * The cap counts unpublished groups too, so truncation arrives sooner
+     * on a site with many of them. It still degrades CLOSED — null, and the
+     * caller keeps its stricter gate.
      */
-    public function testTrashedGroupsCountTowardTheCapAndTruncationStillFailsClosed(): void
+    public function testUnpublishedGroupsCountTowardTheCapAndTruncationStillFailsClosed(): void
     {
         $limit = 4;
-        // limit + 1 rows come back, as they would if trashed groups pushed
-        // the set past the bound.
+        // limit + 1 rows come back, as they would if unpublished groups
+        // pushed the set past the bound.
         $this->installWpdb(array_map('strval', range(1, $limit + 1)));
 
         self::assertNull(PeepSoGroupRepository::getNonOpenGroupIdsStrict($limit));
