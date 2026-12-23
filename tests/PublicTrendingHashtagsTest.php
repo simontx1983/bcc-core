@@ -259,13 +259,16 @@ final class PublicTrendingHashtagsTest extends TestCase
         }
     }
 
-    public function testNoNonOpenGroupAddsNoSyndicationClause(): void
+    public function testNoNonOpenGroupAsksOnlyWhetherTheGroupIsPublished(): void
     {
         $GLOBALS['__pt']['results'] = [self::candidates(['a']), self::totals([1])];
 
         PeepSoHashtagRepository::getTrendingPubliclyVisible(5);
 
-        self::assertStringNotContainsString('gsg_', $GLOBALS['__pt']['sql'][1]);
+        $published = \BCC\Core\Repositories\PeepSoGroupRepository::everyGroupPublishedSql('wp_postmeta', 'p');
+        self::assertStringContainsString(' AND ' . $published . ' AND EXISTS (SELECT 1 FROM wp_peepso_activities a_pub', $GLOBALS['__pt']['sql'][1]);
+        self::assertStringNotContainsString('gsg_g', $GLOBALS['__pt']['sql'][1]);
+        self::assertStringNotContainsString('gsg_at', $GLOBALS['__pt']['sql'][1]);
     }
 
     /**

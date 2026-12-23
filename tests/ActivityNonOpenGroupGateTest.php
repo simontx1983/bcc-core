@@ -30,11 +30,14 @@ namespace BCC\Core\Feed\Tests\NonOpenGroups {
         // Every privacy-at-post row non-open after TRIM, NULL included as "other".
         private const MADE_WHILE_NON_OPEN = "(EXISTS (SELECT 1 FROM wp_postmeta gsg_at WHERE gsg_at.post_id = p.ID AND gsg_at.meta_key = '_bcc_post_group_privacy_at_post' AND CAST(TRIM(gsg_at.meta_value) AS BINARY) IN ('1','2')) AND NOT EXISTS (SELECT 1 FROM wp_postmeta gsg_at_x WHERE gsg_at_x.post_id = p.ID AND gsg_at_x.meta_key = '_bcc_post_group_privacy_at_post' AND (gsg_at_x.meta_value IS NULL OR CAST(TRIM(gsg_at_x.meta_value) AS BINARY) NOT IN ('1','2'))))";
 
-        private const NON_OPEN_7_9 = "(NOT EXISTS (SELECT 1 FROM wp_postmeta gsg_g WHERE gsg_g.post_id = p.ID"
-            . " AND gsg_g.meta_key = 'peepso_group_id' AND gsg_g.meta_value IN ('7','9')) OR " . self::MADE_WHILE_NON_OPEN . ")";
+        /** Every group the post is tagged with is published. */
+        private const EVERY_GROUP_PUBLISHED = "NOT EXISTS (SELECT 1 FROM wp_postmeta gsg_s LEFT JOIN wp_posts gsg_p ON gsg_p.ID = CAST(gsg_s.meta_value AS UNSIGNED) AND gsg_p.post_type = 'peepso-group' AND gsg_p.post_status = 'publish' WHERE gsg_s.post_id = p.ID AND gsg_s.meta_key = 'peepso_group_id' AND CAST(gsg_s.meta_value AS SIGNED) > 0 AND gsg_p.ID IS NULL)";
 
-        private const ANY_GROUP = "(NOT EXISTS (SELECT 1 FROM wp_postmeta gsg_g WHERE gsg_g.post_id = p.ID"
-            . " AND gsg_g.meta_key = 'peepso_group_id') OR " . self::MADE_WHILE_NON_OPEN . ")";
+        private const NON_OPEN_7_9 = "(" . self::EVERY_GROUP_PUBLISHED . " AND (NOT EXISTS (SELECT 1 FROM wp_postmeta gsg_g WHERE gsg_g.post_id = p.ID"
+            . " AND gsg_g.meta_key = 'peepso_group_id' AND gsg_g.meta_value IN ('7','9')) OR " . self::MADE_WHILE_NON_OPEN . "))";
+
+        private const ANY_GROUP = "(" . self::EVERY_GROUP_PUBLISHED . " AND (NOT EXISTS (SELECT 1 FROM wp_postmeta gsg_g WHERE gsg_g.post_id = p.ID"
+            . " AND gsg_g.meta_key = 'peepso_group_id') OR " . self::MADE_WHILE_NON_OPEN . "))";
 
         /** @var mixed */
         private $priorWpdb;
@@ -72,14 +75,17 @@ namespace BCC\Core\Feed\Tests\NonOpenGroups {
             self::assertStringContainsString("CAST(vis_pm.meta_value AS BINARY) IN ('public_all')", self::sql());
         }
 
-        public function testNoNonOpenGroupsAddsNothing(): void
+        /** An empty set still leaves the status of the post's own groups to ask. */
+        public function testNoNonOpenGroupsAsksOnlyWhetherTheGroupIsPublished(): void
         {
             $GLOBALS['wpdb'] = new RenderingWpdb();
             \bcc_test_seed_nonopen_groups([]);
 
             PeepSoActivityRepository::getActivities(null, null, null, null, 10);
 
-            self::assertStringNotContainsString('gsg_', self::sql());
+            self::assertStringContainsString(' AND ' . self::EVERY_GROUP_PUBLISHED, self::sql());
+            self::assertStringNotContainsString('gsg_g', self::sql());
+            self::assertStringNotContainsString('gsg_at', self::sql());
         }
 
         public function testAFailedLookupDropsEveryGroupTaggedPost(): void

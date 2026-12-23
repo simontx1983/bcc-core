@@ -526,8 +526,9 @@ final class ActivityFeedService
      * Mirrors `getActivities()`'s global-feed visibility predicate:
      * a group-tagged post is visible outside the group only when
      * explicitly marked `public_all` AND the shared group-syndication
-     * rule allows it ({@see GroupSyndicationGate}: its group is open now,
-     * or it was made public_all while the group was already non-open).
+     * rule allows it ({@see GroupSyndicationGate}: its group is published,
+     * and is open now or the post was made public_all while the group was
+     * already non-open).
      * Non-group posts are always visible.
      *
      * Fails closed: if the non-open group set can't be read (query error
@@ -603,9 +604,10 @@ final class ActivityFeedService
         }
         $privacyAtPost = $row->bcc_privacy_at_post ?? '';
         if (GroupSyndicationGate::madeWhileNonOpen($privacyAtPost)) {
-            // A deliberate non-open syndication passes whatever the
-            // group's state is now: no need to read the non-open set.
-            return true;
+            // A deliberate non-open syndication: no need to read the
+            // non-open set. The gate still asks whether the group is
+            // published.
+            return GroupSyndicationGate::allows($groupIds, $privacyAtPost, null);
         }
         return GroupSyndicationGate::allows(
             $groupIds,

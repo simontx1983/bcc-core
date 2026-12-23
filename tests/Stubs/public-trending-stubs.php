@@ -285,7 +285,7 @@ namespace {
             /** @return int|false */
             public function query(string $sql)
             {
-                if (preg_match("/p\.post_type\s*=\s*'peepso-group'/", $sql) === 1) {
+                if (preg_match("/\bp\.post_type\s*=\s*'peepso-group'/", $sql) === 1) {
                     return $this->answerNonOpenQuery($sql);
                 }
                 $GLOBALS['__pt']['sql'][] = $sql;

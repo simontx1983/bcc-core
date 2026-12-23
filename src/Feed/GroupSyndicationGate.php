@@ -11,6 +11,7 @@
  * `_bcc_post_visibility = 'public_all'` (the existing gate, applied by
  * the callers) AND this rule allows it:
  *
+ *   - its group is not published now, or is gone               → DROPPED
  *   - its group is open now                                  → allowed
  *   - its group is non-open now, but the post was made public_all while
  *     the group was ALREADY non-open (a deliberate syndication;
@@ -22,6 +23,12 @@
  * F-23, user decision 2026-11-11 (option B). A post in several groups
  * is dropped if ANY of them drops it.
  *
+ * The first line is the owner's decision of 2026-12-22/23: "public_all
+ * wins" holds while the community is published. It is asked per post, from
+ * the status of the post's own groups, never read off the non-open set:
+ * that set holds published closed and secret groups too, and cannot name a
+ * group that no longer exists.
+ *
  * The record is `_bcc_post_group_privacy_at_post`: the group's
  * `peepso_group_privacy` ('0' open, '1' closed, '2' secret) at the moment
  * the visibility was stamped, written by PeepSoStatusWriter::
@@ -29,7 +36,8 @@
  *
  * FAIL CLOSED: when the non-open group set can't be read (null: query
  * error or over the cap), only posts recorded as made while non-open
- * syndicate. Those are syndicable whatever the group's state is now.
+ * syndicate, and only while their group is published. A status that can't
+ * be read counts as not published.
  *
  * DUPLICATE ROWS fold STRICTEST-WINS, in SQL as in PHP: a group-facts value
  * that grants something (`public_all`; "made while non-open") counts only
@@ -42,6 +50,8 @@
 declare(strict_types=1);
 
 namespace BCC\Core\Feed;
+
+use BCC\Core\Repositories\PeepSoGroupRepository;
 
 if (!defined('ABSPATH')) {
     exit;
@@ -69,11 +79,15 @@ final class GroupSyndicationGate
      * "Made while non-open" holds only when EVERY privacy-at-post row is
      * non-open after TRIM(), mirroring {@see madeWhileNonOpen()}.
      *
+     * The status of the post's groups is always asked, whatever the set is:
+     * unknown, empty, or without the group.
+     *
      * @param list<int>|null $nonOpenGroupIds from PeepSoGroupRepository::getNonOpenGroupIdsStrict(); null = unknown → fail closed
      * @return array{where: string, params: list<string>}
      */
     public static function sqlPredicate(string $postmetaTable, ?array $nonOpenGroupIds, string $postAlias = 'p'): array
     {
+        $published        = PeepSoGroupRepository::everyGroupPublishedSql($postmetaTable, $postAlias);
         $madeWhileNonOpen = self::everyRowIn($postmetaTable, $postAlias, 'gsg_at', self::META_PRIVACY_AT_POST, self::NON_OPEN_PRIVACY, true);
 
         if ($nonOpenGroupIds === null) {
@@ -82,12 +96,15 @@ final class GroupSyndicationGate
             $inAnyGroup = 'EXISTS (SELECT 1 FROM ' . $postmetaTable . ' gsg_g'
                 . ' WHERE gsg_g.post_id = ' . $postAlias . '.ID'
                 . " AND gsg_g.meta_key = 'peepso_group_id')";
-            return ['where' => '(NOT ' . $inAnyGroup . ' OR ' . $madeWhileNonOpen['where'] . ')', 'params' => $madeWhileNonOpen['params']];
+            return [
+                'where'  => '(' . $published . ' AND (NOT ' . $inAnyGroup . ' OR ' . $madeWhileNonOpen['where'] . '))',
+                'params' => $madeWhileNonOpen['params'],
+            ];
         }
 
         $ids = self::cleanIds($nonOpenGroupIds);
         if ($ids === []) {
-            return ['where' => '', 'params' => []];
+            return ['where' => $published, 'params' => []];
         }
 
         $placeholders = implode(',', array_fill(0, count($ids), '%s'));
@@ -97,7 +114,7 @@ final class GroupSyndicationGate
             . ' AND gsg_g.meta_value IN (' . $placeholders . '))';
 
         return [
-            'where'  => '(NOT ' . $inNonOpen . ' OR ' . $madeWhileNonOpen['where'] . ')',
+            'where'  => '(' . $published . ' AND (NOT ' . $inNonOpen . ' OR ' . $madeWhileNonOpen['where'] . '))',
             'params' => array_merge(
                 array_map(static fn(int $id): string => (string) $id, $ids),
                 $madeWhileNonOpen['params']
@@ -177,7 +194,9 @@ final class GroupSyndicationGate
     }
 
     /**
-     * The same rule for one post, in PHP (the permalink path).
+     * The same rule for one post, in PHP (the permalink path). A caller
+     * that knows the post was made while non-open need not read the set:
+     * null gives that post the same answer.
      *
      * @param list<int>      $postGroupIds    the post's peepso_group_id values
      * @param mixed          $privacyAtPost   the post's META_PRIVACY_AT_POST value
@@ -188,6 +207,9 @@ final class GroupSyndicationGate
         $groups = self::cleanIds($postGroupIds);
         if ($groups === []) {
             return true;
+        }
+        if (PeepSoGroupRepository::allPublishedOrUnknown($groups) !== true) {
+            return false; // not published, gone, or unreadable
         }
         if (self::madeWhileNonOpen($privacyAtPost)) {
             return true;

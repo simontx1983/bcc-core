@@ -40,6 +40,9 @@ namespace BCC\Core\Feed\Tests\RestrictedGroups {
         // Per post: in no group, or EVERY visibility row is public_all.
         private const PUBLIC_ALL_GATE = "(NOT EXISTS (SELECT 1 FROM wp_postmeta gx_pm WHERE gx_pm.post_id = p.ID AND gx_pm.meta_key = 'peepso_group_id') OR (EXISTS (SELECT 1 FROM wp_postmeta vis_pm WHERE vis_pm.post_id = p.ID AND vis_pm.meta_key = '_bcc_post_visibility' AND CAST(vis_pm.meta_value AS BINARY) IN ('public_all')) AND NOT EXISTS (SELECT 1 FROM wp_postmeta vis_pm_x WHERE vis_pm_x.post_id = p.ID AND vis_pm_x.meta_key = '_bcc_post_visibility' AND (vis_pm_x.meta_value IS NULL OR CAST(vis_pm_x.meta_value AS BINARY) NOT IN ('public_all')))))";
 
+        // Every group the post is tagged with is published (the global gate only).
+        private const EVERY_GROUP_PUBLISHED = "NOT EXISTS (SELECT 1 FROM wp_postmeta gsg_s LEFT JOIN wp_posts gsg_p ON gsg_p.ID = CAST(gsg_s.meta_value AS UNSIGNED) AND gsg_p.post_type = 'peepso-group' AND gsg_p.post_status = 'publish' WHERE gsg_s.post_id = p.ID AND gsg_s.meta_key = 'peepso_group_id' AND CAST(gsg_s.meta_value AS SIGNED) > 0 AND gsg_p.ID IS NULL)";
+
         private const DENY_7_9 = "NOT EXISTS (SELECT 1 FROM wp_postmeta rg_pm WHERE rg_pm.post_id = p.ID"
             . " AND rg_pm.meta_key = 'peepso_group_id' AND rg_pm.meta_value IN ('7','9'))";
 
@@ -118,7 +121,7 @@ namespace BCC\Core\Feed\Tests\RestrictedGroups {
 
             self::assertSame(
                 self::SELECT_PREFIX . self::BASE_WHERE
-                    . self::DEFAULT_MODULES . ' AND ' . self::PUBLIC_ALL_GATE . self::TAIL . '10',
+                    . self::DEFAULT_MODULES . ' AND ' . self::PUBLIC_ALL_GATE . ' AND ' . self::EVERY_GROUP_PUBLISHED . self::TAIL . '10',
                 PageClassSqlSnapshot::withoutClassProof(trim($wpdb->lastSql))
             );
         }
@@ -157,7 +160,7 @@ namespace BCC\Core\Feed\Tests\RestrictedGroups {
                     . ' AND a.act_module_id IN (1,204,207)'
                     . " AND (p.post_date_gmt < '2026-11-10 10:00:00'"
                     . " OR (p.post_date_gmt = '2026-11-10 10:00:00' AND a.act_id < 900))"
-                    . ' AND ' . self::PUBLIC_ALL_GATE . self::TAIL . '21',
+                    . ' AND ' . self::PUBLIC_ALL_GATE . ' AND ' . self::EVERY_GROUP_PUBLISHED . self::TAIL . '21',
                 PageClassSqlSnapshot::withoutClassProof(trim($wpdb->lastSql))
             );
         }

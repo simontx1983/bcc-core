@@ -6,8 +6,11 @@ namespace BCC\Core\Feed\Tests\Syndication;
 
 use BCC\Core\Feed\GroupSyndicationGate;
 use BCC\Core\PeepSo\PeepSoStatusWriter;
+use BCC\Core\Repositories\PeepSoGroupRepository;
+use BCC\Core\Tests\Stubs\GroupStatusWpdb;
 use PHPUnit\Framework\Attributes\CoversClass;
 use PHPUnit\Framework\Attributes\CoversMethod;
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\PreserveGlobalState;
 use PHPUnit\Framework\Attributes\RunTestsInSeparateProcesses;
 use PHPUnit\Framework\TestCase;
@@ -16,6 +19,7 @@ use PHPUnit\Framework\TestCase;
  * The shared group-syndication rule (F-23 option B + Gate 12), and the
  * writer that records what it needs.
  *
+ *   group not published, gone or unreadable       → dropped, always
  *   group open now                                → syndicates
  *   group non-open now, made while non-open       → syndicates (Gate 12)
  *   group non-open now, made while open/no record → dropped
@@ -31,6 +35,74 @@ use PHPUnit\Framework\TestCase;
 #[PreserveGlobalState(false)]
 final class GroupSyndicationGateTest extends TestCase
 {
+    private GroupStatusWpdb $db;
+
+    protected function setUp(): void
+    {
+        require_once __DIR__ . '/Stubs/group-status-wpdb.php';
+        $this->db = GroupStatusWpdb::install([7 => 'publish', 9 => 'publish', 12 => 'publish']);
+    }
+
+    // ── the community is not published ──────────────────────────────
+
+    /** @return iterable<string, array{0: string|null}> */
+    public static function notPublished(): iterable
+    {
+        foreach (['unpublish', 'trash', 'private', 'draft', 'pending', 'auto-draft'] as $status) {
+            yield $status => [$status];
+        }
+        yield 'the community no longer exists' => [null];
+    }
+
+    /** Whatever the post recorded, and whatever the non-open set says or cannot say. */
+    #[DataProvider('notPublished')]
+    public function testAPostOfACommunityThatIsNotPublishedIsDropped(?string $status): void
+    {
+        $this->db->status = [9 => 'publish'] + ($status === null ? [] : [7 => $status]);
+
+        foreach (['0', '1', '2', '', null] as $privacyAtPost) {
+            foreach ([[7], [], [9], null] as $set) {
+                self::assertFalse(GroupSyndicationGate::allows([7], $privacyAtPost, $set), json_encode([$privacyAtPost, $set]) ?: '');
+                self::assertFalse(GroupSyndicationGate::allows([9, 7], $privacyAtPost, $set), 'one of its two communities');
+            }
+        }
+    }
+
+    public function testPublishedAgainThePostSyndicatesAsBefore(): void
+    {
+        require_once __DIR__ . '/Stubs/object-cache-stubs.php';
+        $this->db->status[7] = 'unpublish';
+        self::assertFalse(GroupSyndicationGate::allows([7], '1', [7]));
+
+        $this->db->status[7] = 'publish';
+        PeepSoGroupRepository::bustNonOpenGroupIdsCache(); // what the status change runs
+        self::assertTrue(GroupSyndicationGate::allows([7], '1', [7]));
+        self::assertTrue(GroupSyndicationGate::allows([7], '0', []));
+        self::assertFalse(GroupSyndicationGate::allows([7], '0', [7]));
+    }
+
+    public function testAStatusThatCannotBeReadDropsThePostAndIsNotRemembered(): void
+    {
+        $this->db->fail = true;
+        self::assertFalse(GroupSyndicationGate::allows([7], '1', [7]));
+        self::assertFalse(GroupSyndicationGate::allows([7], '0', []));
+        self::assertNull(PeepSoGroupRepository::allPublishedOrUnknown([7]));
+
+        $this->db->fail = false;
+        self::assertTrue(GroupSyndicationGate::allows([7], '1', [7]));
+    }
+
+    public function testTheStatusIsReadOncePerCommunityNotPerPost(): void
+    {
+        foreach ([[7], [7], [7, 9], [9], [9, 7]] as $groups) {
+            self::assertTrue(GroupSyndicationGate::allows($groups, '1', null));
+        }
+        self::assertCount(2, $this->db->reads, 'one for 7, one for 9');
+
+        GroupSyndicationGate::allows([], '1', null);
+        self::assertCount(2, $this->db->reads, 'a post in no group asks nothing');
+    }
+
     public function testNonGroupPostAlwaysPasses(): void
     {
         self::assertTrue(GroupSyndicationGate::allows([], '', [7]));
@@ -43,7 +115,7 @@ final class GroupSyndicationGateTest extends TestCase
         self::assertTrue(GroupSyndicationGate::allows([7], '', [9]));
     }
 
-    public function testMadeWhileNonOpenPassesWhateverTheGroupIsNow(): void
+    public function testMadeWhileNonOpenPassesWhateverTheGroupsPrivacyIsNow(): void
     {
         self::assertTrue(GroupSyndicationGate::allows([7], '1', [7]));
         self::assertTrue(GroupSyndicationGate::allows([7], '2', [7]));
@@ -78,9 +150,12 @@ final class GroupSyndicationGateTest extends TestCase
         self::assertFalse(GroupSyndicationGate::allows([7], '0', null));
     }
 
-    public function testSqlPredicateAddsNothingWhenNoGroupIsNonOpen(): void
+    public function testSqlPredicateWithNoNonOpenGroupAsksOnlyWhetherTheGroupIsPublished(): void
     {
-        self::assertSame(['where' => '', 'params' => []], GroupSyndicationGate::sqlPredicate('wp_postmeta', []));
+        self::assertSame(
+            ['where' => PeepSoGroupRepository::everyGroupPublishedSql('wp_postmeta', 'p'), 'params' => []],
+            GroupSyndicationGate::sqlPredicate('wp_postmeta', [])
+        );
     }
 
     public function testSqlPredicateBindsTheNonOpenIdsAndKeepsTheGate12Escape(): void
@@ -91,7 +166,7 @@ final class GroupSyndicationGateTest extends TestCase
         // Every privacy row must be non-open (after TRIM), a NULL row included as "other".
         self::assertStringContainsString("_bcc_post_group_privacy_at_post' AND CAST(TRIM(gsg_at.meta_value) AS BINARY) IN (%s,%s)", $p['where']);
         self::assertStringContainsString("(gsg_at_x.meta_value IS NULL OR CAST(TRIM(gsg_at_x.meta_value) AS BINARY) NOT IN (%s,%s))", $p['where']);
-        self::assertStringStartsWith('(NOT EXISTS', $p['where']);
+        self::assertStringStartsWith('(' . PeepSoGroupRepository::everyGroupPublishedSql('wp_postmeta', 'p') . ' AND (NOT EXISTS', $p['where']);
     }
 
     public function testEveryRowInWithNothingAllowedMatchesNothing(): void
@@ -120,6 +195,7 @@ final class GroupSyndicationGateTest extends TestCase
         $p = GroupSyndicationGate::sqlPredicate('wp_postmeta', null);
         self::assertSame(['1', '2', '1', '2'], $p['params']);
         self::assertStringNotContainsString('gsg_g.meta_value IN', $p['where']);
+        self::assertStringStartsWith('(' . PeepSoGroupRepository::everyGroupPublishedSql('wp_postmeta', 'p') . ' AND (NOT EXISTS', $p['where']);
         self::assertStringContainsString("gsg_g.meta_key = 'peepso_group_id')", $p['where']);
         self::assertStringContainsString('CAST(TRIM(gsg_at.meta_value) AS BINARY) IN', $p['where'], 'Gate 12 escape kept');
     }

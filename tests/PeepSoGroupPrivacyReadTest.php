@@ -622,6 +622,10 @@ namespace BCC\Core\Repositories\Tests\GroupPrivacyRead {
             \BccTestPersistentCache::reset();
             self::assertSame($strict, PeepSoGroupRepository::getNonOpenGroupIdsStrict(count($strict)), 'one slot per group');
 
+            // One fewer, and the extra row the query asks for says so.
+            \BccTestPersistentCache::reset();
+            self::assertNull(PeepSoGroupRepository::getNonOpenGroupIdsStrict(count($strict) - 1), 'over the limit is unknown, never cut');
+
             // Published again: the open ones leave the list, the closed and
             // secret ones stay.
             $rows = self::statusRows();

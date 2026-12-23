@@ -6,6 +6,7 @@ namespace BCC\Core\Feed\Tests\GroupFactsAllRow;
 
 use BCC\Core\Feed\GroupSyndicationGate as G;
 use BCC\Core\Repositories\PeepSoActivityRepository;
+use BCC\Core\Repositories\PeepSoGroupRepository;
 use BCC\Core\Tests\Stubs\PdoWpdb;
 use BCC\Core\Tests\Stubs\RenderingWpdb;
 use PDO;
@@ -26,7 +27,8 @@ require_once __DIR__ . '/Stubs/rendering-wpdb.php';
  * This EXECUTES the SQL, over duplicate rows inserted in both orders:
  *   - GroupSyndicationGate::publicAllPredicate() (global feed, trending);
  *   - everyRowIn() with the non-member values (group teaser, profile parity);
- *   - sqlPredicate() with a known and an unknown non-open set, TRIM included;
+ *   - sqlPredicate() with a known and an unknown non-open set, TRIM included,
+ *     and with the post's groups in every status, against allows();
  *   - getById()'s `bcc_post_visibility` / `bcc_privacy_at_post` columns,
  *     which must AGREE with the predicates on every case.
  *
@@ -216,7 +218,53 @@ final class GroupFactsAllRowSqlTest extends TestCase
         $this->seed([], [], []);
         $this->expect('unknown, no group', true, $this->holds($unknown));
 
+        $this->assertTheGroupsStatusDecides();
+
         self::assertSame([], $this->mismatches, "duplicate group-facts rows did not fold strictest-wins:\n" . implode("\n", $this->mismatches));
+    }
+
+    /**
+     * A post leaves its group only while EVERY group it is tagged with is
+     * published, whatever it recorded and whatever the set says; and allows()
+     * answers the same for the same rows.
+     */
+    private function assertTheGroupsStatusDecides(): void
+    {
+        \assert($this->pdo !== null);
+        $pm = $this->prefix . 'postmeta';
+        // null = no row; 'page' = a published post of another type.
+        foreach (['publish', 'unpublish', 'trash', 'private', 'draft', null, 'page'] as $status) {
+            $this->pdo->exec('DELETE FROM ' . $this->prefix . 'posts WHERE ID = 7');
+            if ($status !== null) {
+                $this->group(7, $status === 'page' ? 'publish' : $status, $status === 'page' ? 'page' : 'peepso-group');
+            }
+            foreach ([[7], [], null] as $set) {
+                foreach (['0', '1', '2'] as $privacy) {
+                    foreach ([['7'], ['7', '8'], ['8', '7']] as $groups) {
+                        $what = sprintf('status=%s set=%s privacy=%s groups=%s', $status ?? 'gone', json_encode($set), $privacy, self::show($groups));
+                        $this->seed($groups, [], [$privacy]);
+                        $holds = $status === 'publish' && ($privacy !== '0' || $set === []);
+                        $this->expect($what, $holds, $this->holds(G::sqlPredicate($pm, $set)));
+                        require_once __DIR__ . '/Stubs/object-cache-stubs.php';
+                        PeepSoGroupRepository::bustNonOpenGroupIdsCache();
+                        $this->expect('allows() ' . $what, $holds, G::allows(array_map('intval', $groups), $privacy, $set));
+                    }
+                }
+            }
+        }
+
+        // A tag that names no group is no group, in SQL as in PHP.
+        foreach (['0', '-5', 'abc', ''] as $tag) {
+            $this->seed([$tag], [], []);
+            $this->expect("tag '{$tag}'", true, $this->holds(G::sqlPredicate($pm, [])));
+        }
+    }
+
+    private function group(int $id, string $status, string $type = 'peepso-group'): void
+    {
+        \assert($this->pdo !== null);
+        $this->pdo->prepare('INSERT INTO ' . $this->prefix . 'posts (ID, post_author, post_date_gmt, post_status, post_type, post_name, post_title) VALUES (?, 1, ?, ?, ?, ?, ?)')
+            ->execute([$id, '2026-11-01 00:00:00', $status, $type, 'g' . $id, 'Group ' . $id]);
     }
 
     // ── harness ─────────────────────────────────────────────────────────
@@ -234,13 +282,16 @@ final class GroupFactsAllRowSqlTest extends TestCase
         $pdo->exec('CREATE TABLE ' . $prefix . 'postmeta (' . $id
             . ', post_id BIGINT NOT NULL, meta_key VARCHAR(255) NULL, meta_value LONGTEXT NULL)' . $charset);
         $pdo->exec('CREATE TABLE ' . $prefix . 'posts (ID BIGINT NOT NULL, post_author BIGINT NOT NULL,'
-            . " post_date_gmt DATETIME NOT NULL, post_status VARCHAR(20) NOT NULL, post_type VARCHAR(20) NOT NULL DEFAULT 'peepso-post')" . $charset);
+            . " post_date_gmt DATETIME NOT NULL, post_status VARCHAR(20) NOT NULL, post_type VARCHAR(20) NOT NULL DEFAULT 'peepso-post',"
+            . " post_name VARCHAR(200) NOT NULL DEFAULT '', post_title VARCHAR(200) NOT NULL DEFAULT '')" . $charset);
         $pdo->exec('CREATE TABLE ' . $prefix . 'peepso_activities (act_id BIGINT NOT NULL, act_owner_id BIGINT NOT NULL,'
             . ' act_module_id INT NOT NULL, act_external_id BIGINT NOT NULL, act_access SMALLINT NULL, act_repost_id BIGINT NULL,'
             . ' act_comment_object_id BIGINT NULL DEFAULT 0, act_comment_module_id INT NULL DEFAULT 0)' . $charset);
         $pdo->exec('INSERT INTO ' . $prefix . "posts (ID, post_author, post_date_gmt, post_status) VALUES (1, 5, '2026-11-24 00:00:00', 'publish')");
         $pdo->exec('INSERT INTO ' . $prefix . 'peepso_activities (act_id, act_owner_id, act_module_id, act_external_id, act_access, act_repost_id)'
             . ' VALUES (' . self::ACT . ', 5, 1, ' . self::POST . ', NULL, NULL)');
+        $this->group(7, 'publish');
+        $this->group(8, 'publish');
     }
 
     /**
@@ -301,8 +352,9 @@ final class GroupFactsAllRowSqlTest extends TestCase
         if ($this->mysql) {
             return $sql;
         }
-        $sqlite = (string) preg_replace('/CAST\((.+?) AS BINARY\)/', '$1', $sql, -1, $n);
-        self::assertGreaterThan(0, $n, 'expected a byte-exact comparison to rewrite');
+        // Not across another CAST: the group ids are read with their own.
+        $sqlite = (string) preg_replace('/CAST\(((?:(?!CAST\().)+?) AS BINARY\)/', '$1', $sql);
+        self::assertStringNotContainsString('AS BINARY', $sqlite, 'every byte-exact comparison is rewritten');
 
         return $sqlite;
     }
