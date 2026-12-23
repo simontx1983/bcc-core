@@ -687,14 +687,17 @@ final class PeepSoMessageRepository
         // Step 1: page of mrec_msg_ids from this user's recipient rows
         // (only this user's rows so a delete-from-inbox respects per-
         // user state), of messages step 2 will find. Newest-first
-        // selection means OFFSET walks backwards in history.
+        // selection means OFFSET walks backwards in history. ⚠ GROUP BY,
+        // not DISTINCT: for DISTINCT, MariaDB reads the whole conversation
+        // before it applies the LIMIT.
         $shown = "p.post_type IN ('peepso-message', 'peepso-message-notic') AND p.post_status = 'publish'";
         $idSql = $wpdb->prepare(
-            "SELECT DISTINCT mrec.mrec_msg_id
+            "SELECT mrec.mrec_msg_id
              FROM {$wpdb->prefix}peepso_message_recipients mrec
              INNER JOIN {$wpdb->posts} p ON p.ID = mrec.mrec_msg_id AND {$shown}
              WHERE (mrec.mrec_parent_id = %d OR mrec.mrec_msg_id = %d)
                AND mrec.mrec_user_id = %d
+             GROUP BY mrec.mrec_msg_id
              ORDER BY mrec.mrec_msg_id DESC
              LIMIT %d OFFSET %d",
             $rootMsgId,
