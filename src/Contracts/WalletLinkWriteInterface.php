@@ -38,14 +38,4 @@ interface WalletLinkWriteInterface
         string $walletType = 'user',
         string $label = ''
     ): int;
-
-    /**
-     * Remove a wallet link (e.g. on disconnect).
-     *
-     * @param int $userId        WordPress user ID.
-     * @param string $chainSlug  Chain slug.
-     * @param string $walletAddress Wallet address.
-     * @return bool True if deleted.
-     */
-    public function unlinkWallet(int $userId, string $chainSlug, string $walletAddress): bool;
 }

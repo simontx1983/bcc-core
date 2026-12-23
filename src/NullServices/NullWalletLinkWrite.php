@@ -23,10 +23,4 @@ final class NullWalletLinkWrite implements WalletLinkWriteInterface
         \BCC\Core\Observability\DegradationMetrics::record('null_wallet_link_write', 'activation');
         return 0;
     }
-
-    public function unlinkWallet(int $userId, string $chainSlug, string $walletAddress): bool
-    {
-        \BCC\Core\Observability\DegradationMetrics::record('null_wallet_link_write', 'activation');
-        return false;
-    }
 }
