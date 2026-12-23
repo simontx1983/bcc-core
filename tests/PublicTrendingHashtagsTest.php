@@ -93,9 +93,9 @@ final class PublicTrendingHashtagsTest extends TestCase
      *
      * @param list<array{0: string, 1: int}> $pairs
      */
-    private static function storeCopy(array $pairs, int $ageSeconds, bool $cacheable = true, string $bust = ''): void
+    private static function storeCopy(array $pairs, int $ageSeconds, bool $cacheable = true, string $bust = '', string $key = PeepSoHashtagRepository::PUBLIC_CACHE_KEY): void
     {
-        $GLOBALS['__pt']['transients'][PeepSoHashtagRepository::PUBLIC_CACHE_KEY] = [
+        $GLOBALS['__pt']['transients'][$key] = [
             'ranking'   => $pairs,
             'built_at'  => time() - $ageSeconds,
             'cacheable' => $cacheable,
@@ -199,7 +199,7 @@ final class PublicTrendingHashtagsTest extends TestCase
     {
         $out = [];
         foreach ($GLOBALS['__pt']['sets'] ?? [] as [$key, $value]) {
-            if ($key === PeepSoHashtagRepository::PUBLIC_CACHE_KEY) {
+            if (in_array($key, [PeepSoHashtagRepository::PUBLIC_CACHE_KEY, PeepSoHashtagRepository::PUBLIC_CACHE_KEY_FEEDS], true)) {
                 $out[] = $value;
             }
         }
@@ -216,11 +216,12 @@ final class PublicTrendingHashtagsTest extends TestCase
         self::assertSame([['small', 3], ['mixed', 2]], self::pairs($rows));
     }
 
-    public function testATieKeepsPeepSosOrder(): void
+    /** By name, as text, never in PeepSo's order; '1e1' and '10' are two names, not one number. */
+    public function testATieIsOrderedByName(): void
     {
-        $GLOBALS['__pt']['results'] = [self::candidates(['first', 'second']), self::totals([4, 4])];
+        $GLOBALS['__pt']['results'] = [self::candidates(['zeta', '1e1', 'alpha', '10', 'top']), self::totals([4, 4, 4, 4, 5])];
 
-        self::assertSame([['first', 4], ['second', 4]], self::pairs(PeepSoHashtagRepository::getTrendingPubliclyVisible(10)));
+        self::assertSame([['top', 5], ['10', 4], ['1e1', 4], ['alpha', 4], ['zeta', 4]], self::pairs(PeepSoHashtagRepository::getTrendingPubliclyVisible(10)));
     }
 
     public function testTheCandidateReadIsBoundedAndTheRecountIsOneGatedStatement(): void
@@ -416,6 +417,163 @@ final class PublicTrendingHashtagsTest extends TestCase
         $GLOBALS['__pt']['results'] = [self::candidates(['new']), self::totals([1])];
 
         self::assertSame([['new', 1]], self::pairs(PeepSoHashtagRepository::getTrendingPubliclyVisible(10)));
+    }
+
+    // ── What the feeds leave out ──────────────────────────────────────
+
+    /**
+     * The rule the caller passes, and how often it was asked.
+     *
+     * @param list<int> $authorIds
+     * @param list<int> $activityIds
+     */
+    private static function leavesOut(array $authorIds, array $activityIds, int &$asked = 0): \Closure
+    {
+        return static function () use ($authorIds, $activityIds, &$asked): array {
+            ++$asked;
+            return ['author_ids' => $authorIds, 'activity_ids' => $activityIds];
+        };
+    }
+
+    /** The feeds' two predicates, in the one recount, with their values bound in place. */
+    public function testTheRecountLeavesOutWhatTheFeedsLeaveOut(): void
+    {
+        self::nonOpenGroups([7]);
+        $GLOBALS['__pt']['results'] = [self::candidates(['a', 'b']), self::totals([0, 1])];
+        $asked = 0;
+
+        $rows = PeepSoHashtagRepository::getTrendingPubliclyVisible(5, self::leavesOut([5, 8], [41, 42], $asked));
+
+        self::assertSame([['b', 1]], self::pairs($rows));
+        self::assertSame(1, $asked);
+        self::assertCount(2, $GLOBALS['__pt']['sql'], 'candidates and ONE recount');
+        $recountSql = $GLOBALS['__pt']['sql'][1];
+        self::assertStringContainsString("AND p.post_content LIKE '%#%' AND p.post_author NOT IN (5,8) AND (", $recountSql);
+        self::assertStringContainsString(' <= 10 AND a_pub.act_id NOT IN (41,42)) AND NOT EXISTS', $recountSql);
+        self::assertStringContainsString("IN ('7')", $recountSql, 'the group rule keeps its own values');
+    }
+
+    public function testNothingLeftOutAddsNoClause(): void
+    {
+        $GLOBALS['__pt']['results'] = [self::candidates(['a']), self::totals([1]), self::candidates(['a']), self::totals([1])];
+
+        PeepSoHashtagRepository::getTrendingPubliclyVisible(5, self::leavesOut([], []));
+        PeepSoHashtagRepository::bustPublicTrendingCache();
+        PeepSoHashtagRepository::getTrendingPubliclyVisible(5);
+
+        self::assertSame($GLOBALS['__pt']['sql'][3], $GLOBALS['__pt']['sql'][1], 'the statement without a rule');
+        self::assertStringNotContainsString('act_id NOT IN', $GLOBALS['__pt']['sql'][1]);
+    }
+
+    public function testAStoredRankingIsServedWithoutAskingTheRule(): void
+    {
+        self::storeCopy([['a', 2]], 5, key: PeepSoHashtagRepository::PUBLIC_CACHE_KEY_FEEDS);
+        $asked = 0;
+
+        self::assertSame([['a', 2]], self::pairs(PeepSoHashtagRepository::getTrendingPubliclyVisible(5, self::leavesOut([], [], $asked))));
+        self::assertSame(0, $asked);
+    }
+
+    /**
+     * A ranking counted without the rule (by the bcc-trust that does not pass
+     * one yet) is never the answer to a caller that passes it, nor the
+     * reverse; and a bust drops both.
+     */
+    public function testRankingsWithAndWithoutTheRuleAreKeptApart(): void
+    {
+        self::storeCopy([['old', 9]], 5);
+        $GLOBALS['__pt']['results'] = [self::candidates(['a']), self::totals([1])];
+
+        self::assertSame([['a', 1]], self::pairs(PeepSoHashtagRepository::getTrendingPubliclyVisible(5, self::leavesOut([3], []))));
+        self::assertSame([['old', 9]], self::pairs(PeepSoHashtagRepository::getTrendingPubliclyVisible(5)));
+
+        self::newRequest();
+        self::assertSame([['a', 1]], self::pairs(PeepSoHashtagRepository::getTrendingPubliclyVisible(5, self::leavesOut([3], []))), 'from the store');
+        self::assertCount(2, $GLOBALS['__pt']['sql'], 'one count in all');
+
+        PeepSoHashtagRepository::bustPublicTrendingCache();
+        self::assertArrayNotHasKey(PeepSoHashtagRepository::PUBLIC_CACHE_KEY, $GLOBALS['__pt']['transients']);
+        self::assertArrayNotHasKey(PeepSoHashtagRepository::PUBLIC_CACHE_KEY_FEEDS, $GLOBALS['__pt']['transients']);
+    }
+
+    /** @return iterable<string, array{0: bool, 1: string}> */
+    public static function unreadableRules(): iterable
+    {
+        yield 'null'    => [false, ''];
+        yield 'a throw' => [true, 'RuntimeException'];
+    }
+
+    /** Unreadable: nothing is counted or stored, the last ranking is served while it is valid, and one line is logged. */
+    #[\PHPUnit\Framework\Attributes\DataProvider('unreadableRules')]
+    public function testAnUnreadableRuleKeepsTheLastRankingAndIsLoggedOnce(bool $throws, string $error): void
+    {
+        $rule = static fn (): ?array => $throws ? throw new \RuntimeException('no list') : null;
+        $log = self::captureLog();
+        self::storeCopy([['a', 2]], PeepSoHashtagRepository::PUBLIC_CACHE_TTL + 1, key: PeepSoHashtagRepository::PUBLIC_CACHE_KEY_FEEDS);
+        $GLOBALS['__pt']['results'] = [self::candidates(['a', 'b'])];
+
+        self::assertSame([['a', 2]], self::pairs(PeepSoHashtagRepository::getTrendingPubliclyVisible(5, $rule)));
+
+        self::assertCount(1, $GLOBALS['__pt']['sql'], 'no recount');
+        self::assertSame([], self::rankingWrites());
+        $logged = (string) file_get_contents($log);
+        @unlink($log);
+        self::assertSame(1, substr_count($logged, 'what the feeds leave out could not be read'));
+        self::assertStringContainsString($error, $logged);
+        self::assertStringNotContainsString('no list', $logged, 'the class only, not the message');
+    }
+
+    /** With no ranking to keep, or one from before a bust, the answer is empty and not stored. */
+    public function testAnUnreadableRuleWithoutAValidRankingAnswersEmpty(): void
+    {
+        $log  = self::captureLog();
+        $rule = static fn (): ?array => null;
+        self::storeCopy([['a', 2]], 5, true, 'before', PeepSoHashtagRepository::PUBLIC_CACHE_KEY_FEEDS);
+        self::seedStamp('after');
+        $GLOBALS['__pt']['results'] = [self::candidates(['a'])];
+
+        self::assertSame([], PeepSoHashtagRepository::getTrendingPubliclyVisible(5, $rule));
+        self::assertSame([], self::rankingWrites());
+        @unlink($log);
+    }
+
+    /**
+     * The caller's lists may come from its cache, so a bust mid-count is not
+     * counted again in the same request: nothing is stored, and the next
+     * request counts.
+     */
+    public function testABustDuringACountWithARuleLeavesTheCountToTheNextRequest(): void
+    {
+        $asked = 0;
+        $GLOBALS['__pt']['results'] = [
+            self::candidates(['a']),
+            static function (): array {
+                self::bustInAnotherRequest();
+                return self::totals([1]);
+            },
+            self::candidates(['a']),
+            self::totals([1]),
+        ];
+
+        self::assertSame([], PeepSoHashtagRepository::getTrendingPubliclyVisible(5, self::leavesOut([], [], $asked)));
+        self::assertSame(1, $asked);
+        self::assertSame([], self::rankingWrites());
+
+        self::newRequest();
+        self::assertSame([['a', 1]], self::pairs(PeepSoHashtagRepository::getTrendingPubliclyVisible(5, self::leavesOut([], [], $asked))));
+        self::assertSame(2, $asked);
+    }
+
+    /** Point the real Logger at a file of this test's own. */
+    private static function captureLog(): string
+    {
+        $log = (string) tempnam(sys_get_temp_dir(), 'bcctrend');
+        foreach (['initialised' => true, 'log_file' => $log] as $name => $value) {
+            $p = new \ReflectionProperty(\BCC\Core\Log\Logger::class, $name);
+            $p->setAccessible(true);
+            $p->setValue(null, $value);
+        }
+        return $log;
     }
 
     // ── Serve-stale with one recount (B5c-1) ──────────────────────────
