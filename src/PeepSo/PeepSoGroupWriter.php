@@ -1290,11 +1290,21 @@ final class PeepSoGroupWriter
     //   CONFLICT     the person's row changed at that moment; nothing was
     //                written, look again
     //   UNAVAILABLE  PeepSo missing, a busy lock, or a read or write that
-    //                failed. Part of an edit may be written: `changed` lists
-    //                what was seen to be stored. Calling again is safe
+    //                failed; nothing was written
+    //   UNCONFIRMED  the two doors on the community itself: the write ran, and
+    //                part or all of it may be stored. `changed` lists what of
+    //                an edit was seen to be stored
+    //
+    // After the last two, calling again is safe.
+    //
+    // Those two doors also refuse a SECRET community (it is out of staff's
+    // reach), and one whose privacy can't be read is UNAVAILABLE. Both are
+    // decided under the lock. The doors on a person leave that to the caller.
 
     /** It already was so. Not an OUTCOME_*: the doors above never answer it. */
     public const UNCHANGED = 'unchanged';
+    /** The write ran, but it could not be confirmed. Not an OUTCOME_*, as UNCHANGED. */
+    public const UNCONFIRMED = 'unconfirmed';
 
     /** The input is empty, unknown or not a possible value. */
     public const REASON_BAD_VALUE = 'bad_value';
@@ -1302,6 +1312,8 @@ final class PeepSoGroupWriter
     public const REASON_NO_GROUP = 'no_such_group';
     /** A Hall, a holder group or another community with a kind of its own. */
     public const REASON_NOT_ORDINARY = 'not_ordinary';
+    /** The community is secret, so staff can't change it. */
+    public const REASON_SECRET = 'is_secret';
     /** The new privacy is more open than the current one. */
     public const REASON_PRIVACY_CANNOT_OPEN = 'privacy_cannot_open';
     /** The person owns the community, on either of PeepSo's books. */
@@ -1332,8 +1344,12 @@ final class PeepSoGroupWriter
      * Only the text itself and the "modified" time are written to the post,
      * never the owner or the status, so a change of either stands.
      *
+     * `privacy_from` is the privacy read under the lock, before the write: the
+     * one to record. Null when nothing was compared (refused or unavailable
+     * before that).
+     *
      * @param array{name?: string, description?: string, privacy?: int} $changes
-     * @return array{outcome: self::OUTCOME_*|self::UNCHANGED, reason: self::REASON_*|null, changed: list<'name'|'description'|'privacy'>}
+     * @return array{outcome: self::OUTCOME_*|self::UNCHANGED|self::UNCONFIRMED, reason: self::REASON_*|null, changed: list<'name'|'description'|'privacy'>, privacy_from: int|null}
      */
     public static function updatePlainGroup(int $groupId, array $changes): array
     {
@@ -1349,17 +1365,14 @@ final class PeepSoGroupWriter
      * updatePlainGroup() under the owner lock.
      *
      * @param array{name?: string, description?: string, privacy?: int} $changes
-     * @return array{outcome: self::OUTCOME_*|self::UNCHANGED, reason: self::REASON_*|null, changed: list<'name'|'description'|'privacy'>}
+     * @return array{outcome: self::OUTCOME_*|self::UNCHANGED|self::UNCONFIRMED, reason: self::REASON_*|null, changed: list<'name'|'description'|'privacy'>, privacy_from: int|null}
      */
     private static function updatePlainGroupLocked(int $groupId, array $changes): array
     {
-        $stop = self::editStop($groupId);
-        if ($stop !== null) {
-            return self::edited($stop['outcome'], $stop['reason']);
-        }
         $before = self::storedGroup($groupId);
-        if ($before === null) {
-            return self::edited(self::OUTCOME_UNAVAILABLE);
+        $stop   = self::editStop($groupId, $before['privacy'] ?? null);
+        if ($stop !== null || $before === null) {
+            return self::edited($stop['outcome'] ?? self::OUTCOME_UNAVAILABLE, $stop['reason'] ?? null);
         }
 
         // $wanted is what will be stored: the text after WordPress's own save
@@ -1383,12 +1396,13 @@ final class PeepSoGroupWriter
 
         $todo = array_keys(array_diff_assoc($wanted, $before));
         if ($todo === []) {
-            return self::edited(self::UNCHANGED);
+            return self::edited(self::UNCHANGED, null, [], $before['privacy']);
         }
         $data = array_intersect_key($wanted, array_flip($todo));
 
+        $wrote = true; // also when it throws: a write may have come first
         try {
-            PeepSoAddPostGuard::pinOnly(
+            $wrote = PeepSoAddPostGuard::pinOnly(
                 [], // an edit drives nothing through the request
                 static function () use ($groupId, $data): bool {
                     if (!class_exists('PeepSoGroup')) {
@@ -1406,7 +1420,7 @@ final class PeepSoGroupWriter
                     if (isset($data['name']) || isset($data['description'])) {
                         self::storeText($groupId, $data['name'] ?? null, $data['description'] ?? null);
                     }
-                    return true; // no write here says that it failed; the read-back decides
+                    return true; // it ran; no write here says that it failed, the read-back decides
                 }
             );
         } catch (\Throwable $error) {
@@ -1421,10 +1435,13 @@ final class PeepSoGroupWriter
                 'fields'   => implode('|', $todo),
                 'stored'   => implode('|', $changed),
             ]);
-            return self::edited(self::OUTCOME_UNAVAILABLE, null, $changed);
+            // It never ran, or all of it is seen to be as before: nothing was written.
+            return !$wrote || $after === $before
+                ? self::edited(self::OUTCOME_UNAVAILABLE, null, [], $before['privacy'])
+                : self::edited(self::UNCONFIRMED, null, $changed, $before['privacy']);
         }
 
-        return self::edited(self::OUTCOME_DONE, null, $changed);
+        return self::edited(self::OUTCOME_DONE, null, $changed, $before['privacy']);
     }
 
     /**
@@ -1460,7 +1477,7 @@ final class PeepSoGroupWriter
      * ⚠ PeepSo also published a photo post when the cover was set, with its
      * own copy of the picture. This does not touch that post.
      *
-     * @return array{outcome: self::OUTCOME_*|self::UNCHANGED, reason: self::REASON_*|null}
+     * @return array{outcome: self::OUTCOME_*|self::UNCHANGED|self::UNCONFIRMED, reason: self::REASON_*|null}
      */
     public static function removeGroupCover(int $groupId): array
     {
@@ -1469,7 +1486,7 @@ final class PeepSoGroupWriter
         }
 
         return self::withOwnerLock($groupId, static function () use ($groupId): array {
-            $stop = self::editStop($groupId);
+            $stop = self::editStop($groupId, \BCC\Core\Repositories\PeepSoGroupPrivacy::privacyForGroup($groupId));
             if ($stop !== null || !class_exists('PeepSoGroup')) {
                 return $stop ?? ['outcome' => self::OUTCOME_UNAVAILABLE, 'reason' => null];
             }
@@ -1482,12 +1499,16 @@ final class PeepSoGroupWriter
             if (!$has) {
                 return ['outcome' => self::UNCHANGED, 'reason' => null];
             }
-            $group->delete_cover_photo();
+            try {
+                $group->delete_cover_photo();
+            } catch (\Throwable $error) {
+                \BCC\Core\Log\Logger::error('[bcc-core] group cover removal threw', ['group_id' => $groupId, 'error' => $error->getMessage()]);
+            }
 
             // Its return value only says that there was a file.
             if (self::hasCover($groupId, $dir) !== false) {
                 \BCC\Core\Log\Logger::error('[bcc-core] group cover removal could not be confirmed', ['group_id' => $groupId]);
-                return ['outcome' => self::OUTCOME_UNAVAILABLE, 'reason' => null];
+                return ['outcome' => self::UNCONFIRMED, 'reason' => null];
             }
 
             return ['outcome' => self::OUTCOME_DONE, 'reason' => null];
@@ -1666,9 +1687,10 @@ final class PeepSoGroupWriter
      * Why this community can't be edited, or null when it can. PeepSo itself
      * must be able to load it: it doesn't find one in the trash.
      *
+     * @param int|null $privacy as read under the owner lock; null = it could not be read
      * @return array{outcome: self::OUTCOME_*, reason: self::REASON_*|null}|null
      */
-    private static function editStop(int $groupId): ?array
+    private static function editStop(int $groupId, ?int $privacy): ?array
     {
         if (!class_exists('PeepSoGroup')) {
             \BCC\Core\Log\Logger::warning('[bcc-core] PeepSo not loaded — degraded path in ' . __METHOD__);
@@ -1682,7 +1704,13 @@ final class PeepSoGroupWriter
             return ['outcome' => self::OUTCOME_REFUSED, 'reason' => self::REASON_NO_GROUP];
         }
 
-        return self::kindStop($groupId);
+        if ($privacy === null) {
+            return ['outcome' => self::OUTCOME_UNAVAILABLE, 'reason' => null];
+        }
+
+        return $privacy === \BCC\Core\Repositories\PeepSoGroupPrivacy::SECRET
+            ? ['outcome' => self::OUTCOME_REFUSED, 'reason' => self::REASON_SECRET]
+            : self::kindStop($groupId);
     }
 
     /**
@@ -1752,14 +1780,14 @@ final class PeepSoGroupWriter
     }
 
     /**
-     * @param self::OUTCOME_*|self::UNCHANGED         $outcome
-     * @param self::REASON_*|null                     $reason
-     * @param list<'name'|'description'|'privacy'>    $changed
-     * @return array{outcome: self::OUTCOME_*|self::UNCHANGED, reason: self::REASON_*|null, changed: list<'name'|'description'|'privacy'>}
+     * @param self::OUTCOME_*|self::UNCHANGED|self::UNCONFIRMED $outcome
+     * @param self::REASON_*|null                               $reason
+     * @param list<'name'|'description'|'privacy'>              $changed
+     * @return array{outcome: self::OUTCOME_*|self::UNCHANGED|self::UNCONFIRMED, reason: self::REASON_*|null, changed: list<'name'|'description'|'privacy'>, privacy_from: int|null}
      */
-    private static function edited(string $outcome, ?string $reason = null, array $changed = []): array
+    private static function edited(string $outcome, ?string $reason = null, array $changed = [], ?int $privacyFrom = null): array
     {
-        return ['outcome' => $outcome, 'reason' => $reason, 'changed' => $changed];
+        return ['outcome' => $outcome, 'reason' => $reason, 'changed' => $changed, 'privacy_from' => $privacyFrom];
     }
 
     /**
