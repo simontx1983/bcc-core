@@ -73,6 +73,7 @@ final class PeepSoGroupRepository
     private const NONOPEN_CACHE_KEY_LIST = 'non_open_group_ids';
     private const NONOPEN_CACHE_KEY_GEN  = 'non_open_gen';
     private const NONOPEN_CACHE_TTL      = 600; // 10 min
+    private const NONOPEN_REPORT_TTL     = 3600; // one log line per reason and hour
     private const NONOPEN_DEFAULT_LIMIT  = 500; // V1 scale: ~hundreds of groups
 
     /** @var array<string, true> reasons already logged in this request */
@@ -1913,9 +1914,14 @@ final class PeepSoGroupRepository
     }
 
     /**
-     * Say in the log WHY the deny list has no answer, once per request and
-     * reason: a failed read passes by itself, a list over its limit stays
-     * until the limit is raised. No group is named.
+     * Say in the log WHY the deny list has no answer, once per reason and
+     * hour: a failed read passes by itself, a list over its limit stays
+     * until the limit is raised, and nothing is cached for it, so every
+     * request comes by here. No group is named.
+     *
+     * wp_cache_add() also answers false when the cache refuses the write.
+     * The key is then not there, and the line is written: a broken cache
+     * must not hide the warning.
      *
      * @param 'read_failed'|'over_limit' $reason
      */
@@ -1925,6 +1931,12 @@ final class PeepSoGroupRepository
             return;
         }
         self::$nonOpenReported[$reason] = true;
+
+        $key = 'no_non_open_list_' . $reason;
+        if (!wp_cache_add($key, 1, self::NONOPEN_CACHE_GROUP, self::NONOPEN_REPORT_TTL)
+            && wp_cache_get($key, self::NONOPEN_CACHE_GROUP) !== false) {
+            return;
+        }
 
         Logger::warning('[bcc-core] The list of groups that are not open has no answer; callers show less until it does.', [
             'reason' => $reason,

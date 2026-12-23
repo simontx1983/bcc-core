@@ -37,10 +37,18 @@ namespace {
             /** Simulate the maybe_serialize int→string round-trip on reads. */
             public static bool $stringifyIntsOnGet = true;
 
+            /** wp_cache_add() stores nothing and answers false, as a full or lost backend does. */
+            public static bool $refuseAdds = false;
+
+            /** @var array<string, int> the lifetime each wp_cache_add() asked for */
+            public static array $addTtl = [];
+
             public static function reset(): void
             {
                 self::$store = [];
                 self::$stringifyIntsOnGet = true;
+                self::$refuseAdds = false;
+                self::$addTtl = [];
             }
 
             /** Raw in-store value — lets tests assert nothing reset it. */
@@ -91,6 +99,21 @@ namespace {
         function wp_cache_set(string $key, $value, string $group = '', int $ttl = 0): bool
         {
             \BccTestPersistentCache::$store[$group . ':' . $key] = $value;
+            return true;
+        }
+    }
+
+    if (!function_exists('wp_cache_add')) {
+        /** False when the key is there already, and when the backend refuses. */
+        function wp_cache_add(string $key, mixed $value, string $group = '', int $ttl = 0): bool
+        {
+            $k = $group . ':' . $key;
+            if (\BccTestPersistentCache::$refuseAdds || array_key_exists($k, \BccTestPersistentCache::$store)) {
+                return false;
+            }
+            \BccTestPersistentCache::$store[$k]  = $value;
+            \BccTestPersistentCache::$addTtl[$k] = $ttl;
+
             return true;
         }
     }
