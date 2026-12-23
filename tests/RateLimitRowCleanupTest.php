@@ -24,7 +24,11 @@ use PHPUnit\Framework\TestCase;
  *   - a failed DELETE stops that prefix only and is reported;
  *   - it stops on the wall-clock budget, and on the per-prefix batch
  *     ceiling, reporting a backlog either way;
- *   - deleteByPrefix() and the health count use the same prefix LIKE.
+ *   - deleteByPrefix() and the health count use the same prefix LIKE;
+ *   - after the rate-limit rows, the same tick takes wallet challenges that
+ *     expired over an hour ago: value and expiry row in ONE statement that
+ *     says "expired" again for the row it deletes, for the two challenge
+ *     families only.
  */
 final class RateLimitRowCleanupTest extends TestCase
 {
@@ -92,11 +96,11 @@ final class RateLimitRowCleanupTest extends TestCase
         $result = RateLimitRowCleanup::run(self::frozenClock());
 
         self::assertSame(
-            ['\\_bcc\\_rl\\_%', '\\_transient\\_bcc\\_rl\\_%', '\\_transient\\_timeout\\_bcc\\_rl\\_%'],
+            ['\\_bcc\\_rl\\_%', '\\_transient\\_bcc\\_rl\\_%', '\\_transient\\_timeout\\_bcc\\_rl\\_%', ...self::CHALLENGE_LIKES],
             $this->likeArgs(),
             'one DELETE per family, the timeout companions included'
         );
-        foreach ($this->wpdb->statements as $s) {
+        foreach (array_slice($this->wpdb->statements, 0, 3) as $s) {
             self::assertStringContainsString('option_name LIKE %s', $s['sql']);
             self::assertStringNotContainsString('option_name >=', $s['sql'], 'a ~ range matches nothing under a unicode collation');
             self::assertStringContainsString("CAST(SUBSTRING_INDEX(option_value, '|', -1) AS UNSIGNED) < UNIX_TIMESTAMP()", $s['sql'], 'only EXPIRED rows go');
@@ -115,7 +119,7 @@ final class RateLimitRowCleanupTest extends TestCase
         $result = RateLimitRowCleanup::run(self::frozenClock());
 
         self::assertSame(
-            ['\\_bcc\\_rl\\_%', '\\_bcc\\_rl\\_%', '\\_bcc\\_rl\\_%', '\\_transient\\_bcc\\_rl\\_%', '\\_transient\\_timeout\\_bcc\\_rl\\_%', '\\_transient\\_timeout\\_bcc\\_rl\\_%'],
+            ['\\_bcc\\_rl\\_%', '\\_bcc\\_rl\\_%', '\\_bcc\\_rl\\_%', '\\_transient\\_bcc\\_rl\\_%', '\\_transient\\_timeout\\_bcc\\_rl\\_%', '\\_transient\\_timeout\\_bcc\\_rl\\_%', ...self::CHALLENGE_LIKES],
             $this->likeArgs()
         );
         self::assertSame(['deleted' => 3008, 'failed' => [], 'backlog' => false], $result);
@@ -127,7 +131,7 @@ final class RateLimitRowCleanupTest extends TestCase
 
         $result = RateLimitRowCleanup::run(self::frozenClock());
 
-        self::assertSame(['\\_bcc\\_rl\\_%', '\\_transient\\_bcc\\_rl\\_%', '\\_transient\\_timeout\\_bcc\\_rl\\_%'], $this->likeArgs());
+        self::assertSame(['\\_bcc\\_rl\\_%', '\\_transient\\_bcc\\_rl\\_%', '\\_transient\\_timeout\\_bcc\\_rl\\_%', ...self::CHALLENGE_LIKES], $this->likeArgs());
         self::assertSame(['deleted' => 3, 'failed' => ['_bcc_rl_'], 'backlog' => false], $result);
     }
 
@@ -151,13 +155,54 @@ final class RateLimitRowCleanupTest extends TestCase
 
     public function testThePerPrefixCeilingBoundsATickEvenWithAStoppedClock(): void
     {
-        $this->wpdb->results = array_fill(0, 3 * RateLimitRowCleanup::MAX_BATCHES_PER_PREFIX + 10, 1000);
+        $this->wpdb->results = array_fill(0, 5 * RateLimitRowCleanup::MAX_BATCHES_PER_PREFIX + 10, 1000);
 
         $result = RateLimitRowCleanup::run(self::frozenClock());
 
-        self::assertCount(3 * RateLimitRowCleanup::MAX_BATCHES_PER_PREFIX, $this->wpdb->statements, 'termination does not depend on the clock');
-        self::assertSame(3 * RateLimitRowCleanup::MAX_BATCHES_PER_PREFIX * 1000, $result['deleted']);
+        self::assertCount(5 * RateLimitRowCleanup::MAX_BATCHES_PER_PREFIX, $this->wpdb->statements, 'termination does not depend on the clock');
+        self::assertSame(5 * RateLimitRowCleanup::MAX_BATCHES_PER_PREFIX * 1000, $result['deleted']);
         self::assertTrue($result['backlog']);
+    }
+
+    // ── expired wallet challenges ───────────────────────────────────────
+
+    private const CHALLENGE_LIKES = ['\\_transient\\_timeout\\_bcc\\_wc\\_%', '\\_transient\\_timeout\\_bcc\\_vmc\\_%'];
+
+    public function testAnExpiredChallengeGoesAsAPairInOneStatementThatChecksTheExpiryAgain(): void
+    {
+        RateLimitRowCleanup::run(self::frozenClock());
+
+        $pairs = array_slice($this->wpdb->statements, 3);
+        self::assertCount(2, $pairs);
+        $expired = "option_value REGEXP '^[1-9][0-9]{9}$' AND CAST(%soption_value AS UNSIGNED) < UNIX_TIMESTAMP() - %%d";
+        foreach ($pairs as $i => $s) {
+            $sql = trim((string) preg_replace('/\s+/', ' ', $s['sql']));
+            self::assertSame(
+                'DELETE t, v FROM wp_options t'
+                . ' INNER JOIN ( SELECT option_name FROM wp_options WHERE option_name LIKE %s AND ' . sprintf($expired, '') . ' LIMIT %d ) old ON old.option_name = t.option_name'
+                . " LEFT JOIN wp_options v ON v.option_name = CONCAT('_transient_', SUBSTRING(t.option_name, 20))"
+                . ' WHERE t.' . sprintf($expired, 't.'),
+                $sql
+            );
+            self::assertSame([self::CHALLENGE_LIKES[$i], 3600, RateLimitRowCleanup::BATCH_SIZE, 3600], $s['args'], 'an hour past the expiry, not at once');
+        }
+        self::assertSame(20, strlen('_transient_timeout_') + 1, 'what follows the expiry row\'s own prefix');
+    }
+
+    /** The rate-limit health count reads PREFIXES: challenges are not rate-limit rows. */
+    public function testTheChallengeFamiliesAreNotCountedAsRateLimitRows(): void
+    {
+        self::assertSame(['_bcc_rl_', '_transient_bcc_rl_', '_transient_timeout_bcc_rl_'], RateLimitRowCleanup::PREFIXES);
+    }
+
+    public function testAFailedChallengeDeleteIsReportedAndTheNextFamilyStillRuns(): void
+    {
+        $this->wpdb->results = [0, 0, 0, false, 4];
+
+        $result = RateLimitRowCleanup::run(self::frozenClock());
+
+        self::assertSame(['deleted' => 4, 'failed' => ['_transient_timeout_bcc_wc_'], 'backlog' => false], $result);
+        self::assertCount(5, $this->wpdb->statements);
     }
 
     public function testDeleteByPrefixUsesTheSamePrefixLike(): void
@@ -184,6 +229,7 @@ final class RateLimitRowCleanupTest extends TestCase
     {
         self::assertSame(0, OptionCleanupRepository::deleteExpiredByPrefix(''));
         self::assertSame(0, OptionCleanupRepository::deleteByPrefix(''));
+        self::assertSame(0, OptionCleanupRepository::deleteExpiredTransientPairs('', 3600));
         self::assertSame([], $this->wpdb->statements, 'an empty prefix must never become LIKE \'%\'');
     }
 }

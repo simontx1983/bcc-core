@@ -23,7 +23,11 @@
  *
  * Faults ($faults): read_fails, pre_flush_bail (query() returns false with
  * NO last_error and leaves last_result stale), delete_zero, update_fails,
- * savepoint_fails, release_other_error.
+ * savepoint_fails, release_other_error, commit_fails (nothing is kept),
+ * and insert_fails:<option_name prefix>.
+ *
+ * It also answers OptionCleanupRepository::deleteExpiredTransientPairs(), on
+ * the clock of $GLOBALS['__bcc_clock'].
  */
 
 declare(strict_types=1);
@@ -158,6 +162,14 @@ namespace {
          * @var (\Closure(string): void)|null
          */
         public ?\Closure $beforeLockedRead = null;
+        /**
+         * Runs right after an INSERT … ON DUPLICATE KEY UPDATE has landed, with
+         * the option name: how a test puts another request between the two
+         * writes of store().
+         *
+         * @var (\Closure(string): void)|null
+         */
+        public ?\Closure $afterInsert = null;
         /** @var list<string> every statement, decoded */
         public array $log = [];
         /** @var list<bool> whether errors were suppressed, per statement (same order as $log) */
@@ -179,6 +191,11 @@ namespace {
             if ($this->inTransaction) {
                 $this->snapshot[$name] = $value;
             }
+        }
+
+        public function esc_like(string $text): string
+        {
+            return addcslashes($text, '_%\\');
         }
 
         public function suppress_errors(bool $suppress = true): bool
@@ -232,6 +249,14 @@ namespace {
                 $this->snapshot      = $this->rows;
                 $this->savepoints    = [];
                 return true;
+            }
+            if ($flat === 'COMMIT' && isset($this->faults['commit_fails'])) {
+                // The connection is lost: the server undoes the transaction.
+                $this->rows          = $this->snapshot;
+                $this->inTransaction = false;
+                $this->savepoints    = [];
+                $this->last_error    = 'Lost connection to MySQL server during query';
+                return false;
             }
             if ($flat === 'COMMIT') {
                 $this->inTransaction = false;
@@ -291,8 +316,21 @@ namespace {
                 return count($this->last_result);
             }
             if (str_starts_with($flat, 'INSERT INTO')) {
-                $this->rows[(string) $args[0]] = (string) $args[1];
+                $name = (string) $args[0];
+                foreach (array_keys($this->faults) as $fault) {
+                    if (str_starts_with($fault, 'insert_fails:') && str_starts_with($name, substr($fault, 13))) {
+                        $this->last_error = 'Lock wait timeout exceeded';
+                        return false;
+                    }
+                }
+                $this->rows[$name] = (string) $args[1];
+                if ($this->afterInsert !== null) {
+                    ($this->afterInsert)($name);
+                }
                 return 1;
+            }
+            if (str_starts_with($flat, 'DELETE t, v FROM')) {
+                return $this->deleteExpiredPairs((string) $args[0], (int) $args[1], (int) $args[2]);
             }
             if (str_starts_with($flat, 'UPDATE')) {
                 if (isset($this->faults['update_fails'])) {
@@ -320,6 +358,31 @@ namespace {
                 return $n;
             }
             throw new \RuntimeException('unexpected query: ' . $flat);
+        }
+
+        /** What the pair clean-up statement does, as one step. */
+        private function deleteExpiredPairs(string $like, int $grace, int $limit): int
+        {
+            $prefix = stripcslashes(substr($like, 0, -1));
+            $now    = (int) ($GLOBALS['__bcc_clock'] ?? \time());
+            $n      = 0;
+            foreach ($this->rows as $name => $value) {
+                if ($limit === 0
+                    || !str_starts_with($name, $prefix)
+                    || preg_match('/\A[1-9][0-9]{9}\z/', $value) !== 1
+                    || (int) $value >= $now - $grace
+                ) {
+                    continue;
+                }
+                $limit--;
+                foreach ([$name, '_transient_' . substr($name, strlen('_transient_timeout_'))] as $row) {
+                    if (isset($this->rows[$row])) {
+                        unset($this->rows[$row]);
+                        $n++;
+                    }
+                }
+            }
+            return $n;
         }
     }
 

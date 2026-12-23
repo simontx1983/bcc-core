@@ -292,6 +292,122 @@ final class WalletIdentityService
         return self::peekAnonymousChallenges($walletAddress)[0] ?? null;
     }
 
+    // ── A sign-in text of its own for every request ─────────────────────
+
+    /** Key prefix; what follows is the sha256 of the code. */
+    private const OWN_TEXT_KEY = 'bcc_wc_own_';
+
+    /**
+     * Issue a sign-in text that belongs to this request alone, named by the
+     * code it carries (`nonce`).
+     *
+     * A text of generateAnonymousChallenge() belongs to the address; this
+     * one belongs to the request. Several can be live side by side, and
+     * trying or using up one leaves the others as they are. The caller
+     * limits how often a text can be asked for.
+     *
+     * @return array{nonce: string, message: string, chain_slug: string, chain_id: int, wallet_address: string, expires_at: int}|null
+     *         Null when it could not be stored: never hand out a text that
+     *         cannot be used.
+     */
+    public static function issueOwnSignInText(string $chainSlug, int $chainId, string $walletAddress): ?array
+    {
+        $challenge = WalletChallenge::generate($chainSlug, WalletChallenge::PURPOSE_SIGN_IN);
+
+        $payload = [
+            'nonce'          => $challenge['nonce'],
+            'message'        => $challenge['message'],
+            'chain_slug'     => $chainSlug,
+            'chain_id'       => $chainId,
+            'wallet_address' => strtolower($walletAddress),
+            'expires_at'     => time() + self::CHALLENGE_TTL,
+        ];
+
+        return ChallengeRepository::store(self::ownTextKey($challenge['nonce']), $payload + ['tries' => 0], self::CHALLENGE_TTL)
+            ? $payload
+            : null;
+    }
+
+    /**
+     * Count one try on an own sign-in text and return it. Call this BEFORE
+     * checking the signature, outside any transaction, and check the
+     * signature only against what it returned.
+     *
+     * Null, always the same: the code is of the wrong form, unknown, expired
+     * or used up; the text is another address's (nothing is counted then);
+     * $maxTries were counted already; or the count could not be saved.
+     * Counting never moves the expiry.
+     *
+     * @return array<string, mixed>|null
+     * @throws \LogicException when a transaction is open
+     */
+    public static function countOwnSignInTry(string $code, string $walletAddress, int $maxTries): ?array
+    {
+        if (!self::isSignInCode($code)) {
+            return null;
+        }
+
+        $address = strtolower($walletAddress);
+        try {
+            return ChallengeRepository::update(
+                self::ownTextKey($code),
+                static function (array $text) use ($address, $maxTries): ?array {
+                    $tries = (int) ($text['tries'] ?? 0);
+                    if ((string) ($text['wallet_address'] ?? '') !== $address || $tries >= $maxTries) {
+                        return null;
+                    }
+                    $text['tries'] = $tries + 1;
+                    return $text;
+                }
+            );
+        } catch (\LogicException $e) {
+            // Thrown before anything is touched, for two different reasons. An
+            // open transaction is the caller's mistake. A connection that
+            // could not answer is a count that could not be saved.
+            if (ChallengeRepository::transactionState() === ChallengeRepository::TX_INSIDE) {
+                throw $e;
+            }
+            return null;
+        }
+    }
+
+    /**
+     * Use up an own sign-in text: one caller gets it, everybody after that
+     * gets null. Go on only with what this returned; null is a refusal, also
+     * after a signature that was right. The address and the chain are
+     * compared with the text that was just taken. Call it outside any
+     * transaction.
+     *
+     * @return array<string, mixed>|null
+     * @throws \LogicException when a transaction is open
+     */
+    public static function consumeOwnSignInText(string $code, string $walletAddress, int $chainId): ?array
+    {
+        if (!self::isSignInCode($code)) {
+            return null;
+        }
+
+        $text = ChallengeRepository::consume(self::ownTextKey($code));
+
+        return $text !== null
+            && (string) ($text['wallet_address'] ?? '') === strtolower($walletAddress)
+            && (int) ($text['chain_id'] ?? 0) === $chainId
+            ? $text
+            : null;
+    }
+
+    /** The form WalletChallenge::generate() gives a code; asked before any read. */
+    private static function isSignInCode(string $code): bool
+    {
+        return preg_match('/\A[0-9a-f]{32}\z/', $code) === 1;
+    }
+
+    /** Hashed, so the code is in no row name and no slow-query log. */
+    private static function ownTextKey(string $code): string
+    {
+        return self::OWN_TEXT_KEY . hash('sha256', $code);
+    }
+
     // ── Verification ────────────────────────────────────────────────────
 
     /**
