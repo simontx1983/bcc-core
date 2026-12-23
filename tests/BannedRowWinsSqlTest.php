@@ -168,6 +168,41 @@ final class BannedRowWinsSqlTest extends TestCase
         self::assertCount(200, PeepSoGroupRepository::getUserMemberGroupIds(self::USER));
     }
 
+    /**
+     * The role a list shows is the role the actions go by: for every one or
+     * two rows, in both orders, findUserMemberships() answers the status that
+     * the batched read and the write doors' own read pick.
+     */
+    public function testTheAnsweredRoleIsTheOneTheActionsGoBy(): void
+    {
+        $group = 0;
+        foreach (self::STATUSES as $first) {
+            foreach ([null, ...self::STATUSES] as $second) {
+                $this->row(self::USER, ++$group, $first);
+                if ($second !== null) {
+                    $this->row(self::USER, $group, $second);
+                }
+            }
+        }
+        $ids     = range(1, $group);
+        $listed  = PeepSoGroupRepository::findUserMemberships(self::USER, $ids);
+        $batched = PeepSoGroupRepository::findUserMembershipStatuses(self::USER, $ids);
+
+        $compared = 0;
+        foreach ($ids as $id) {
+            $door = PeepSoGroupRepository::getMembershipStatusOrFail(self::USER, $id);
+            self::assertSame($door, $batched[$id] ?? null);
+            self::assertSame($door, PeepSoGroupRepository::getMembershipStatus(self::USER, $id));
+            if (isset($listed[$id])) {
+                self::assertSame($door, $listed[$id]->user_status);
+                ++$compared;
+            } else {
+                self::assertFalse(str_starts_with((string) $door, 'member'), 'only a group without an active role is left out');
+            }
+        }
+        self::assertGreaterThan(50, $compared);
+    }
+
     /** Only a ban of the same person in the same group counts. */
     public function testABanElsewhereChangesNothing(): void
     {
