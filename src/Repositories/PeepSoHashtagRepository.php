@@ -214,8 +214,9 @@ final class PeepSoHashtagRepository
      *     (PeepSoActivityRepository's global-feed gate);
      *   - allowed by GroupSyndicationGate (F-23, Gate 12): a post of a group
      *     that is NOW closed or secret is dropped, unless it was made
-     *     public_all while the group was already non-open; an unreadable
-     *     non-open group set fails closed;
+     *     public_all while the group was already non-open, and only while
+     *     the group is published (open or not); an unreadable non-open
+     *     group set fails closed;
      *   - effective access public: the STRICTER of the post's `act_access`
      *     (`<= 0` is public, as BCC's writer and PeepSo both treat it) and
      *     the author's `usr_profile_acc` (F-02) is `<= 10`, the feed's range
@@ -572,9 +573,11 @@ final class PeepSoHashtagRepository
 
         // F-23 / Gate 12: the SAME syndication rule as the global feed. A
         // public_all post of a now-closed/secret group drops unless it was
-        // made while the group was already non-open. null (lookup can't
-        // answer) fails closed inside the predicate, and that run's ranking
-        // is cached only for DEGRADED_CACHE_TTL by the caller.
+        // made while the group was already non-open, and only while the group
+        // is published (open or not). So the predicate is never empty,
+        // whatever the set is. null (lookup can't answer) fails closed inside
+        // it, and that run's ranking is cached only for DEGRADED_CACHE_TTL by
+        // the caller.
         //
         // FRESH: from the database, never this request's cache. The caller
         // read the bust stamp just before this; a cached list could be from
@@ -612,8 +615,8 @@ final class PeepSoHashtagRepository
                    AND p.post_status = \'publish\'
                    AND p.post_content LIKE \'%%#%%\''
                    . $authors . '
-                   AND ' . $publicAll['where']
-                   . ($syndication['where'] !== '' ? ' AND ' . $syndication['where'] : '') . '
+                   AND ' . $publicAll['where'] . '
+                   AND ' . $syndication['where'] . '
                    AND EXISTS (SELECT 1 FROM ' . $acts . ' a_pub
                                 WHERE a_pub.act_external_id = p.ID
                                   AND ' . $level('a_pub') . ' <= ' . $public . $activities . ')
