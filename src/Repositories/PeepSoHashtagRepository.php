@@ -124,6 +124,13 @@ final class PeepSoHashtagRepository
      */
     public const PUBLIC_CACHE_KEY = 'bcc_core_trending_public_v2';
 
+    /**
+     * The same, for a ranking counted with the caller's `$exclusions`. A key
+     * of its own, so a ranking counted without them is never served to a
+     * caller that passes them, in whichever order the plugins are updated.
+     */
+    public const PUBLIC_CACHE_KEY_FEEDS = 'bcc_core_trending_public_v3';
+
     /** Seconds a ranking stays fresh. */
     public const PUBLIC_CACHE_TTL = 600;
 
@@ -193,7 +200,12 @@ final class PeepSoHashtagRepository
      *      (`PeepSo::hashtags_query_where`: content wrapped in spaces; tab,
      *      CR, LF and NBSP read as spaces; `LIKE '% #tag %'`);
      *   3. zero counts are dropped, the rest ordered by public count (ties
-     *      keep PeepSo's order) and cut to `$limit`.
+     *      by tag name) and cut to `$limit`.
+     *
+     * PeepSo's own counter decides only WHICH tags are recounted (step 1),
+     * never a count or a place in the list. A tag outside its first
+     * PUBLIC_CANDIDATES is not listed, however many public posts it has:
+     * counting every tag would not be bounded.
      *
      * "Anyone can see" is the rule an anonymous reader of the global feed
      * gets:
@@ -208,7 +220,19 @@ final class PeepSoHashtagRepository
      *     (`<= 0` is public, as BCC's writer and PeepSo both treat it) and
      *     the author's `usr_profile_acc` (F-02) is `<= 10`, the feed's range
      *     ladder, across EVERY activity row backing the post. One row above
-     *     10 hides the post.
+     *     10 hides the post;
+     *   - not left out of the feeds by `$exclusions`, when it is given.
+     *
+     * `$exclusions` answers which authors and activities a signed-out
+     * reader's feeds leave out. That rule is the caller's (bcc-trust owns
+     * it); this class only applies the lists, as
+     * PeepSoActivityRepository::getActivities() does. It is called once per
+     * recount, never for a stored ranking, and must answer with complete
+     * lists, read for this call: a list this request read earlier may be
+     * from before a bust. Null, or a throw, means the lists could not be
+     * read; that is a failed read (below), logged once per recount. Every
+     * caller that passes a rule must pass the same one, because they share
+     * one ranking (PUBLIC_CACHE_KEY_FEEDS).
      *
      * Counted as one ranking; `$limit` only slices it. The ranking is fresh
      * for PUBLIC_CACHE_TTL seconds (DEGRADED_CACHE_TTL for a ranking counted
@@ -236,13 +260,14 @@ final class PeepSoHashtagRepository
      * those checks answers is what it would have answered an instant before
      * the bust.
      *
+     * @param (callable(): (array{author_ids: list<int>, activity_ids: list<int>}|null))|null $exclusions
      * @return list<object{ht_name: string, ht_count: int}>
      */
-    public static function getTrendingPubliclyVisible(int $limit): array
+    public static function getTrendingPubliclyVisible(int $limit, ?callable $exclusions = null): array
     {
         $limit = max(1, min(self::MAX_LIMIT, $limit));
 
-        $copy = self::storedRanking();
+        $copy = self::storedRanking(self::cacheKey($exclusions));
         if ($copy !== null) {
             $freshFor = $copy['cacheable'] ? self::PUBLIC_CACHE_TTL : self::DEGRADED_CACHE_TTL;
             if (time() - $copy['built_at'] < $freshFor
@@ -252,7 +277,7 @@ final class PeepSoHashtagRepository
             }
 
             // This request holds the lock and recounts.
-            $ranking = self::recountAndStore();
+            $ranking = self::recountAndStore($exclusions);
             if ($ranking !== null) {
                 return array_slice($ranking, 0, $limit);
             }
@@ -264,14 +289,19 @@ final class PeepSoHashtagRepository
             return self::currentBustStamp() === $copy['bust'] ? array_slice($copy['ranking'], 0, $limit) : [];
         }
 
-        $ranking = self::recountAndStore();
+        $ranking = self::recountAndStore($exclusions);
         return $ranking === null ? [] : array_slice($ranking, 0, $limit);
     }
 
     /**
-     * Drop the cached public ranking, so the next read recounts it.
+     * Drop the cached public rankings, so the next read recounts.
      *
-     * Wired in bcc-core.php to the `peepso_group_privacy` post-meta write
+     * Wired in bcc-core.php to bcc-trust's events for a change in what a
+     * signed-out reader's feeds show (`bcc_trust_activity_visibility_changed`,
+     * `bcc_user_suspension_changed`, `bcc_public_exclusion_changed`; all
+     * fire after the write; a profile's visibility and an author's reach
+     * follow with the next recount instead), and to the
+     * `peepso_group_privacy` post-meta write
      * hooks, beside PeepSoGroupRepository::bustNonOpenGroupIdsCache(): a
      * group turning closed or secret takes its posts out of what ANYONE can
      * see, and a cached ranking would keep counting them (keep a tag trending
@@ -285,7 +315,7 @@ final class PeepSoHashtagRepository
      * still write a copy, under the old stamp, which storedRanking() never
      * serves to a request that reads the stamp after the bust.
      *
-     * Both callers bump the group deny list's generation before calling
+     * Both group callers bump the group deny list's generation before calling
      * this, and the privacy row is written before either, so a recount
      * that reads this stamp and then the deny list from the database
      * counts with privacy at least as new as the stamp.
@@ -303,6 +333,13 @@ final class PeepSoHashtagRepository
             );
         }
         delete_transient(self::PUBLIC_CACHE_KEY);
+        delete_transient(self::PUBLIC_CACHE_KEY_FEEDS);
+    }
+
+    /** Where a ranking counted with, or without, `$exclusions` is stored. */
+    private static function cacheKey(?callable $exclusions): string
+    {
+        return $exclusions === null ? self::PUBLIC_CACHE_KEY : self::PUBLIC_CACHE_KEY_FEEDS;
     }
 
     /**
@@ -379,17 +416,24 @@ final class PeepSoHashtagRepository
      * after the second read (before the write) cannot void this request's
      * answer; its copy carries the old stamp and is never served.
      *
+     * With `$exclusions` there is ONE attempt: the caller's lists may come
+     * from its own cache, and a second read in this request would be
+     * answered from the request's in-memory copy, from before the bust. The
+     * next request counts again.
+     *
+     * @param (callable(): (array{author_ids: list<int>, activity_ids: list<int>}|null))|null $exclusions
      * @return list<object{ht_name: string, ht_count: int}>|null null = a read failed (nothing stored)
      */
-    private static function recountAndStore(): ?array
+    private static function recountAndStore(?callable $exclusions): ?array
     {
-        for ($attempt = 0; $attempt < self::RECOUNT_ATTEMPTS; $attempt++) {
+        $attempts = $exclusions === null ? self::RECOUNT_ATTEMPTS : 1;
+        for ($attempt = 0; $attempt < $attempts; $attempt++) {
             $stamp = self::currentBustStamp();
             if ($stamp === null) {
                 return null;
             }
             $cacheable = true;
-            $ranking   = self::computePublicRanking($cacheable);
+            $ranking   = self::computePublicRanking($cacheable, $exclusions);
             if ($ranking === null) {
                 return null;
             }
@@ -406,7 +450,7 @@ final class PeepSoHashtagRepository
             // make every anonymous request rerun the aggregate, short enough
             // not to pin the undercount for PUBLIC_CACHE_TTL.
             set_transient(
-                self::PUBLIC_CACHE_KEY,
+                self::cacheKey($exclusions),
                 [
                     'ranking'   => $toCache,
                     'built_at'  => time(),
@@ -428,9 +472,9 @@ final class PeepSoHashtagRepository
      *
      * @return array{ranking: list<object{ht_name: string, ht_count: int}>, built_at: int, cacheable: bool, bust: string}|null
      */
-    private static function storedRanking(): ?array
+    private static function storedRanking(string $key): ?array
     {
-        $stored = get_transient(self::PUBLIC_CACHE_KEY);
+        $stored = get_transient($key);
         if (!is_array($stored)
             || !isset($stored['ranking'], $stored['built_at'], $stored['cacheable'], $stored['bust'])
             || !is_array($stored['ranking'])
@@ -475,9 +519,10 @@ final class PeepSoHashtagRepository
      * @param bool $cacheable set false when the result is a fail-closed
      *        degradation (the non-open group lookup could not answer) that
      *        is correct to serve but may only be cached briefly
+     * @param (callable(): (array{author_ids: list<int>, activity_ids: list<int>}|null))|null $exclusions
      * @return list<object{ht_name: string, ht_count: int}>|null null = a read failed
      */
-    private static function computePublicRanking(bool &$cacheable): ?array
+    private static function computePublicRanking(bool &$cacheable, ?callable $exclusions): ?array
     {
         global $wpdb;
 
@@ -502,6 +547,11 @@ final class PeepSoHashtagRepository
         }
         if ($names === []) {
             return [];
+        }
+
+        $leftOut = $exclusions === null ? ['author_ids' => [], 'activity_ids' => []] : self::leftOutOfTheFeeds($exclusions);
+        if ($leftOut === null) {
+            return null;
         }
 
         // PeepSo's match predicate, shared with the tag feed (F-268).
@@ -545,24 +595,35 @@ final class PeepSoHashtagRepository
         // row at most).
         $publicAll = GroupSyndicationGate::publicAllPredicate($wpdb->postmeta, 'p');
 
+        // The same two predicates the feeds use (PeepSoActivityRepository::
+        // getActivities()): the post's author, and the activity row.
+        $authors = $leftOut['author_ids'] === []
+            ? ''
+            : ' AND p.post_author NOT IN (' . implode(',', array_fill(0, count($leftOut['author_ids']), '%d')) . ')';
+        $activities = $leftOut['activity_ids'] === []
+            ? ''
+            : ' AND a_pub.act_id NOT IN (' . implode(',', array_fill(0, count($leftOut['activity_ids']), '%d')) . ')';
+
         $sql = 'SELECT ' . implode(', ', $sums) . '
                   FROM ' . $wpdb->posts . ' p
                   LEFT JOIN ' . $wpdb->prefix . 'peepso_users pu
                     ON pu.usr_id = p.post_author
                  WHERE p.post_type   = \'peepso-post\'
                    AND p.post_status = \'publish\'
-                   AND p.post_content LIKE \'%%#%%\'
+                   AND p.post_content LIKE \'%%#%%\''
+                   . $authors . '
                    AND ' . $publicAll['where']
                    . ($syndication['where'] !== '' ? ' AND ' . $syndication['where'] : '') . '
                    AND EXISTS (SELECT 1 FROM ' . $acts . ' a_pub
                                 WHERE a_pub.act_external_id = p.ID
-                                  AND ' . $level('a_pub') . ' <= ' . $public . ')
+                                  AND ' . $level('a_pub') . ' <= ' . $public . $activities . ')
                    AND NOT EXISTS (SELECT 1 FROM ' . $acts . ' a_hid
                                     WHERE a_hid.act_external_id = p.ID
                                       AND ' . $level('a_hid') . ' > ' . $public . ')';
         // WHERE placeholders follow the SELECT's LIKE placeholders, in
-        // clause order: the public_all marker, then the syndication rule.
-        foreach (array_merge($publicAll['params'], $syndication['params']) as $param) {
+        // clause order: the authors, the public_all marker, the syndication
+        // rule, then the activities.
+        foreach (array_merge($leftOut['author_ids'], $publicAll['params'], $syndication['params'], $leftOut['activity_ids']) as $param) {
             $params[] = $param;
         }
 
@@ -576,16 +637,44 @@ final class PeepSoHashtagRepository
         foreach ($names as $i => $name) {
             $count = (int) ($totals['c' . $i] ?? 0);
             if ($count > 0) {
-                $ranking[] = ['name' => $name, 'count' => $count, 'order' => $i];
+                $ranking[] = ['name' => $name, 'count' => $count];
             }
         }
-        usort($ranking, static fn (array $a, array $b): int => [$b['count'], $a['order']] <=> [$a['count'], $b['order']]);
+        // Ties by name, compared as text: a place in the list must not follow
+        // PeepSo's raw counter, which also counts posts nobody here may see.
+        usort($ranking, static fn (array $a, array $b): int => $b['count'] <=> $a['count'] ?: strcmp($a['name'], $b['name']));
 
         $out = [];
         foreach (array_slice($ranking, 0, self::MAX_LIMIT) as $r) {
             $out[] = (object) ['ht_name' => $r['name'], 'ht_count' => $r['count']];
         }
         return $out;
+    }
+
+    /**
+     * What `$exclusions` leaves out; null when that could not be read
+     * (logged here, once per recount, with the error's class only).
+     *
+     * @param callable(): (array{author_ids: list<int>, activity_ids: list<int>}|null) $exclusions
+     * @return array{author_ids: list<int>, activity_ids: list<int>}|null
+     */
+    private static function leftOutOfTheFeeds(callable $exclusions): ?array
+    {
+        $error = '';
+        try {
+            $leftOut = $exclusions();
+        } catch (\Throwable $e) {
+            $leftOut = null;
+            $error   = get_class($e);
+        }
+        if ($leftOut === null) {
+            \BCC\Core\Log\Logger::warning(
+                '[trending] what the feeds leave out could not be read; the ranking was not recounted',
+                ['error' => $error]
+            );
+        }
+
+        return $leftOut;
     }
 
     /**

@@ -2,7 +2,8 @@
 /**
  * Conditional writes to PeepSo's group membership rows: the F-272 requests
  * and invitations, the appointment of an owner where there is none, and the
- * staff doors (change a role, ban, lift a ban).
+ * staff doors (change a role, ban, lift a ban). And one write to the community
+ * itself, its name and description ({@see updateGroupText()}).
  *
  * ⚠ A deliberate, narrow exception to §C2 ("PeepSo owns the write path").
  * PeepSo's own API cannot express the F-272 transitions safely:
@@ -25,7 +26,7 @@
  * and the staff doors run under one per-(user, group) advisory lock
  * (PeepSoGroupWriter::memberLockKey). PeepSo's own UI doors do not take it;
  * BCC's headless frontend does not use them. Call these methods only from
- * inside that lock.
+ * inside that lock; updateGroupText() from inside the owner lock.
  *
  * Every method returns the affected-row count (0 or 1) or false when the
  * statement failed — a failure is never reported as "nothing to change".
@@ -44,11 +45,14 @@ if (!defined('ABSPATH')) {
 final class PeepSoGroupMembershipWriteRepository
 {
     private const TABLE_MEMBERS_SUFFIX = 'peepso_group_members';
+    private const POST_TYPE            = 'peepso-group';
 
     /** The only statuses this repository may write or match, with PROMOTABLE. */
     private const PENDING  = ['pending_admin', 'pending_user'];
     private const MEMBER   = 'member';
     private const OWNER    = 'member_owner';
+    /** What an owner becomes who hands the community over, as in PeepSo. */
+    private const EX_OWNER = 'member_manager';
 
     /** Who can be made the owner: every active member who isn't. */
     private const PROMOTABLE = ['member_readonly', self::MEMBER, 'member_moderator', 'member_manager'];
@@ -175,6 +179,12 @@ final class PeepSoGroupMembershipWriteRepository
         )));
     }
 
+    /** Owner → helper, after somebody else became the owner. Only an owner row changes. */
+    public static function demoteOwner(int $userId, int $groupId): int|false
+    {
+        return self::changeStatus($userId, $groupId, [self::OWNER], self::EX_OWNER);
+    }
+
     /**
      * Delete an owner row whose account does not exist, checked by the
      * statement itself. Number 0 is such a row too: it never is an account.
@@ -256,6 +266,30 @@ final class PeepSoGroupMembershipWriteRepository
             $userId,
             $groupId,
             ...$from
+        )));
+    }
+
+    /**
+     * Store a community's name and/or description (null = leave it) and the
+     * "modified" time. No other field of the post is named, so the owner and
+     * the status stay what they are at that moment. Plain text, after
+     * WordPress's save filters. The caller cleans the post cache.
+     */
+    public static function updateGroupText(int $groupId, ?string $name, ?string $description): int|false
+    {
+        $set = array_filter(['post_title' => $name, 'post_content' => $description], static fn (?string $text): bool => $text !== null);
+        if ($groupId <= 0 || $set === []) {
+            return false;
+        }
+        $set += ['post_modified' => current_time('mysql'), 'post_modified_gmt' => current_time('mysql', true)];
+        $columns = implode(', ', array_map(static fn (string $column): string => $column . ' = %s', array_keys($set)));
+        global $wpdb;
+
+        return self::affected($wpdb->query($wpdb->prepare(
+            "UPDATE {$wpdb->posts}
+                SET {$columns}
+              WHERE ID = %d AND post_type = %s AND post_status <> 'trash'",
+            ...[...array_values($set), $groupId, self::POST_TYPE]
         )));
     }
 
