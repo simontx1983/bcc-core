@@ -162,11 +162,13 @@ final class GroupSyndicationGateTest extends TestCase
     {
         $p = GroupSyndicationGate::sqlPredicate('wp_postmeta', [7, 9, 7, 0]);
         self::assertSame(['7', '9', '1', '2', '1', '2'], $p['params'], 'ids deduped, positive, as strings; then the non-open values, twice');
-        self::assertStringContainsString("gsg_g.meta_value IN (%s,%s)", $p['where']);
+        $published = PeepSoGroupRepository::everyGroupPublishedSql('wp_postmeta', 'p');
+        self::assertStringStartsWith('(' . PeepSoGroupRepository::everyGroupPublishedSql('wp_postmeta', 'p', 2) . ' OR (', $p['where']);
+        self::assertStringEndsWith(' AND ' . $published . '))', $p['where'], 'the escape asks for a published group too');
+        self::assertStringContainsString("gsg_s.meta_value IN (%s,%s)", $p['where']);
         // Every privacy row must be non-open (after TRIM), a NULL row included as "other".
         self::assertStringContainsString("_bcc_post_group_privacy_at_post' AND CAST(TRIM(gsg_at.meta_value) AS BINARY) IN (%s,%s)", $p['where']);
         self::assertStringContainsString("(gsg_at_x.meta_value IS NULL OR CAST(TRIM(gsg_at_x.meta_value) AS BINARY) NOT IN (%s,%s))", $p['where']);
-        self::assertStringStartsWith('(' . PeepSoGroupRepository::everyGroupPublishedSql('wp_postmeta', 'p') . ' AND (NOT EXISTS', $p['where']);
     }
 
     public function testEveryRowInWithNothingAllowedMatchesNothing(): void
@@ -194,8 +196,8 @@ final class GroupSyndicationGateTest extends TestCase
     {
         $p = GroupSyndicationGate::sqlPredicate('wp_postmeta', null);
         self::assertSame(['1', '2', '1', '2'], $p['params']);
-        self::assertStringNotContainsString('gsg_g.meta_value IN', $p['where']);
-        self::assertStringStartsWith('(' . PeepSoGroupRepository::everyGroupPublishedSql('wp_postmeta', 'p') . ' AND (NOT EXISTS', $p['where']);
+        self::assertStringNotContainsString('gsg_s.meta_value IN', $p['where']);
+        self::assertStringEndsWith(' AND ' . PeepSoGroupRepository::everyGroupPublishedSql('wp_postmeta', 'p') . '))', $p['where']);
         self::assertStringContainsString("gsg_g.meta_key = 'peepso_group_id')", $p['where']);
         self::assertStringContainsString('CAST(TRIM(gsg_at.meta_value) AS BINARY) IN', $p['where'], 'Gate 12 escape kept');
     }

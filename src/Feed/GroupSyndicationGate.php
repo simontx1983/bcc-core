@@ -87,6 +87,8 @@ final class GroupSyndicationGate
      */
     public static function sqlPredicate(string $postmetaTable, ?array $nonOpenGroupIds, string $postAlias = 'p'): array
     {
+        // published AND (not in the set OR made while non-open), written so
+        // that most posts are decided by the first subquery.
         $published        = PeepSoGroupRepository::everyGroupPublishedSql($postmetaTable, $postAlias);
         $madeWhileNonOpen = self::everyRowIn($postmetaTable, $postAlias, 'gsg_at', self::META_PRIVACY_AT_POST, self::NON_OPEN_PRIVACY, true);
 
@@ -97,7 +99,7 @@ final class GroupSyndicationGate
                 . ' WHERE gsg_g.post_id = ' . $postAlias . '.ID'
                 . " AND gsg_g.meta_key = 'peepso_group_id')";
             return [
-                'where'  => '(' . $published . ' AND (NOT ' . $inAnyGroup . ' OR ' . $madeWhileNonOpen['where'] . '))',
+                'where'  => '(NOT ' . $inAnyGroup . ' OR (' . $madeWhileNonOpen['where'] . ' AND ' . $published . '))',
                 'params' => $madeWhileNonOpen['params'],
             ];
         }
@@ -107,14 +109,10 @@ final class GroupSyndicationGate
             return ['where' => $published, 'params' => []];
         }
 
-        $placeholders = implode(',', array_fill(0, count($ids), '%s'));
-        $inNonOpen    = 'EXISTS (SELECT 1 FROM ' . $postmetaTable . ' gsg_g'
-            . ' WHERE gsg_g.post_id = ' . $postAlias . '.ID'
-            . " AND gsg_g.meta_key = 'peepso_group_id'"
-            . ' AND gsg_g.meta_value IN (' . $placeholders . '))';
+        $publishedAndOpen = PeepSoGroupRepository::everyGroupPublishedSql($postmetaTable, $postAlias, count($ids));
 
         return [
-            'where'  => '(' . $published . ' AND (NOT ' . $inNonOpen . ' OR ' . $madeWhileNonOpen['where'] . '))',
+            'where'  => '(' . $publishedAndOpen . ' OR (' . $madeWhileNonOpen['where'] . ' AND ' . $published . '))',
             'params' => array_merge(
                 array_map(static fn(int $id): string => (string) $id, $ids),
                 $madeWhileNonOpen['params']

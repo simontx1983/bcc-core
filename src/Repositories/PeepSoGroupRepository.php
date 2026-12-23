@@ -437,13 +437,22 @@ final class PeepSoGroupRepository
      * A tag that is not a positive number names no group and is ignored, as
      * the PHP readers ignore it.
      *
-     * No placeholders and no `%`, so it can go into any prepared statement.
+     * `$deniedCount` > 0 adds "and none of them is one of these": that many
+     * `%s` placeholders for group ids, bound as strings. Asked in the same
+     * pass over the post's tags, so a feed that has a deny list pays for one
+     * subquery, not two. With 0 there is no placeholder and no `%`.
+     *
      * Its own aliases (gsg_s, gsg_p), no join on the outer query. One primary
      * key lookup per tag row.
      */
-    public static function everyGroupPublishedSql(string $postmetaTable, string $postAlias): string
+    public static function everyGroupPublishedSql(string $postmetaTable, string $postAlias, int $deniedCount = 0): string
     {
         global $wpdb;
+
+        $fails = 'CAST(gsg_s.meta_value AS SIGNED) > 0 AND gsg_p.ID IS NULL';
+        if ($deniedCount > 0) {
+            $fails = '(gsg_s.meta_value IN (' . implode(',', array_fill(0, $deniedCount, '%s')) . ') OR (' . $fails . '))';
+        }
 
         return 'NOT EXISTS (SELECT 1 FROM ' . $postmetaTable . ' gsg_s'
             . ' LEFT JOIN ' . $wpdb->posts . ' gsg_p'
@@ -452,8 +461,7 @@ final class PeepSoGroupRepository
             . " AND gsg_p.post_status = '" . self::POST_STATUS . "'"
             . ' WHERE gsg_s.post_id = ' . $postAlias . '.ID'
             . " AND gsg_s.meta_key = 'peepso_group_id'"
-            . ' AND CAST(gsg_s.meta_value AS SIGNED) > 0'
-            . ' AND gsg_p.ID IS NULL)';
+            . ' AND ' . $fails . ')';
     }
 
     /** Same native post predicates for legacy display and strict identity.

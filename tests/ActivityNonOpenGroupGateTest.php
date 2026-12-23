@@ -33,11 +33,11 @@ namespace BCC\Core\Feed\Tests\NonOpenGroups {
         /** Every group the post is tagged with is published. */
         private const EVERY_GROUP_PUBLISHED = "NOT EXISTS (SELECT 1 FROM wp_postmeta gsg_s LEFT JOIN wp_posts gsg_p ON gsg_p.ID = CAST(gsg_s.meta_value AS UNSIGNED) AND gsg_p.post_type = 'peepso-group' AND gsg_p.post_status = 'publish' WHERE gsg_s.post_id = p.ID AND gsg_s.meta_key = 'peepso_group_id' AND CAST(gsg_s.meta_value AS SIGNED) > 0 AND gsg_p.ID IS NULL)";
 
-        private const NON_OPEN_7_9 = "(" . self::EVERY_GROUP_PUBLISHED . " AND (NOT EXISTS (SELECT 1 FROM wp_postmeta gsg_g WHERE gsg_g.post_id = p.ID"
-            . " AND gsg_g.meta_key = 'peepso_group_id' AND gsg_g.meta_value IN ('7','9')) OR " . self::MADE_WHILE_NON_OPEN . "))";
+        private const NON_OPEN_7_9 = "(NOT EXISTS (SELECT 1 FROM wp_postmeta gsg_s LEFT JOIN wp_posts gsg_p ON gsg_p.ID = CAST(gsg_s.meta_value AS UNSIGNED) AND gsg_p.post_type = 'peepso-group' AND gsg_p.post_status = 'publish' WHERE gsg_s.post_id = p.ID AND gsg_s.meta_key = 'peepso_group_id' AND (gsg_s.meta_value IN ('7','9') OR (CAST(gsg_s.meta_value AS SIGNED) > 0 AND gsg_p.ID IS NULL))) OR ("
+            . self::MADE_WHILE_NON_OPEN . " AND " . self::EVERY_GROUP_PUBLISHED . "))";
 
-        private const ANY_GROUP = "(" . self::EVERY_GROUP_PUBLISHED . " AND (NOT EXISTS (SELECT 1 FROM wp_postmeta gsg_g WHERE gsg_g.post_id = p.ID"
-            . " AND gsg_g.meta_key = 'peepso_group_id') OR " . self::MADE_WHILE_NON_OPEN . "))";
+        private const ANY_GROUP = "(NOT EXISTS (SELECT 1 FROM wp_postmeta gsg_g WHERE gsg_g.post_id = p.ID"
+            . " AND gsg_g.meta_key = 'peepso_group_id') OR (" . self::MADE_WHILE_NON_OPEN . " AND " . self::EVERY_GROUP_PUBLISHED . "))";
 
         /** @var mixed */
         private $priorWpdb;
@@ -97,7 +97,7 @@ namespace BCC\Core\Feed\Tests\NonOpenGroups {
             PeepSoActivityRepository::getActivities(null, null, null, null, 10);
 
             self::assertStringContainsString(self::ANY_GROUP, self::sql());
-            self::assertStringNotContainsString('gsg_g.meta_value IN', self::sql());
+            self::assertStringNotContainsString('gsg_s.meta_value IN', self::sql());
         }
 
         public function testTheGroupsOwnFeedIsUnchanged(): void
