@@ -214,6 +214,21 @@ final class ThreadPageOfExistingMessagesTest extends TestCase
         self::assertSame([102], self::page(5, 8), 'not shown any more, its replies still are');
     }
 
+    /**
+     * PeepSo names the conversation twice, on the message (post_parent) and on
+     * its recipient rows (mrec_parent_id), always with the same id. The read
+     * relies on that, so a reply with two different parents is left out on
+     * purpose. A count before the release is the check that there are none.
+     */
+    public function testAReplyBelongsToTheConversationByBothItsParents(): void
+    {
+        $this->message(120, 120);
+        $this->pdo->exec("UPDATE {$this->prefix}posts SET post_parent = 120 WHERE ID = 109");
+        $this->pdo->exec("UPDATE {$this->prefix}peepso_message_recipients SET mrec_parent_id = 120 WHERE mrec_msg_id = 107");
+
+        self::assertSame([104, 105, 106, 108, 110], self::page(5, 0));
+    }
+
     /** Unchanged: own rows only, this conversation only, oldest first. */
     public function testWhoseMessagesTheyAreIsUnchanged(): void
     {
