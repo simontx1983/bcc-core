@@ -633,10 +633,12 @@ final class PeepSoMessageRepository
      * offset=$limit returns the next-older window. Caller paginates
      * by incrementing offset.
      *
-     * Implementation: we compute the slice via a sub-query that
-     * selects msg ids by mrec_msg_id DESC + LIMIT/OFFSET (the same
-     * shape PeepSoMessagesModel::get_messages_in_conversation uses),
-     * then fetch the matching wp_posts rows in ASC order.
+     * Implementation: the first read selects the page's msg ids by
+     * mrec_msg_id DESC + LIMIT/OFFSET, the second fetches their
+     * wp_posts rows in ASC order. Only messages that can be shown count
+     * for the page, each once: fewer than `$limit` rows means that there
+     * is nothing older. PeepSo keeps recipient rows of messages that are
+     * gone, and nothing in its table stops a second row for the same one.
      *
      * @return list<array{
      *     id: int,
@@ -684,14 +686,16 @@ final class PeepSoMessageRepository
 
         // Step 1: page of mrec_msg_ids from this user's recipient rows
         // (only this user's rows so a delete-from-inbox respects per-
-        // user state). Newest-first selection means OFFSET walks
-        // backwards in history.
+        // user state), of messages step 2 will find. Newest-first
+        // selection means OFFSET walks backwards in history.
+        $shown = "p.post_type IN ('peepso-message', 'peepso-message-notic') AND p.post_status = 'publish'";
         $idSql = $wpdb->prepare(
-            "SELECT mrec_msg_id
-             FROM {$wpdb->prefix}peepso_message_recipients
-             WHERE (mrec_parent_id = %d OR mrec_msg_id = %d)
-               AND mrec_user_id = %d
-             ORDER BY mrec_msg_id DESC
+            "SELECT DISTINCT mrec.mrec_msg_id
+             FROM {$wpdb->prefix}peepso_message_recipients mrec
+             INNER JOIN {$wpdb->posts} p ON p.ID = mrec.mrec_msg_id AND {$shown}
+             WHERE (mrec.mrec_parent_id = %d OR mrec.mrec_msg_id = %d)
+               AND mrec.mrec_user_id = %d
+             ORDER BY mrec.mrec_msg_id DESC
              LIMIT %d OFFSET %d",
             $rootMsgId,
             $rootMsgId,
@@ -715,16 +719,15 @@ final class PeepSoMessageRepository
         $placeholders = implode(',', array_fill(0, count($ids), '%d'));
         $postSql = $wpdb->prepare(
             "SELECT
-                ID                              AS id,
-                post_author                     AS author_id,
-                post_content                    AS body,
-                post_date_gmt                   AS posted_at,
-                post_type                       AS post_type
-             FROM {$wpdb->posts}
-             WHERE ID IN ({$placeholders})
-               AND post_type IN ('peepso-message', 'peepso-message-notic')
-               AND post_status = 'publish'
-             ORDER BY post_date_gmt ASC, ID ASC",
+                p.ID                            AS id,
+                p.post_author                   AS author_id,
+                p.post_content                  AS body,
+                p.post_date_gmt                 AS posted_at,
+                p.post_type                     AS post_type
+             FROM {$wpdb->posts} p
+             WHERE p.ID IN ({$placeholders})
+               AND {$shown}
+             ORDER BY p.post_date_gmt ASC, p.ID ASC",
             ...$ids
         );
 
