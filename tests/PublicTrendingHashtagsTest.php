@@ -297,6 +297,7 @@ final class PublicTrendingHashtagsTest extends TestCase
      */
     public function testAnUnanswerableNonOpenLookupFailsClosed(): void
     {
+        require_once __DIR__ . '/Stubs/throttle-logger-stub.php';
         $GLOBALS['__pt']['nonopen_fail'] = true;
         $GLOBALS['__pt']['results'] = [self::candidates(['a']), self::totals([1])];
 
@@ -316,6 +317,7 @@ final class PublicTrendingHashtagsTest extends TestCase
      */
     public function testARankingCountedWithoutTheNonOpenSetIsCachedOnlyBriefly(): void
     {
+        require_once __DIR__ . '/Stubs/throttle-logger-stub.php';
         self::assertLessThan(PeepSoHashtagRepository::PUBLIC_CACHE_TTL, PeepSoHashtagRepository::DEGRADED_CACHE_TTL);
 
         $GLOBALS['__pt']['nonopen_fail'] = true; // the lookup's query fails

@@ -591,6 +591,7 @@ namespace BCC\Core\Repositories\Tests\GroupPrivacyRead {
          */
         private function assertDenyListsOnEngine(PDO $pdo): void
         {
+            require_once __DIR__ . '/Stubs/throttle-logger-stub.php';
             require_once __DIR__ . '/Stubs/object-cache-stubs.php';
             \BccTestPersistentCache::reset();
 

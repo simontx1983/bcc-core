@@ -134,6 +134,8 @@ final class NonOpenGroupIdsStrictTest extends TestCase
         parent::setUp();
         require_once __DIR__ . '/Stubs/object-cache-stubs.php';
         \BccTestPersistentCache::reset();
+        require_once __DIR__ . '/Stubs/throttle-logger-stub.php';
+        $GLOBALS['__thr'] = ['logged' => [], 'context' => []];
     }
 
     /** @param list<string> $next */
@@ -331,6 +333,35 @@ final class NonOpenGroupIdsStrictTest extends TestCase
         $this->installWpdb(array_map('strval', range(1, $limit + 1)));
 
         self::assertNull(PeepSoGroupRepository::getNonOpenGroupIdsStrict($limit));
+    }
+
+    /**
+     * Both reasons answer null, but only one of them passes by itself. The
+     * log tells them apart, once per request, with counts and no group.
+     */
+    public function testTheLogTellsAFailedReadFromAListOverItsLimit(): void
+    {
+        $wpdb = $this->installWpdb([], true);
+        PeepSoGroupRepository::getNonOpenGroupIdsStrict(3);
+        PeepSoGroupRepository::getNonOpenGroupIdsStrict(3);
+        self::assertSame([['reason' => 'read_failed', 'limit' => 3]], $GLOBALS['__thr']['context']);
+
+        $wpdb->fail = false;
+        $wpdb->next = ['11', '12', '13', '14'];
+        PeepSoGroupRepository::getNonOpenGroupIdsStrict(3);
+        PeepSoGroupRepository::getNonOpenGroupIdsStrict(3);
+        self::assertSame(
+            [['reason' => 'read_failed', 'limit' => 3], ['reason' => 'over_limit', 'limit' => 3]],
+            $GLOBALS['__thr']['context']
+        );
+    }
+
+    public function testAnAnswerLogsNothing(): void
+    {
+        $this->installWpdb(['11', '12', '13']);
+
+        PeepSoGroupRepository::getNonOpenGroupIdsStrict(3);
+        self::assertSame([], $GLOBALS['__thr']['logged']);
     }
 
     public function testStrictRefusesANonPositiveLimit(): void

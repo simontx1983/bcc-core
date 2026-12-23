@@ -7,6 +7,8 @@ namespace BCC\Core\Feed\Tests\NonOpenGroups {
     use BCC\Core\Repositories\PeepSoActivityRepository;
     use BCC\Core\Tests\Stubs\RenderingWpdb;
     use PHPUnit\Framework\Attributes\CoversMethod;
+    use PHPUnit\Framework\Attributes\PreserveGlobalState;
+    use PHPUnit\Framework\Attributes\RunInSeparateProcess;
     use PHPUnit\Framework\TestCase;
 
     require_once __DIR__ . '/Stubs/rendering-wpdb.php';
@@ -88,8 +90,13 @@ namespace BCC\Core\Feed\Tests\NonOpenGroups {
             self::assertStringNotContainsString('gsg_at', self::sql());
         }
 
+        /** In its own process: the failed lookup writes a log line, and the logger is a stub here. */
+        #[RunInSeparateProcess]
+        #[PreserveGlobalState(false)]
         public function testAFailedLookupDropsEveryGroupTaggedPost(): void
         {
+            require_once __DIR__ . '/Stubs/throttle-logger-stub.php';
+
             // Cache cold and the strict lookup's query fails → it returns
             // null ("cannot answer") → fail closed.
             $GLOBALS['wpdb'] = new FailingLookupWpdb();

@@ -56,6 +56,8 @@ if (!defined('ABSPATH')) {
  */
 final class PeepSoAlbumRepository
 {
+    use ProbesReads;
+
     private const ALBUM_TABLE_SUFFIX = 'peepso_photos_album';
     private const PHOTOS_TABLE_SUFFIX = 'peepso_photos';
 
@@ -89,11 +91,25 @@ final class PeepSoAlbumRepository
      *   - photo_count — COUNT of `peepso_photos` rows where
      *     `pho_album_id = pho_album_id` (correlated subquery)
      *
+     * A failed read answers [] here, the same as "no albums". A caller that
+     * shows the list uses {@see getAlbumsByOwnerOrUnknown()}.
+     *
      * @param int $userId
      * @param int $limit  Capped at MAX_ALBUMS_PER_USER.
      * @return list<object>
      */
     public static function getAlbumsByOwner(int $userId, int $limit = 50): array
+    {
+        return self::getAlbumsByOwnerOrUnknown($userId, $limit) ?? [];
+    }
+
+    /**
+     * {@see getAlbumsByOwner()}, with null when the read did not run.
+     *
+     * @param int $limit Capped at MAX_ALBUMS_PER_USER.
+     * @return list<object>|null
+     */
+    public static function getAlbumsByOwnerOrUnknown(int $userId, int $limit = 50): ?array
     {
         if ($userId <= 0) {
             return [];
@@ -140,10 +156,7 @@ final class PeepSoAlbumRepository
             $limit
         );
 
-        /** @var list<object>|null $rows */
-        $rows = $wpdb->get_results($sql);
-
-        return $rows === null ? [] : $rows;
+        return self::trustedRows((string) $sql);
     }
 
     /**

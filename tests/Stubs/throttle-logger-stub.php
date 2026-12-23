@@ -33,7 +33,8 @@ if (!class_exists(__NAMESPACE__ . '\Logger', false)) {
         /** @param array<string, mixed> $context */
         public static function warning(string $message, array $context = []): void
         {
-            $GLOBALS['__thr']['logged'][] = $message;
+            $GLOBALS['__thr']['logged'][]  = $message;
+            $GLOBALS['__thr']['context'][] = $context;
         }
 
         /**
