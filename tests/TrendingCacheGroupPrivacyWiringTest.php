@@ -50,18 +50,20 @@ final class TrendingCacheGroupPrivacyWiringTest extends TestCase
         );
     }
 
-    /** The ranking leaves out what the feeds leave out, so each of bcc-trust's change events drops it. */
+    /** The ranking leaves out what the feeds leave out, so these change events of bcc-trust drop it. */
     public function testAChangeInWhatTheFeedsLeaveOutDropsTheTrendingCache(): void
     {
         $src = file_get_contents(__DIR__ . '/../bcc-core.php');
         self::assertIsString($src);
 
-        foreach (['bcc_trust_activity_visibility_changed', 'bcc_user_suspension_changed', 'bcc_public_exclusion_changed', 'bcc_profile_visibility_changed'] as $event) {
+        foreach (['bcc_trust_activity_visibility_changed', 'bcc_user_suspension_changed', 'bcc_public_exclusion_changed'] as $event) {
             self::assertStringContainsString(
                 "\nadd_action('{$event}', [\\BCC\\Core\\Repositories\\PeepSoHashtagRepository::class, 'bustPublicTrendingCache'], 10, 0);",
                 str_replace("\r\n", "\n", $src),
                 $event
             );
         }
+        // A profile's visibility follows with the next recount.
+        self::assertStringNotContainsString("add_action('bcc_profile_visibility_changed'", $src);
     }
 }

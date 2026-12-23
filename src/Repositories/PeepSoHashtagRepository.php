@@ -298,8 +298,9 @@ final class PeepSoHashtagRepository
      *
      * Wired in bcc-core.php to bcc-trust's events for a change in what a
      * signed-out reader's feeds show (`bcc_trust_activity_visibility_changed`,
-     * `bcc_user_suspension_changed`, `bcc_public_exclusion_changed`,
-     * `bcc_profile_visibility_changed`; all fire after the write), and to the
+     * `bcc_user_suspension_changed`, `bcc_public_exclusion_changed`; all
+     * fire after the write; a profile's visibility and an author's reach
+     * follow with the next recount instead), and to the
      * `peepso_group_privacy` post-meta write
      * hooks, beside PeepSoGroupRepository::bustNonOpenGroupIdsCache(): a
      * group turning closed or secret takes its posts out of what ANYONE can
