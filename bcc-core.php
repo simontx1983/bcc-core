@@ -265,10 +265,11 @@ add_filter('bcc_api_keys_inventory', function (array $inventory): array {
 // counts only posts anyone can see, which depends on that same non-open
 // set, so it is dropped on the same writes rather than serving a ranking
 // that still counts a now-hidden group's posts for up to its TTL.
-// The list also holds every unpublished Hall (topic Halls 3b, F-597), so a
-// `_bcc_group_kind` write drops it too, and so does a group entering or
-// leaving `publish` (PeepSoGroupRepository::bustOnGroupStatusChange, bound
-// to `transition_post_status` below).
+// The list also holds every group that is not published, whatever its kind,
+// so a group entering or leaving `publish` drops it too
+// (PeepSoGroupRepository::bustOnGroupStatusChange, bound to
+// `transition_post_status` below). A `_bcc_group_kind` write still drops it;
+// the kind no longer decides what is on it.
 // First positional arg differs across the three actions (int meta_id
 // for added/updated, list<string> meta_ids for deleted). We don't read
 // it, so leave it untyped on the closure signature.

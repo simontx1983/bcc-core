@@ -13,9 +13,8 @@ use PHPUnit\Framework\Attributes\RunTestsInSeparateProcesses;
 use PHPUnit\Framework\TestCase;
 
 /**
- * Topic Halls 3b (F-597): the deny list holds every unpublished Hall, so a
- * group entering or leaving `publish` (archiving a Hall, bringing it back)
- * must drop the cached list and the public trending ranking built on it at
+ * The deny list holds every unpublished group, so a group entering or
+ * leaving `publish` (taken offline, brought back; a Hall archived) must drop the cached list and the public trending ranking built on it at
  * once, never after a TTL. Driven through the real listener with the real
  * generation counter and transient doubles.
  */
@@ -60,6 +59,10 @@ final class GroupStatusChangeCacheBustTest extends TestCase
     public static function publishMoves(): array
     {
         return [
+            'taken offline by PeepSo (publish → unpublish)' => ['unpublish', 'publish'],
+            'published again by PeepSo (unpublish → publish)' => ['publish', 'unpublish'],
+            'drafted (publish → draft)' => ['draft', 'publish'],
+            'taken out of the trash (trash → publish)' => ['publish', 'trash'],
             'archived (publish → private)' => ['private', 'publish'],
             'brought back (private → publish)' => ['publish', 'private'],
             'trashed (publish → trash)' => ['trash', 'publish'],
@@ -85,6 +88,7 @@ final class GroupStatusChangeCacheBustTest extends TestCase
     {
         return [
             'still published (publish → publish)' => ['publish', 'publish'],
+            'still unpublished (unpublish → trash)' => ['trash', 'unpublish'],
             'still unpublished (draft → trash)' => ['trash', 'draft'],
             'still unpublished (private → draft)' => ['draft', 'private'],
         ];
@@ -116,8 +120,9 @@ final class GroupStatusChangeCacheBustTest extends TestCase
     }
 
     /**
-     * End to end: a list cached before the move is not served after it,
-     * so an archived Hall joins the deny list on the next read.
+     * End to end: a list cached before the move is not served after it, so
+     * a group taken offline joins the deny list on the next read, and leaves
+     * it on the next read after it is published again.
      */
     public function testAListCachedBeforeTheMoveIsNotServedAfterIt(): void
     {
@@ -129,10 +134,18 @@ final class GroupStatusChangeCacheBustTest extends TestCase
         $wpdb->next = ['9', '5'];
         self::assertSame([5], PeepSoGroupRepository::getNonOpenGroupIdsStrict(500), 'cached');
 
-        PeepSoGroupRepository::bustOnGroupStatusChange('private', 'publish', self::post('peepso-group'));
+        PeepSoGroupRepository::bustOnGroupStatusChange('unpublish', 'publish', self::post('peepso-group'));
 
         self::assertSame([9, 5], PeepSoGroupRepository::getNonOpenGroupIdsStrict(500), 'read again after the move');
         self::assertSame(2, $wpdb->queryCount);
+
+        $wpdb->next = ['5'];
+        self::assertSame([9, 5], PeepSoGroupRepository::getNonOpenGroupIdsStrict(500), 'cached');
+
+        PeepSoGroupRepository::bustOnGroupStatusChange('publish', 'unpublish', self::post('peepso-group'));
+
+        self::assertSame([5], PeepSoGroupRepository::getNonOpenGroupIdsStrict(500), 'read again once it is back');
+        self::assertSame(3, $wpdb->queryCount);
     }
 }
 
