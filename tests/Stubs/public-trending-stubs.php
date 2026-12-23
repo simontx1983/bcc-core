@@ -285,10 +285,14 @@ namespace {
             /** @return int|false */
             public function query(string $sql)
             {
-                if (preg_match("/p\.post_type\s*=\s*'peepso-group'/", $sql) === 1) {
+                if (preg_match("/\bp\.post_type\s*=\s*'peepso-group'/", $sql) === 1) {
                     return $this->answerNonOpenQuery($sql);
                 }
                 $GLOBALS['__pt']['sql'][] = $sql;
+                if (count($GLOBALS['__pt']['sql']) > 50) {
+                    // No test here runs this many: a recount that never ends fails, it does not hang.
+                    throw new \LogicException('more than 50 statements: the recount does not stop');
+                }
                 $outcome = array_shift($GLOBALS['__pt']['results']);
                 if ($outcome instanceof \Closure) {
                     $outcome = $outcome($sql);

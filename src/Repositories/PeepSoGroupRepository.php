@@ -386,6 +386,84 @@ final class PeepSoGroupRepository
         return $out;
     }
 
+    /**
+     * Whether each group is published, from trusted reads only: one read per
+     * group and request.
+     *
+     * @var array<int, bool>
+     */
+    private static array $publishedMemo = [];
+
+    /**
+     * Is EVERY one of these groups published right now? FALSE when one of
+     * them is not: any status but `publish`, or no such group any more. NULL
+     * when it cannot be read; the caller must then treat it as "no".
+     *
+     * The per-post question of the group-syndication rule
+     * ({@see \BCC\Core\Feed\GroupSyndicationGate::allows()}). Not the deny
+     * list ({@see getNonOpenGroupIdsStrict()}): that one also holds closed
+     * and secret groups that ARE published, and cannot name a deleted one.
+     * SQL twin: {@see everyGroupPublishedSql()}.
+     *
+     * @param list<int> $groupIds
+     */
+    public static function allPublishedOrUnknown(array $groupIds): ?bool
+    {
+        $ask = array_values(array_filter(
+            $groupIds,
+            static fn(int $id): bool => !isset(self::$publishedMemo[$id])
+        ));
+        if ($ask !== []) {
+            $published = self::findPublishedIdentitiesOrUnknown($ask);
+            if ($published === null) {
+                return null;
+            }
+            foreach ($ask as $id) {
+                self::$publishedMemo[$id] = isset($published[$id]);
+            }
+        }
+
+        foreach ($groupIds as $id) {
+            if (!self::$publishedMemo[$id]) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /**
+     * Per-post SQL twin of {@see allPublishedOrUnknown()}: TRUE when every
+     * group the post is tagged with is published. A post in no group passes.
+     * A tag that is not a positive number names no group and is ignored, as
+     * the PHP readers ignore it.
+     *
+     * `$deniedCount` > 0 adds "and none of them is one of these": that many
+     * `%s` placeholders for group ids, bound as strings. Asked in the same
+     * pass over the post's tags, so a feed that has a deny list pays for one
+     * subquery, not two. With 0 there is no placeholder and no `%`.
+     *
+     * Its own aliases (gsg_s, gsg_p), no join on the outer query. One primary
+     * key lookup per tag row.
+     */
+    public static function everyGroupPublishedSql(string $postmetaTable, string $postAlias, int $deniedCount = 0): string
+    {
+        global $wpdb;
+
+        $fails = 'CAST(gsg_s.meta_value AS SIGNED) > 0 AND gsg_p.ID IS NULL';
+        if ($deniedCount > 0) {
+            $fails = '(gsg_s.meta_value IN (' . implode(',', array_fill(0, $deniedCount, '%s')) . ') OR (' . $fails . '))';
+        }
+
+        return 'NOT EXISTS (SELECT 1 FROM ' . $postmetaTable . ' gsg_s'
+            . ' LEFT JOIN ' . $wpdb->posts . ' gsg_p'
+            . ' ON gsg_p.ID = CAST(gsg_s.meta_value AS UNSIGNED)'
+            . " AND gsg_p.post_type = '" . self::POST_TYPE . "'"
+            . " AND gsg_p.post_status = '" . self::POST_STATUS . "'"
+            . ' WHERE gsg_s.post_id = ' . $postAlias . '.ID'
+            . " AND gsg_s.meta_key = 'peepso_group_id'"
+            . ' AND ' . $fails . ')';
+    }
+
     /** Same native post predicates for legacy display and strict identity.
      * @param int[] $groupIds
      */
@@ -1647,9 +1725,10 @@ final class PeepSoGroupRepository
      * writes `unpublish`, an archived Hall is `private`, and there are
      * `draft` and `trash`. Publishing the group again takes it off the list.
      *
-     * The one exception: a `public_all` post made while its group was
-     * closed or secret passes the gate's "made while non-open" rule, as it
-     * does for a published group (GroupSyndicationGate).
+     * The list does not say WHY a group is on it. A `public_all` post made
+     * while its group was closed or secret still passes the syndication gate
+     * while that group is published, and only then, so the gate asks the
+     * group's status itself ({@see everyGroupPublishedSql()}).
      *
      * ⚠⚠ THE CAP COUNTS UNPUBLISHED GROUPS TOO, trashed ones and
      * WordPress's own auto-drafts included, so a site with many of them
@@ -1777,6 +1856,8 @@ final class PeepSoGroupRepository
      */
     public static function bustNonOpenGroupIdsCache(): void
     {
+        self::$publishedMemo = [];
+
         // wp_cache_incr returns false when the key is uninitialized;
         // initialize-then-incr avoids the no-op on cold caches.
         // Missing-key check is `=== false` (NOT is_int): persistent
