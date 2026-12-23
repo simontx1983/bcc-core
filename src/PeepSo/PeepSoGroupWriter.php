@@ -478,8 +478,8 @@ final class PeepSoGroupWriter
 
     /**
      * Serialize every membership write for one (user, group) pair: join(),
-     * leave() and all eight F-272 doors run their read AND write under this
-     * one key. peepso_group_members has no unique (user, group) index, so
+     * leave(), all eight F-272 doors and the staff doors (setMemberRole, ban,
+     * liftBan) run their read AND write under this one key. peepso_group_members has no unique (user, group) index, so
      * without it a sweep auto-join racing a join request could leave TWO
      * rows for the pair (and getMembershipStatusOrFail reads one, LIMIT 1).
      * Callers that take their own outer lock must use a DIFFERENT key.
@@ -1202,6 +1202,465 @@ final class PeepSoGroupWriter
         do_action('peepso_action_group_user_role_change_owner', $groupId, $userId);
 
         return self::appointed(self::OUTCOME_DONE, $removed);
+    }
+
+    // ── Staff doors: edit a community, change a role, ban, lift a ban ───
+    //
+    // ⚠ NONE OF THESE CHECKS WHO IS ASKING. The caller must have checked for a
+    // site administrator (`manage_options`) first, and must have checked what
+    // these doors cannot see: that the community is an ordinary one (no Hall,
+    // holder group or delegator community), and that the person is not a site
+    // administrator or the actor.
+    //
+    // Every answer says what happened: `outcome`, and `reason` when nothing
+    // was changed on purpose. "Nothing to change" is UNCHANGED, never DONE.
+    //
+    //   DONE         it was written, and the edits were read back
+    //   UNCHANGED    it already was so; nothing was written
+    //   REFUSED      not allowed, see `reason` (REASON_*); nothing was written
+    //   CONFLICT     the person's row changed at that moment; nothing was
+    //                written, look again
+    //   UNAVAILABLE  PeepSo missing, a busy lock, or a read or write that
+    //                failed. Part of an edit may be written: `changed` lists
+    //                what was seen to be stored. Calling again is safe
+
+    /** It already was so. Not an OUTCOME_*: the doors above never answer it. */
+    public const UNCHANGED = 'unchanged';
+
+    /** The input is empty, unknown or not a possible value. */
+    public const REASON_BAD_VALUE = 'bad_value';
+    /** There is no such community, or it is in the trash. */
+    public const REASON_NO_GROUP = 'no_such_group';
+    /** The new privacy is more open than the current one. */
+    public const REASON_PRIVACY_CANNOT_OPEN = 'privacy_cannot_open';
+    /** The person owns the community, on either of PeepSo's books. */
+    public const REASON_OWNER = 'is_owner';
+    /** No row for this person, or (for a role) only a request or invitation. */
+    public const REASON_NOT_A_MEMBER = 'not_a_member';
+    /** The person is banned: lift the ban first. */
+    public const REASON_BANNED = 'is_banned';
+    /** A member who may only read; a new role would lift that. */
+    public const REASON_READ_ONLY = 'is_read_only';
+
+    /**
+     * Change an ordinary community's name, description or privacy. Its address
+     * never changes. Send plain text: the slashes WordPress expects are added
+     * here.
+     *
+     * Privacy only becomes stricter: open (0), closed (1), secret (2). A more
+     * open value refuses the whole call, because people wrote under the old
+     * promise. The other rules about privacy (a trust minimum, open join
+     * requests) and the length limits belong to the caller.
+     *
+     * PeepSo's rename and privacy notices are not sent: each writes a notice
+     * to every member in one go.
+     *
+     * @param array{name?: string, description?: string, privacy?: int} $changes
+     * @return array{outcome: self::OUTCOME_*|self::UNCHANGED, reason: self::REASON_*|null, changed: list<'name'|'description'|'privacy'>}
+     */
+    public static function updatePlainGroup(int $groupId, array $changes): array
+    {
+        if ($groupId <= 0 || $changes === [] || array_diff(array_keys($changes), ['name', 'description', 'privacy']) !== []
+            || !in_array($changes['privacy'] ?? 0, [0, 1, 2], true)) {
+            return self::edited(self::OUTCOME_REFUSED, self::REASON_BAD_VALUE);
+        }
+
+        return self::withEditLock($groupId, static fn (): array => self::updatePlainGroupLocked($groupId, $changes), self::edited(self::OUTCOME_UNAVAILABLE));
+    }
+
+    /**
+     * updatePlainGroup() under the edit lock.
+     *
+     * @param array{name?: string, description?: string, privacy?: int} $changes
+     * @return array{outcome: self::OUTCOME_*|self::UNCHANGED, reason: self::REASON_*|null, changed: list<'name'|'description'|'privacy'>}
+     */
+    private static function updatePlainGroupLocked(int $groupId, array $changes): array
+    {
+        $stop = self::editStop($groupId);
+        if ($stop !== null) {
+            return self::edited($stop['outcome'], $stop['reason']);
+        }
+        $before = self::storedGroup($groupId);
+        if ($before === null) {
+            return self::edited(self::OUTCOME_UNAVAILABLE);
+        }
+
+        // $data goes to PeepSo, slashed: it ends in wp_update_post(), which
+        // strips one level. $wanted is what WordPress will store for it, its
+        // own filters included, so the read-back compares like with like.
+        $data   = [];
+        $wanted = [];
+        if (isset($changes['name'])) {
+            $data['name']   = wp_slash($changes['name']);
+            $wanted['name'] = self::asStored('post_title', $data['name'], $groupId);
+            if (trim($wanted['name']) === '') {
+                return self::edited(self::OUTCOME_REFUSED, self::REASON_BAD_VALUE);
+            }
+        }
+        if (isset($changes['description'])) {
+            $data['description']   = wp_slash($changes['description']);
+            $wanted['description'] = self::asStored('post_content', $data['description'], $groupId);
+        }
+        if (isset($changes['privacy'])) {
+            if ($changes['privacy'] < $before['privacy']) {
+                return self::edited(self::OUTCOME_REFUSED, self::REASON_PRIVACY_CANNOT_OPEN);
+            }
+            $data['privacy']   = $changes['privacy'];
+            $wanted['privacy'] = $changes['privacy'];
+        }
+
+        $todo = array_keys(array_diff_assoc($wanted, $before));
+        if ($todo === []) {
+            return self::edited(self::UNCHANGED);
+        }
+        $data = array_intersect_key($data, array_flip($todo));
+
+        try {
+            PeepSoAddPostGuard::pinOnly(
+                [], // an edit drives nothing through the request
+                static function () use ($groupId, $data): bool {
+                    if (!class_exists('PeepSoGroup')) {
+                        return false;
+                    }
+                    $group = new \PeepSoGroup($groupId);
+                    // PeepSo leaves the id empty when it can't find the group, and
+                    // update() would then write to whatever post WordPress has at hand.
+                    if ((int) $group->get('id') !== $groupId) {
+                        return false;
+                    }
+                    $group->update($data);
+                    return true; // update() hides failures; the read-back decides
+                }
+            );
+        } catch (\Throwable $error) {
+            \BCC\Core\Log\Logger::error('[bcc-core] group edit threw', ['group_id' => $groupId, 'error' => $error->getMessage()]);
+        }
+
+        $after   = self::storedGroup($groupId);
+        $changed = $after === null ? [] : array_keys(array_intersect_assoc(array_intersect_key($wanted, array_flip($todo)), $after));
+        if ($changed !== $todo) {
+            \BCC\Core\Log\Logger::error('[bcc-core] group edit could not be confirmed', [
+                'group_id' => $groupId,
+                'fields'   => implode('|', $todo),
+                'stored'   => implode('|', $changed),
+            ]);
+            return self::edited(self::OUTCOME_UNAVAILABLE, null, $changed);
+        }
+
+        return self::edited(self::OUTCOME_DONE, null, $changed);
+    }
+
+    /**
+     * Remove a community's cover picture. The file is deleted for good; DONE
+     * means that both the file and its address are gone.
+     *
+     * ⚠ PeepSo also published a photo post when the cover was set, with its
+     * own copy of the picture. This does not touch that post.
+     *
+     * @return array{outcome: self::OUTCOME_*|self::UNCHANGED, reason: self::REASON_*|null}
+     */
+    public static function removeGroupCover(int $groupId): array
+    {
+        if ($groupId <= 0) {
+            return ['outcome' => self::OUTCOME_REFUSED, 'reason' => self::REASON_BAD_VALUE];
+        }
+
+        return self::withEditLock($groupId, static function () use ($groupId): array {
+            $stop = self::editStop($groupId);
+            if ($stop !== null || !class_exists('PeepSoGroup')) {
+                return $stop ?? ['outcome' => self::OUTCOME_UNAVAILABLE, 'reason' => null];
+            }
+            $group = new \PeepSoGroup($groupId);
+            $dir   = (string) $group->get_image_dir();
+            $has   = self::hasCover($groupId, $dir);
+            if ($has === null) {
+                return ['outcome' => self::OUTCOME_UNAVAILABLE, 'reason' => null];
+            }
+            if (!$has) {
+                return ['outcome' => self::UNCHANGED, 'reason' => null];
+            }
+            $group->delete_cover_photo();
+
+            // Its return value only says that there was a file.
+            if (self::hasCover($groupId, $dir) !== false) {
+                \BCC\Core\Log\Logger::error('[bcc-core] group cover removal could not be confirmed', ['group_id' => $groupId]);
+                return ['outcome' => self::OUTCOME_UNAVAILABLE, 'reason' => null];
+            }
+
+            return ['outcome' => self::OUTCOME_DONE, 'reason' => null];
+        }, ['outcome' => self::OUTCOME_UNAVAILABLE, 'reason' => null]);
+    }
+
+    /**
+     * Make someone a helper (`member_manager`, shown as "Moderator") or an
+     * ordinary member (`member`). PeepSo's own `member_moderator` can be set to
+     * either, and is never given. No action fires: PeepSo has no listener for a
+     * role change.
+     *
+     * @return array{outcome: self::OUTCOME_*|self::UNCHANGED, reason: self::REASON_*|null, from: string|null, to: string|null}
+     *         from = the state before (null = unknown or no row), to = the new state when DONE
+     */
+    public static function setMemberRole(int $userId, int $groupId, string $role): array
+    {
+        if (!in_array($role, ['member', 'member_manager'], true)) {
+            return self::moved(self::OUTCOME_REFUSED, self::REASON_BAD_VALUE);
+        }
+
+        return self::withMemberLock($groupId, $userId, static function () use ($userId, $groupId, $role): array {
+            [$stop, $from] = self::staffPrecheck($userId, $groupId, 'role change');
+            if ($stop !== null) {
+                return $stop;
+            }
+            if ($from === 'banned') {
+                return self::moved(self::OUTCOME_REFUSED, self::REASON_BANNED, $from);
+            }
+            if ($from === 'member_readonly') {
+                return self::moved(self::OUTCOME_REFUSED, self::REASON_READ_ONLY, $from);
+            }
+            if ($from === null || !str_starts_with($from, 'member')) {
+                return self::moved(self::OUTCOME_REFUSED, self::REASON_NOT_A_MEMBER, $from);
+            }
+
+            $affected = \BCC\Core\Repositories\PeepSoGroupMembershipWriteRepository::changeRole($userId, $groupId, $role);
+            if ($affected === false) {
+                self::logWriteFailure('role change', $userId, $groupId);
+                return self::moved(self::OUTCOME_UNAVAILABLE, null, $from);
+            }
+            if ($affected !== 1) {
+                return self::moved($from === $role ? self::UNCHANGED : self::OUTCOME_CONFLICT, null, $from);
+            }
+
+            return self::moved(self::OUTCOME_DONE, null, $from, $role);
+        }, self::moved(self::OUTCOME_UNAVAILABLE));
+    }
+
+    /**
+     * Ban a member, a helper, or someone with an open request or invitation.
+     * The row stays, as `banned`, and join(), leave(), requestJoin() and
+     * invite() respect it. Someone without a row can't be banned.
+     *
+     * @return array{outcome: self::OUTCOME_*|self::UNCHANGED, reason: self::REASON_*|null, from: string|null, to: string|null}
+     *         as setMemberRole()
+     */
+    public static function ban(int $userId, int $groupId): array
+    {
+        return self::withMemberLock($groupId, $userId, static function () use ($userId, $groupId): array {
+            [$stop, $from] = self::staffPrecheck($userId, $groupId, 'ban');
+            if ($stop !== null) {
+                return $stop;
+            }
+            if ($from === null || $from === 'block_invites') {
+                return self::moved(self::OUTCOME_REFUSED, self::REASON_NOT_A_MEMBER, $from);
+            }
+
+            // Also for a `banned` row: a second, active row may lie beside it.
+            $affected = \BCC\Core\Repositories\PeepSoGroupMembershipWriteRepository::ban($userId, $groupId);
+            if ($affected === false) {
+                self::logWriteFailure('ban', $userId, $groupId);
+                return self::moved(self::OUTCOME_UNAVAILABLE, null, $from);
+            }
+            if ($affected !== 1) {
+                return self::moved($from === 'banned' ? self::UNCHANGED : self::OUTCOME_CONFLICT, null, $from);
+            }
+
+            // As PeepSo's own ban does: refresh the count, then the action,
+            // whose listener deletes the "joined" posts.
+            self::refreshMemberCount($groupId);
+            do_action('peepso_action_group_user_delete', $groupId, $userId);
+
+            return self::moved(self::OUTCOME_DONE, null, $from, 'banned');
+        }, self::moved(self::OUTCOME_UNAVAILABLE));
+    }
+
+    /**
+     * Lift a ban: the ban row is deleted. The person is NOT made a member
+     * again (PeepSo's own unban does that); they join or ask like anyone else.
+     * UNCHANGED when there is no ban.
+     *
+     * @return array{outcome: self::OUTCOME_*|self::UNCHANGED, reason: self::REASON_*|null, from: string|null, to: string|null}
+     *         from = the state before; to is always null: no row is left
+     */
+    public static function liftBan(int $userId, int $groupId): array
+    {
+        return self::withMemberLock($groupId, $userId, static function () use ($userId, $groupId): array {
+            [$stop, $from] = self::bannedPrecheck($userId, $groupId, 'lift ban');
+            if ($stop !== null) {
+                return self::moved($stop);
+            }
+            if ($from !== 'banned') {
+                return self::moved(self::UNCHANGED, null, $from);
+            }
+
+            // PeepSo has no unique (user, group) index. An active row beside
+            // the ban would make the person a member again the moment the ban
+            // goes, so it goes with it.
+            $beside = \BCC\Core\Repositories\PeepSoGroupMembershipWriteRepository::ban($userId, $groupId);
+            $lifted = $beside === false ? false : \BCC\Core\Repositories\PeepSoGroupMembershipWriteRepository::deleteBan($userId, $groupId);
+            if ($beside === 1) {
+                self::refreshMemberCount($groupId);
+            }
+            if ($lifted === false) {
+                self::logWriteFailure('lift ban', $userId, $groupId);
+                return self::moved(self::OUTCOME_UNAVAILABLE, null, $from);
+            }
+
+            return self::moved($lifted === 1 ? self::OUTCOME_DONE : self::OUTCOME_CONFLICT, null, $from);
+        }, self::moved(self::OUTCOME_UNAVAILABLE));
+    }
+
+    /**
+     * pendingPrecheck() for doors that handle a ban themselves: a banned row
+     * is a state here, not a stop.
+     *
+     * @return array{0: self::OUTCOME_*|null, 1: string|null}
+     */
+    private static function bannedPrecheck(int $userId, int $groupId, string $op): array
+    {
+        [$stop, $status] = self::pendingPrecheck($userId, $groupId, $op);
+
+        return $stop === self::OUTCOME_REFUSED ? [null, 'banned'] : [$stop, $status];
+    }
+
+    /**
+     * bannedPrecheck(), and the person is not the owner on either book. Read
+     * from both, because a ban outranks an owner row in the status read.
+     *
+     * @return array{0: array{outcome: self::OUTCOME_*|self::UNCHANGED, reason: self::REASON_*|null, from: string|null, to: string|null}|null, 1: string|null}
+     */
+    private static function staffPrecheck(int $userId, int $groupId, string $op): array
+    {
+        [$stop, $status] = self::bannedPrecheck($userId, $groupId, $op);
+        if ($stop !== null) {
+            return [self::moved($stop), null];
+        }
+        $owners = \BCC\Core\Repositories\PeepSoGroupRepository::ownersOrUnknown([$groupId]);
+        if ($owners === null) {
+            return [self::moved(self::OUTCOME_UNAVAILABLE), null];
+        }
+        if (!isset($owners[$groupId])) {
+            return [self::moved(self::OUTCOME_REFUSED, self::REASON_NO_GROUP), null];
+        }
+        ['owner_id' => $pointer, 'living_rows' => $living, 'gone_rows' => $gone] = $owners[$groupId];
+        if (in_array($userId, [$pointer, ...$living, ...$gone], true)) {
+            return [self::moved(self::OUTCOME_REFUSED, self::REASON_OWNER, $status), null];
+        }
+
+        return [null, $status];
+    }
+
+    /**
+     * Why this community can't be edited, or null when it can. PeepSo itself
+     * must be able to load it: it doesn't find one in the trash.
+     *
+     * @return array{outcome: self::OUTCOME_*, reason: self::REASON_*|null}|null
+     */
+    private static function editStop(int $groupId): ?array
+    {
+        if (!class_exists('PeepSoGroup')) {
+            \BCC\Core\Log\Logger::warning('[bcc-core] PeepSo not loaded — degraded path in ' . __METHOD__);
+            return ['outcome' => self::OUTCOME_UNAVAILABLE, 'reason' => null];
+        }
+        $owners = \BCC\Core\Repositories\PeepSoGroupRepository::ownersOrUnknown([$groupId]);
+        if ($owners === null) {
+            return ['outcome' => self::OUTCOME_UNAVAILABLE, 'reason' => null];
+        }
+        if (!isset($owners[$groupId]) || (int) (new \PeepSoGroup($groupId))->get('id') !== $groupId) {
+            return ['outcome' => self::OUTCOME_REFUSED, 'reason' => self::REASON_NO_GROUP];
+        }
+
+        return null;
+    }
+
+    /**
+     * What is stored now, past the object cache. Null when it can't be read.
+     *
+     * @phpstan-impure
+     * @return array{name: string, description: string, privacy: int}|null
+     */
+    private static function storedGroup(int $groupId): ?array
+    {
+        clean_post_cache($groupId);
+        $post    = get_post($groupId);
+        $privacy = \BCC\Core\Repositories\PeepSoGroupPrivacy::privacyForGroup($groupId);
+        if (!$post instanceof \WP_Post || $privacy === null) {
+            return null;
+        }
+
+        return ['name' => $post->post_title, 'description' => $post->post_content, 'privacy' => $privacy];
+    }
+
+    /** What wp_update_post() will store for this slashed text, its save filters included. */
+    private static function asStored(string $field, string $slashed, int $groupId): string
+    {
+        return (string) wp_unslash(sanitize_post_field($field, $slashed, $groupId, 'db'));
+    }
+
+    /**
+     * Is there a cover address, or a cover file? Null when it can't be read.
+     *
+     * @phpstan-impure
+     */
+    private static function hasCover(int $groupId, string $dir): ?bool
+    {
+        $meta = \BCC\Core\Repositories\PostMetaRepository::valuesOrUnknown([$groupId], ['group_cover_photo', 'peepso_group_cover_hash']);
+        if ($meta === null) {
+            return null;
+        }
+        $meta = $meta[$groupId] ?? [];
+
+        return array_filter($meta['group_cover_photo'] ?? [], static fn (string $url): bool => $url !== '') !== []
+            || file_exists($dir . ($meta['peepso_group_cover_hash'][0] ?? '') . '-cover.jpg');
+    }
+
+    private static function refreshMemberCount(int $groupId): void
+    {
+        if (class_exists('PeepSoGroupUsers')) {
+            (new \PeepSoGroupUsers($groupId))->update_members_count();
+        }
+    }
+
+    /**
+     * One edit of a community at a time, so that the privacy that was read is
+     * still the current one at the write. PeepSo's own screens don't take it.
+     *
+     * @template T
+     * @param callable(): T $write
+     * @param T $onBusy
+     * @return T
+     */
+    private static function withEditLock(int $groupId, callable $write, mixed $onBusy): mixed
+    {
+        $key = 'bcc_group_edit_' . $groupId;
+        if (!\BCC\Core\DB\AdvisoryLock::acquire($key, self::MEMBER_LOCK_WAIT_SECONDS)) {
+            \BCC\Core\Log\Logger::warning('[bcc-core] group edit skipped — edit lock not acquired', ['group_id' => $groupId]);
+            return $onBusy;
+        }
+        try {
+            return $write();
+        } finally {
+            \BCC\Core\DB\AdvisoryLock::release($key);
+        }
+    }
+
+    /**
+     * @param self::OUTCOME_*|self::UNCHANGED         $outcome
+     * @param self::REASON_*|null                     $reason
+     * @param list<'name'|'description'|'privacy'>    $changed
+     * @return array{outcome: self::OUTCOME_*|self::UNCHANGED, reason: self::REASON_*|null, changed: list<'name'|'description'|'privacy'>}
+     */
+    private static function edited(string $outcome, ?string $reason = null, array $changed = []): array
+    {
+        return ['outcome' => $outcome, 'reason' => $reason, 'changed' => $changed];
+    }
+
+    /**
+     * @param self::OUTCOME_*|self::UNCHANGED $outcome
+     * @param self::REASON_*|null             $reason
+     * @return array{outcome: self::OUTCOME_*|self::UNCHANGED, reason: self::REASON_*|null, from: string|null, to: string|null}
+     */
+    private static function moved(string $outcome, ?string $reason = null, ?string $from = null, ?string $to = null): array
+    {
+        return ['outcome' => $outcome, 'reason' => $reason, 'from' => $from, 'to' => $to];
     }
 
     /**
