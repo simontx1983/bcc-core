@@ -1,7 +1,8 @@
 <?php
 /**
  * Conditional writes to PeepSo's group membership rows: the F-272 requests
- * and invitations, and the appointment of an owner where there is none.
+ * and invitations, the appointment of an owner where there is none, and the
+ * staff doors (change a role, ban, lift a ban).
  *
  * ⚠ A deliberate, narrow exception to §C2 ("PeepSo owns the write path").
  * PeepSo's own API cannot express the F-272 transitions safely:
@@ -20,8 +21,8 @@
  * ⚠ peepso_group_members has NO unique index on (gm_user_id, gm_group_id)
  * (PeepSo's install/activate.php: single-column indexes only), so the
  * NOT EXISTS insert below is atomic only against writers that serialize on
- * the same pair. PeepSoGroupWriter does: join(), leave() and every F-272
- * door run under one per-(user, group) advisory lock
+ * the same pair. PeepSoGroupWriter does: join(), leave(), every F-272 door
+ * and the staff doors run under one per-(user, group) advisory lock
  * (PeepSoGroupWriter::memberLockKey). PeepSo's own UI doors do not take it;
  * BCC's headless frontend does not use them. Call these methods only from
  * inside that lock.
@@ -51,6 +52,14 @@ final class PeepSoGroupMembershipWriteRepository
 
     /** Who can be made the owner: every active member who isn't. */
     private const PROMOTABLE = ['member_readonly', self::MEMBER, 'member_moderator', 'member_manager'];
+
+    /** The roles staff can change, and the two they can give. */
+    private const ROLES      = [self::MEMBER, 'member_moderator', 'member_manager'];
+    private const GIVEN      = [self::MEMBER, 'member_manager'];
+
+    private const BANNED     = 'banned';
+    /** Who can be banned: everybody with a membership or a pending row, never the owner. */
+    private const BANNABLE   = [...self::PROMOTABLE, ...self::PENDING];
 
     private static function table(): string
     {
@@ -186,6 +195,67 @@ final class PeepSoGroupMembershipWriteRepository
             $groupId,
             self::OWNER,
             $userId
+        )));
+    }
+
+    /**
+     * Give a member or helper the role $role. Only a row that holds another of
+     * ROLES changes, so an owner, a banned, a muted and a pending row never do.
+     *
+     * Every such row of the pair changes, not one: a pair can have two rows,
+     * and a helper's row that stayed behind would keep its powers.
+     */
+    public static function changeRole(int $userId, int $groupId, string $role): int|false
+    {
+        if (!in_array($role, self::GIVEN, true)) {
+            return false;
+        }
+
+        return self::changeStatus($userId, $groupId, array_values(array_diff(self::ROLES, [$role])), $role);
+    }
+
+    /** Ban: every row of the pair in BANNABLE becomes `banned`. An owner row never does. */
+    public static function ban(int $userId, int $groupId): int|false
+    {
+        return self::changeStatus($userId, $groupId, self::BANNABLE, self::BANNED);
+    }
+
+    /** Delete the pair's `banned` rows, and no other. */
+    public static function deleteBan(int $userId, int $groupId): int|false
+    {
+        if ($userId <= 0 || $groupId <= 0) {
+            return false;
+        }
+        global $wpdb;
+        $table = self::table();
+
+        return self::affected($wpdb->query($wpdb->prepare(
+            "DELETE FROM {$table}
+              WHERE gm_user_id = %d AND gm_group_id = %d AND gm_user_status = %s",
+            $userId,
+            $groupId,
+            self::BANNED
+        )));
+    }
+
+    /** @param list<string> $from the states a row must be in to change */
+    private static function changeStatus(int $userId, int $groupId, array $from, string $to): int|false
+    {
+        if ($userId <= 0 || $groupId <= 0) {
+            return false;
+        }
+        global $wpdb;
+        $table = self::table();
+        $marks = implode(', ', array_fill(0, count($from), '%s'));
+
+        return self::affected($wpdb->query($wpdb->prepare(
+            "UPDATE {$table}
+                SET gm_user_status = %s
+              WHERE gm_user_id = %d AND gm_group_id = %d AND gm_user_status IN ({$marks})",
+            $to,
+            $userId,
+            $groupId,
+            ...$from
         )));
     }
 
