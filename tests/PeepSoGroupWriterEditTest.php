@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace BCC\Core\Tests;
 
 use BCC\Core\PeepSo\PeepSoGroupWriter as Writer;
+use BCC\Core\Repositories\PeepSoGroupMembershipWriteRepository as MembershipWrites;
 use BCC\Core\Tests\Stubs\PdoWpdb;
 use PDO;
 use PHPUnit\Framework\Attributes\DataProvider;
@@ -25,7 +26,9 @@ final class PeepSoGroupWriterEditTest extends TestCase
 {
     private const GROUP = 40;
     private const OTHER = 41;
-    private const LOCKS = ['+bcc_group_edit_40', '-bcc_group_edit_40'];
+    private const LOCKS = ['+bcc_group_owner_40', '-bcc_group_owner_40'];
+    /** What WordPress announces when it writes one field of a post, in its order. */
+    private const SAVED = ['edit_post_peepso-group', 'edit_post', 'save_post_peepso-group', 'save_post', 'wp_insert_post', 'wp_after_insert_post'];
     private const URL   = 'https://example.test/groups/40/abc-cover.jpg';
 
     private PDO $pdo;
@@ -39,19 +42,19 @@ final class PeepSoGroupWriterEditTest extends TestCase
         mkdir($this->dir);
         $GLOBALS['__ge'] = [
             'busy' => [], 'locks' => [], 'dir' => $this->dir, 'cache' => [], 'filter' => null,
-            'lose' => [], 'throw' => false, 'sent' => [], 'request' => [], 'actions' => [],
+            'lose' => [], 'throw' => false, 'sent' => [], 'request' => [], 'saved' => [], 'before' => null, 'actions' => [],
         ];
 
         $this->pdo = new PDO('sqlite::memory:', null, null, [PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION]);
         $this->pdo->exec('CREATE TABLE t_users (ID INTEGER)');
-        $this->pdo->exec('CREATE TABLE t_posts (ID INTEGER, post_author INTEGER, post_type TEXT, post_status TEXT, post_name TEXT, post_title TEXT, post_content TEXT)');
+        $this->pdo->exec('CREATE TABLE t_posts (ID INTEGER, post_author INTEGER, post_type TEXT, post_status TEXT, post_name TEXT, post_title TEXT, post_content TEXT, post_modified TEXT, post_modified_gmt TEXT)');
         $this->pdo->exec('CREATE TABLE t_postmeta (meta_id INTEGER PRIMARY KEY, post_id INTEGER, meta_key TEXT, meta_value TEXT)');
         $this->pdo->exec('CREATE TABLE t_peepso_group_members (gm_id INTEGER, gm_user_id INTEGER, gm_group_id INTEGER, gm_user_status TEXT)');
         $this->db        = new PdoWpdb($this->pdo, 't_');
         $GLOBALS['wpdb'] = $this->db;
 
         foreach ([self::GROUP, self::OTHER] as $id) {
-            $this->pdo->exec("INSERT INTO t_posts VALUES ({$id}, 1, 'peepso-group', 'publish', 'old-name', 'Old name', 'Old text')");
+            $this->pdo->exec("INSERT INTO t_posts VALUES ({$id}, 1, 'peepso-group', 'publish', 'old-name', 'Old name', 'Old text', 'then', 'then')");
             $this->meta('peepso_group_privacy', '0', $id);
         }
     }
@@ -75,6 +78,8 @@ final class PeepSoGroupWriterEditTest extends TestCase
 
         self::assertSame(['New name', 'New text', 'old-name', ['1']], $this->stored(), 'and the address is the old one');
         self::assertSame($other, $this->stored(self::OTHER));
+        self::assertSame([['2026-01-02 03:00:00', '2026-01-02 08:00:00', 'publish', 1]], $this->pdo->query('SELECT post_modified, post_modified_gmt, post_status, post_author FROM t_posts WHERE ID = 40')->fetchAll(PDO::FETCH_NUM));
+        self::assertSame(['then'], $this->column('SELECT post_modified FROM t_posts WHERE ID = 41'));
         self::assertSame([], $GLOBALS['__ge']['actions'], 'no rename or privacy notice to every member');
         self::assertSame(self::LOCKS, $GLOBALS['__ge']['locks']);
     }
@@ -99,8 +104,109 @@ final class PeepSoGroupWriterEditTest extends TestCase
     public function testOnlyWhatChangesIsWritten(array $changes, array $fields): void
     {
         self::assertSame(['outcome' => 'done', 'reason' => null, 'changed' => $fields], Writer::updatePlainGroup(self::GROUP, $changes));
-        self::assertCount(1, $GLOBALS['__ge']['sent']);
-        self::assertSame($fields, array_keys($GLOBALS['__ge']['sent'][0]));
+        $text = array_values(array_diff($fields, ['privacy']));
+        self::assertSame(in_array('privacy', $fields, true) ? [['privacy' => $changes['privacy'] ?? null]] : [], $GLOBALS['__ge']['sent']);
+
+        $columns = ['name' => 'post_title', 'description' => 'post_content'];
+        $writes  = array_values(preg_grep('/^UPDATE t_posts/', $this->db->log) ?: []);
+        self::assertCount($text === [] ? 0 : 1, $writes);
+        if ($text !== []) {
+            preg_match_all('/(\w+) = /', (string) strstr($writes[0], ' WHERE ', true), $set);
+            self::assertSame([$columns[$text[0]], 'post_modified', 'post_modified_gmt'], $set[1], 'never the owner, the status or the address');
+        }
+        self::assertSame($text === [] ? [] : self::SAVED, array_column($GLOBALS['__ge']['saved'], 0));
+    }
+
+    /** The search and others listen to these. They must see the new text. */
+    public function testTheSavedPostIsAnnouncedWithTheNewText(): void
+    {
+        get_post(self::GROUP);
+        Writer::updatePlainGroup(self::GROUP, ['name' => 'New name']);
+
+        self::assertSame(array_map(static fn (string $hook): array => [$hook, self::GROUP, 'New name'], self::SAVED), $GLOBALS['__ge']['saved']);
+        self::assertSame('Old name', $GLOBALS['__ge']['before']);
+    }
+
+    /** @return array<string, array{string, string}> */
+    public static function meanwhile(): array
+    {
+        return ['another owner' => ['post_author', '7'], 'taken offline' => ['post_status', 'draft'], 'another address' => ['post_name', 'moved']];
+    }
+
+    /** wp-admin takes no lock. What it saves at that moment stays. */
+    #[DataProvider('meanwhile')]
+    public function testAnotherFieldThatChangesDuringTheEditStays(string $column, string $value): void
+    {
+        $this->during('/^UPDATE t_posts/', fn () => $this->pdo->exec("UPDATE t_posts SET {$column} = '{$value}' WHERE ID = 40"));
+
+        self::assertSame('done', Writer::updatePlainGroup(self::GROUP, ['name' => 'New name'])['outcome']);
+        self::assertSame([$value], $this->column("SELECT {$column} FROM t_posts WHERE ID = 40"));
+        self::assertSame('New name', $this->stored()[0]);
+    }
+
+    /** A community that goes to the trash at the last moment is not written, and nothing is announced. */
+    public function testATrashedCommunityKeepsItsText(): void
+    {
+        $this->during('/^UPDATE t_posts/', fn () => $this->pdo->exec("UPDATE t_posts SET post_status = 'trash' WHERE ID = 40"));
+
+        self::assertSame(['outcome' => 'unavailable', 'reason' => null, 'changed' => []], Writer::updatePlainGroup(self::GROUP, ['name' => 'New name']));
+        self::assertSame('Old name', $this->stored()[0]);
+        self::assertSame([], $GLOBALS['__ge']['saved']);
+    }
+
+    public function testTheStatementOnlyKnowsCommunities(): void
+    {
+        $this->pdo->exec("INSERT INTO t_posts VALUES (50, 1, 'post', 'publish', 'a', 'A', 'a', '', '')");
+        self::assertSame(0, MembershipWrites::updateGroupText(50, 'New name', null));
+        foreach ([[0, 'x', null], [-1, 'x', null], [40, null, null]] as [$id, $name, $text]) {
+            self::assertFalse(MembershipWrites::updateGroupText($id, $name, $text));
+        }
+        self::assertSame(['A'], $this->column('SELECT post_title FROM t_posts WHERE ID = 50'));
+    }
+
+    // ── Ordinary communities only ────────────────────────────────────────
+
+    /** @return array<string, array{list<string>, string, string|null}> */
+    public static function kinds(): array
+    {
+        return [
+            'a Hall'                 => [['hall'], 'refused', 'not_ordinary'],
+            'a holder group'         => [['holders'], 'refused', 'not_ordinary'],
+            'a delegator community'  => [['delegators'], 'refused', 'not_ordinary'],
+            'a system group'         => [['system'], 'refused', 'not_ordinary'],
+            'a kind of tomorrow'     => [['guild'], 'refused', 'not_ordinary'],
+            'an empty row before it' => [['', 'hall'], 'refused', 'not_ordinary'],
+            'only an empty row'      => [[''], 'done', null],
+        ];
+    }
+
+    /** @param list<string> $kinds */
+    #[DataProvider('kinds')]
+    public function testOnlyAnOrdinaryCommunityIsChanged(array $kinds, string $outcome, ?string $reason): void
+    {
+        $file = $this->cover();
+        foreach ($kinds as $kind) {
+            $this->meta('_bcc_group_kind', $kind);
+        }
+        $this->meta('_bcc_group_kind', 'hall', self::OTHER);
+        $before = $this->stored();
+
+        $edit = Writer::updatePlainGroup(self::GROUP, ['name' => 'New name', 'privacy' => 1]);
+        self::assertSame([$outcome, $reason], [$edit['outcome'], $edit['reason']]);
+        self::assertSame(['outcome' => $outcome, 'reason' => $reason], Writer::removeGroupCover(self::GROUP));
+        if ($outcome === 'refused') {
+            self::assertSame($before, $this->stored());
+            self::assertFileExists($file);
+        }
+    }
+
+    public function testAKindThatCannotBeReadStops(): void
+    {
+        $file = $this->cover();
+        $this->db->failOn = '/_bcc_group_kind/';
+        $this->refused(['outcome' => 'unavailable', 'reason' => null, 'changed' => []], ['name' => 'New name']);
+        self::assertSame(['outcome' => 'unavailable', 'reason' => null], Writer::removeGroupCover(self::GROUP));
+        self::assertFileExists($file);
     }
 
     public function testNothingToChangeWritesNothing(): void
@@ -219,7 +325,7 @@ final class PeepSoGroupWriterEditTest extends TestCase
 
     public function testOnlyAnExistingCommunityCanBeEdited(): void
     {
-        $this->pdo->exec("INSERT INTO t_posts VALUES (50, 1, 'post', 'publish', 'a', 'A', 'a'), (51, 1, 'peepso-group', 'trash', 'b', 'B', 'b')");
+        $this->pdo->exec("INSERT INTO t_posts VALUES (50, 1, 'post', 'publish', 'a', 'A', 'a', '', ''), (51, 1, 'peepso-group', 'trash', 'b', 'B', 'b', '', '')");
         foreach ([50, 51, 52] as $id) {
             self::assertSame(['outcome' => 'refused', 'reason' => 'no_such_group', 'changed' => []], Writer::updatePlainGroup($id, ['name' => 'New name']));
             self::assertSame(['outcome' => 'refused', 'reason' => 'no_such_group'], Writer::removeGroupCover($id));
@@ -234,23 +340,22 @@ final class PeepSoGroupWriterEditTest extends TestCase
     {
         $reads = 0;
         $this->db->beforeQuery = function (string $sql) use (&$reads): void {
-            if (str_contains($sql, "post_status <> 'trash'") && ++$reads === 2) {
+            if (str_starts_with($sql, 'SELECT') && str_contains($sql, "post_status <> 'trash'") && ++$reads === 2) {
                 $this->pdo->exec("UPDATE t_posts SET post_status = 'trash' WHERE ID = 40");
             }
         };
         self::assertSame('unavailable', Writer::updatePlainGroup(self::GROUP, ['name' => 'New name'])['outcome']);
         self::assertSame(2, $reads);
-        self::assertSame([], $GLOBALS['__ge']['sent']);
+        self::assertSame([], preg_grep('/^UPDATE/', $this->db->log));
     }
 
-    /** @return array<string, array{list<string>, bool, list<string>}> */
+    /** @return array<string, array{list<string>, string|null, list<string>}> */
     public static function lostWrites(): array
     {
         return [
-            'the text is lost'      => [['text'], false, ['privacy']],
-            'the privacy is lost'   => [['privacy'], false, ['name', 'description']],
-            'both are lost'         => [['text', 'privacy'], false, []],
-            'the post write throws' => [[], true, ['privacy']],
+            'the text is lost'    => [[], '/^UPDATE t_posts/', ['privacy']],
+            'the privacy is lost' => [['privacy'], null, ['name', 'description']],
+            'both are lost'       => [['privacy'], '/^UPDATE t_posts/', []],
         ];
     }
 
@@ -261,19 +366,32 @@ final class PeepSoGroupWriterEditTest extends TestCase
      * @param list<string> $stored
      */
     #[DataProvider('lostWrites')]
-    public function testAWriteThatDidNotLandIsNotDone(array $lose, bool $throw, array $stored): void
+    public function testAWriteThatDidNotLandIsNotDone(array $lose, ?string $failOn, array $stored): void
     {
-        $GLOBALS['__ge']['lose']  = $lose;
-        $GLOBALS['__ge']['throw'] = $throw;
+        $GLOBALS['__ge']['lose'] = $lose;
+        $this->db->failOn        = $failOn;
         $edit = ['name' => 'New name', 'description' => 'New text', 'privacy' => 1];
 
         self::assertSame(['outcome' => 'unavailable', 'reason' => null, 'changed' => $stored], Writer::updatePlainGroup(self::GROUP, $edit));
         self::assertSame(self::LOCKS, $GLOBALS['__ge']['locks'], 'the lock is given back');
 
-        $GLOBALS['__ge']['lose']  = [];
-        $GLOBALS['__ge']['throw'] = false;
+        self::assertCount($failOn === null ? 6 : 0, $GLOBALS['__ge']['saved'], 'text that was not stored is not announced');
+
+        $GLOBALS['__ge']['lose'] = [];
+        $this->db->failOn        = null;
         self::assertSame('done', Writer::updatePlainGroup(self::GROUP, $edit)['outcome'], 'calling again finishes it');
         self::assertSame(['New name', 'New text', 'old-name', ['1']], $this->stored());
+    }
+
+    /** The text is stored before anybody is told, so a listener that fails changes nothing about that. */
+    public function testAListenerThatThrowsDoesNotUndoTheEdit(): void
+    {
+        $GLOBALS['__ge']['throw'] = true;
+        $edit = ['name' => 'New name', 'description' => 'New text', 'privacy' => 1];
+
+        self::assertSame(['outcome' => 'done', 'reason' => null, 'changed' => ['name', 'description', 'privacy']], Writer::updatePlainGroup(self::GROUP, $edit));
+        self::assertSame(['New name', 'New text', 'old-name', ['1']], $this->stored());
+        self::assertSame(self::LOCKS, $GLOBALS['__ge']['locks']);
     }
 
     /** @return array<string, array{string}> */
@@ -301,7 +419,7 @@ final class PeepSoGroupWriterEditTest extends TestCase
 
     public function testABusyLockWritesNothing(): void
     {
-        $GLOBALS['__ge']['busy'] = ['bcc_group_edit_40'];
+        $GLOBALS['__ge']['busy'] = ['bcc_group_owner_40'];
         $this->refused(['outcome' => 'unavailable', 'reason' => null, 'changed' => []], ['name' => 'New name']);
         self::assertSame(['outcome' => 'unavailable', 'reason' => null], Writer::removeGroupCover(self::GROUP));
         self::assertSame([], $this->db->log, 'not even a read');
@@ -358,12 +476,23 @@ final class PeepSoGroupWriterEditTest extends TestCase
     public function testACoverThatCannotBeReadIsNotNoCover(): void
     {
         $file = $this->cover();
-        $this->db->failOn = '/^SELECT .*meta_key IN/';
+        $this->db->failOn = '/group_cover_photo/';
         self::assertSame(['outcome' => 'unavailable', 'reason' => null], Writer::removeGroupCover(self::GROUP));
         self::assertFileExists($file);
     }
 
     // ── Helpers ──────────────────────────────────────────────────────────
+
+    /** Runs $change once, just before the statement that matches. */
+    private function during(string $pattern, \Closure $change): void
+    {
+        $this->db->beforeQuery = function (string $sql) use ($pattern, $change): void {
+            if (preg_match($pattern, $sql) === 1) {
+                $this->db->beforeQuery = null;
+                $change();
+            }
+        };
+    }
 
     /**
      * @param array<string, mixed> $answer

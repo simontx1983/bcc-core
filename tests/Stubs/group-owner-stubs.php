@@ -1,12 +1,13 @@
 <?php
 /**
- * Stubs for PeepSoGroupWriterAppointOwnerTest: PeepSo's group model on the test database, the
+ * Stubs for the PeepSoGroupWriter tests on owners and members (appoint, transfer, staff): PeepSo's group model on the test database, the
  * advisory lock and the suspension read. Loaded only inside a PHPUnit subprocess.
  *
  *   $GLOBALS['__go']  busy        list<string>      lock keys somebody else holds
  *                     locks       list<string>      "+key" / "-key", in order
  *                     suspended   array<int, ?bool> per account; null = could not be read
  *                     pointer_ok  bool              PeepSoGroup::update() reaches the database
+ *                     cleaned     list<int>         posts dropped from the object cache
  *                     counted     list<int>         groups whose member count was refreshed
  *                     actions     list<array>       do_action() calls
  */
@@ -90,6 +91,11 @@ namespace {
                 $wpdb->query("UPDATE {$wpdb->posts} SET post_author = {$data['owner_id']} WHERE ID = {$this->id}");
             }
         }
+    }
+
+    function clean_post_cache(int $id): void
+    {
+        $GLOBALS['__go']['cleaned'][] = $id;
     }
 
     final class PeepSoGroupUsers
