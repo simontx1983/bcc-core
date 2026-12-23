@@ -39,13 +39,14 @@ final class PeepSoGroupWriterStaffMembershipTest extends TestCase
     protected function setUp(): void
     {
         require_once __DIR__ . '/Stubs/group-owner-stubs.php';
-        $GLOBALS['__go'] = ['busy' => [], 'locks' => [], 'suspended' => [], 'default_suspension' => false, 'pointer_ok' => true, 'counted' => [], 'actions' => []];
+        $GLOBALS['__go'] = ['busy' => [], 'locks' => [], 'suspended' => [], 'default_suspension' => false, 'pointer_ok' => true, 'counted' => [], 'cleaned' => [], 'actions' => []];
 
         $this->pdo    = $this->connect();
         $this->prefix = 'gs' . bin2hex(random_bytes(3)) . '_';
         $this->pdo->exec("CREATE TABLE {$this->prefix}users (ID BIGINT)");
         $this->pdo->exec("CREATE TABLE {$this->prefix}posts (ID BIGINT, post_author BIGINT, post_type VARCHAR(20), post_status VARCHAR(20))");
         $this->pdo->exec("CREATE TABLE {$this->prefix}peepso_group_members (gm_id BIGINT, gm_user_id BIGINT, gm_group_id BIGINT, gm_user_status VARCHAR(20))");
+        $this->pdo->exec("CREATE TABLE {$this->prefix}postmeta (meta_id BIGINT, post_id BIGINT, meta_key VARCHAR(255), meta_value TEXT)");
         $this->db        = new PdoWpdb($this->pdo, $this->prefix);
         $GLOBALS['wpdb'] = $this->db;
 
@@ -60,7 +61,7 @@ final class PeepSoGroupWriterStaffMembershipTest extends TestCase
 
     protected function tearDown(): void
     {
-        foreach (['users', 'posts', 'peepso_group_members'] as $table) {
+        foreach (['users', 'posts', 'postmeta', 'peepso_group_members'] as $table) {
             $this->pdo?->exec("DROP TABLE IF EXISTS {$this->prefix}{$table}");
         }
         $this->pdo = null;
@@ -105,6 +106,16 @@ final class PeepSoGroupWriterStaffMembershipTest extends TestCase
 
         self::assertSame('done', Writer::setMemberRole(self::PERSON, self::GROUP, 'member')['outcome']);
         self::assertSame(['member', 'member'], $this->person());
+    }
+
+    /** Whoever may only read keeps that, also in a row beside a helper's. */
+    public function testAReadOnlyRowNeverBecomesAnother(): void
+    {
+        $this->row(self::PERSON, 'member_manager');
+        $this->row(self::PERSON, 'member_readonly');
+
+        self::assertSame('done', Writer::setMemberRole(self::PERSON, self::GROUP, 'member')['outcome']);
+        self::assertSame(['member', 'member_readonly'], $this->person());
     }
 
     /** @return array<string, array{string|null, string}> */
@@ -226,6 +237,39 @@ final class PeepSoGroupWriterStaffMembershipTest extends TestCase
         $this->nothingWritten($refused, static fn (): array => Writer::ban(self::PERSON, self::GROUP));
         $this->nothingWritten($refused, static fn (): array => Writer::setMemberRole(self::PERSON, self::GROUP, 'member'));
         $this->nothingWritten($refused, static fn (): array => Writer::setMemberRole(self::PERSON, self::GROUP, 'member_manager'));
+        $this->nothingWritten($refused, static fn (): array => Writer::liftBan(self::PERSON, self::GROUP));
+    }
+
+    // ── Ordinary communities only ────────────────────────────────────────
+
+    /** @return array<string, array{list<string>}> */
+    public static function kinds(): array
+    {
+        return ['a Hall' => [['hall']], 'a holder group' => [['holders']], 'a delegator community' => [['delegators']], 'a system group' => [['system']], 'an empty row before it' => [['', 'hall']]];
+    }
+
+    /** @param list<string> $kinds */
+    #[DataProvider('kinds')]
+    public function testACommunityWithAKindIsRefused(array $kinds): void
+    {
+        foreach ($kinds as $kind) {
+            $this->kind($kind);
+        }
+        foreach (['role' => 'member', 'ban' => 'member', 'lift' => 'banned'] as $door => $state) {
+            $this->sql('DELETE FROM {members} WHERE gm_user_id = 7');
+            $this->row(self::PERSON, $state);
+            $this->nothingWritten($this->answer('refused', 'not_ordinary'), fn (): array => $this->door($door));
+        }
+    }
+
+    public function testTheKindOfAnotherCommunityOrAnEmptyOneDoesNotCount(): void
+    {
+        $this->kind('hall', self::OTHER);
+        $this->kind('');
+        $this->row(self::PERSON, 'member');
+        foreach (['role', 'ban', 'lift'] as $door) {
+            self::assertSame('done', $this->door($door)['outcome']);
+        }
     }
 
     /** An owner row whose account is gone is still an owner row. */
@@ -276,7 +320,7 @@ final class PeepSoGroupWriterStaffMembershipTest extends TestCase
     /** @return array<string, array{string}> */
     public static function notBanned(): array
     {
-        $states = [...self::ACTIVE, ...self::PENDING, 'member_owner', 'block_invites'];
+        $states = [...self::ACTIVE, ...self::PENDING, 'block_invites'];
 
         return array_combine($states, array_map(static fn (string $state): array => [$state], $states));
     }
@@ -341,11 +385,15 @@ final class PeepSoGroupWriterStaffMembershipTest extends TestCase
             'role: the status'      => ['role', 'member', '/^SELECT gm_user_status/', null],
             'role: the owner'       => ['role', 'member', '/^SELECT p\.ID AS id/', null],
             'role: the owner rows'  => ['role', 'member', '/^SELECT DISTINCT/', null],
+            'role: the kind'        => ['role', 'member', '/_bcc_group_kind/', null],
             'role: the write'       => ['role', 'member', '/^UPDATE/', 'member'],
             'ban: the status'       => ['ban', 'member', '/^SELECT gm_user_status/', null],
             'ban: the owner'        => ['ban', 'member', '/^SELECT p\.ID AS id/', null],
+            'ban: the kind'         => ['ban', 'member', '/_bcc_group_kind/', null],
             'ban: the write'        => ['ban', 'member', '/^UPDATE/', 'member'],
             'lift: the status'      => ['lift', 'banned', '/^SELECT gm_user_status/', null],
+            'lift: the owner'       => ['lift', 'banned', '/^SELECT p\.ID AS id/', null],
+            'lift: the kind'        => ['lift', 'banned', '/_bcc_group_kind/', null],
             'lift: the row beside'  => ['lift', 'banned', '/^UPDATE/', 'banned'],
             'lift: the write'       => ['lift', 'banned', '/^DELETE/', 'banned'],
         ];
@@ -382,12 +430,12 @@ final class PeepSoGroupWriterStaffMembershipTest extends TestCase
     public function testNoCommunityAndNoPerson(): void
     {
         $this->row(self::PERSON, 'member', 99);
-        foreach (['ban', 'role'] as $door) {
+        foreach (['ban', 'role', 'lift'] as $door) {
             self::assertSame($this->answer('refused', 'no_such_group'), $this->door($door, self::PERSON, 99));
         }
         foreach ([[0, self::GROUP], [-7, self::GROUP], [self::PERSON, 0], [self::PERSON, -1]] as [$user, $group]) {
             foreach (['role', 'ban', 'lift'] as $door) {
-                self::assertSame($this->answer('unavailable'), $this->door($door, $user, $group));
+                self::assertSame($this->answer('refused', 'bad_value'), $this->door($door, $user, $group));
             }
         }
         self::assertSame([], $this->writes());
@@ -474,9 +522,15 @@ final class PeepSoGroupWriterStaffMembershipTest extends TestCase
         $this->sql("INSERT INTO {members} (gm_id, gm_user_id, gm_group_id, gm_user_status) VALUES ({$this->rowId}, {$user}, {$group}, '{$state}')");
     }
 
+    private function kind(string $kind, int $group = self::GROUP): void
+    {
+        $this->rowId++;
+        $this->sql("INSERT INTO {postmeta} (meta_id, post_id, meta_key, meta_value) VALUES ({$this->rowId}, {$group}, '_bcc_group_kind', '{$kind}')");
+    }
+
     private function sql(string $sql): void
     {
-        $this->pdo?->exec(strtr($sql, ['{members}' => $this->prefix . 'peepso_group_members', '{users}' => $this->prefix . 'users', '{posts}' => $this->prefix . 'posts']));
+        $this->pdo?->exec(strtr($sql, ['{members}' => $this->prefix . 'peepso_group_members', '{postmeta}' => $this->prefix . 'postmeta', '{users}' => $this->prefix . 'users', '{posts}' => $this->prefix . 'posts']));
     }
 
     /** @return list<string> the person's states in the community under test, oldest row first */
