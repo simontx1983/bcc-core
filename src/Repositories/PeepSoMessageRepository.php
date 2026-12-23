@@ -633,8 +633,8 @@ final class PeepSoMessageRepository
      * offset=$limit returns the next-older window. Caller paginates
      * by incrementing offset.
      *
-     * Implementation: the first read selects the page's msg ids by
-     * mrec_msg_id DESC + LIMIT/OFFSET, the second fetches their
+     * Implementation: the first read selects the page's msg ids, newest
+     * first, by LIMIT/OFFSET, the second fetches their
      * wp_posts rows in ASC order. Only messages that can be shown count
      * for the page, each once: fewer than `$limit` rows means that there
      * is nothing older. PeepSo keeps recipient rows of messages that are
@@ -684,27 +684,50 @@ final class PeepSoMessageRepository
 
         global $wpdb;
 
-        // Step 1: page of mrec_msg_ids from this user's recipient rows
-        // (only this user's rows so a delete-from-inbox respects per-
-        // user state), of messages step 2 will find. Newest-first
-        // selection means OFFSET walks backwards in history. ⚠ GROUP BY,
-        // not DISTINCT: for DISTINCT, MariaDB reads the whole conversation
-        // before it applies the LIMIT.
-        $shown = "p.post_type IN ('peepso-message', 'peepso-message-notic') AND p.post_status = 'publish'";
+        // Step 1: page of msg ids this user received (only this user's rows
+        // so a delete-from-inbox respects per-user state), of messages
+        // step 2 will find. Newest-first selection means OFFSET walks
+        // backwards in history.
+        //
+        // The replies come from the posts index on post_parent, which holds
+        // them newest first: the read costs what this conversation's rows
+        // cost, not what the site's do. PeepSo writes the same root to
+        // post_parent and mrec_parent_id. The root has no parent, so it is
+        // read by its own id. ⚠ GROUP BY, not DISTINCT: for DISTINCT,
+        // MariaDB reads the whole conversation before the LIMIT.
+        $shown      = "p.post_type IN ('peepso-message', 'peepso-message-notic') AND p.post_status = 'publish'";
+        $recipients = $wpdb->prefix . 'peepso_message_recipients';
+        $offset     = max(0, $offset);
         $idSql = $wpdb->prepare(
-            "SELECT mrec.mrec_msg_id
-             FROM {$wpdb->prefix}peepso_message_recipients mrec
-             INNER JOIN {$wpdb->posts} p ON p.ID = mrec.mrec_msg_id AND {$shown}
-             WHERE (mrec.mrec_parent_id = %d OR mrec.mrec_msg_id = %d)
-               AND mrec.mrec_user_id = %d
-             GROUP BY mrec.mrec_msg_id
-             ORDER BY mrec.mrec_msg_id DESC
+            "SELECT page.mrec_msg_id
+             FROM (
+                 SELECT replies.mrec_msg_id
+                 FROM (
+                     SELECT p.ID AS mrec_msg_id
+                     FROM {$wpdb->posts} p
+                     INNER JOIN {$recipients} mrec
+                             ON mrec.mrec_msg_id = p.ID AND mrec.mrec_parent_id = %d AND mrec.mrec_user_id = %d
+                     WHERE p.post_parent = %d AND {$shown}
+                     GROUP BY p.ID
+                     ORDER BY p.ID DESC
+                     LIMIT %d
+                 ) replies
+                 UNION
+                 SELECT p.ID
+                 FROM {$wpdb->posts} p
+                 INNER JOIN {$recipients} mrec ON mrec.mrec_msg_id = p.ID AND mrec.mrec_user_id = %d
+                 WHERE p.ID = %d AND {$shown}
+             ) page
+             ORDER BY page.mrec_msg_id DESC
              LIMIT %d OFFSET %d",
             $rootMsgId,
-            $rootMsgId,
             $userId,
+            $rootMsgId,
+            $offset + $limit,
+            $userId,
+            $rootMsgId,
             $limit,
-            max(0, $offset)
+            $offset
         );
         if (!self::runProbe((string) $idSql)) {
             return null;

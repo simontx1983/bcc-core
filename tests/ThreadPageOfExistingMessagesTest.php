@@ -65,7 +65,7 @@ final class ThreadPageOfExistingMessagesTest extends TestCase
         }
 
         $this->pdo = new PDO('sqlite::memory:', null, null, self::OPTIONS);
-        $this->pdo->exec('CREATE TABLE wp_posts (ID INTEGER PRIMARY KEY, post_author INT, post_content TEXT, post_date_gmt TEXT, post_type TEXT, post_status TEXT)');
+        $this->pdo->exec('CREATE TABLE wp_posts (ID INTEGER PRIMARY KEY, post_parent INT, post_author INT, post_content TEXT, post_date_gmt TEXT, post_type TEXT, post_status TEXT)');
         $this->pdo->exec('CREATE TABLE wp_peepso_message_recipients (mrec_msg_id INT, mrec_parent_id INT, mrec_user_id INT, mrec_viewed INT DEFAULT 0, mrec_deleted INT DEFAULT 0)');
     }
 
@@ -85,11 +85,13 @@ final class ThreadPageOfExistingMessagesTest extends TestCase
         $this->pdo->exec("CREATE TABLE {$this->prefix}posts (
             ID BIGINT(20) UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
             post_author BIGINT(20) UNSIGNED NOT NULL DEFAULT 0,
+            post_parent BIGINT(20) UNSIGNED NOT NULL DEFAULT 0,
             post_content LONGTEXT NOT NULL,
             post_date_gmt DATETIME NOT NULL,
             post_type VARCHAR(20) NOT NULL DEFAULT 'post',
             post_status VARCHAR(20) NOT NULL DEFAULT 'publish',
-            KEY type_status_date (post_type, post_status, post_date_gmt, ID)
+            KEY type_status_date (post_type, post_status, post_date_gmt, ID),
+            KEY post_parent (post_parent)
         ) ENGINE=InnoDB");
         // PeepSo's own columns and indexes: nothing here is unique.
         $this->pdo->exec("CREATE TABLE {$this->prefix}peepso_message_recipients (
@@ -117,8 +119,8 @@ final class ThreadPageOfExistingMessagesTest extends TestCase
 
     private function message(int $id, int $root = self::ROOT, string $type = 'peepso-message'): void
     {
-        $this->pdo->prepare("INSERT INTO {$this->prefix}posts (ID, post_author, post_content, post_date_gmt, post_type, post_status) VALUES (?, ?, ?, ?, ?, 'publish')")
-            ->execute([$id, self::PEER, "text {$id}", gmdate('Y-m-d H:i:s', 1_796_000_000 + $id * 60), $type]);
+        $this->pdo->prepare("INSERT INTO {$this->prefix}posts (ID, post_parent, post_author, post_content, post_date_gmt, post_type, post_status) VALUES (?, ?, ?, ?, ?, ?, 'publish')")
+            ->execute([$id, $id === $root ? 0 : $root, self::PEER, "text {$id}", gmdate('Y-m-d H:i:s', 1_796_000_000 + $id * 60), $type]);
         $this->received($id, self::VIEWER, $root);
         $this->received($id, self::PEER, $root);
     }
@@ -200,6 +202,16 @@ final class ThreadPageOfExistingMessagesTest extends TestCase
 
         self::assertSame([106, 107, 108, 109, 110], self::page(5, 0));
         self::assertSame([102, 103, 104, 105, 106], self::page(5, 4));
+    }
+
+    /** The first message is read apart from its replies; the same rules hold. */
+    public function testTheFirstMessageFollowsTheSameRules(): void
+    {
+        $this->received(self::ROOT, self::VIEWER);
+        self::assertSame([101, 102], self::page(5, 8), 'received twice, shown once');
+
+        $this->pdo->exec("UPDATE {$this->prefix}posts SET post_status = 'trash' WHERE ID = " . self::ROOT);
+        self::assertSame([102], self::page(5, 8), 'not shown any more, its replies still are');
     }
 
     /** Unchanged: own rows only, this conversation only, oldest first. */
