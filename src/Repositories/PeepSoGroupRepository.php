@@ -349,23 +349,43 @@ final class PeepSoGroupRepository
      * Callers are responsible for stripping tags + truncating before
      * surfacing to the wire.
      *
+     * A failed read answers [] here, the same as "no such groups". A caller
+     * that must tell them apart uses {@see findManyByIdsOrUnknown()}.
+     *
      * @param int[] $groupIds
      * @return array<int, object{id: numeric-string, post_name: string, post_title: string, post_content: string, member_count: numeric-string}>
      */
     public static function findManyByIds(array $groupIds): array
     {
+        return self::findManyByIdsOrUnknown($groupIds) ?? [];
+    }
+
+    /**
+     * {@see findManyByIds()}, with null when the read did not run. A group
+     * that is missing from the answer is then one that does not exist.
+     *
+     * @param int[] $groupIds At most 200 are answered.
+     * @return array<int, object{id: numeric-string, post_name: string, post_title: string, post_content: string, member_count: numeric-string}>|null
+     */
+    public static function findManyByIdsOrUnknown(array $groupIds): ?array
+    {
         if ($groupIds === []) {
             return [];
         }
 
-        global $wpdb;
         $sql = self::groupInfoSql($groupIds, false);
+        if ($sql === null) {
+            return null;
+        }
 
         /** @var list<object{id: numeric-string, post_name: string, post_title: string, post_content: string, member_count: numeric-string}>|null $rows */
-        $rows = $wpdb->get_results($sql);
+        $rows = self::trustedRows($sql);
+        if ($rows === null) {
+            return null;
+        }
 
         $map = [];
-        foreach ($rows ?: [] as $row) {
+        foreach ($rows as $row) {
             $map[(int) $row->id] = $row;
         }
         return $map;
