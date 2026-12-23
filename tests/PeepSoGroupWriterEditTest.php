@@ -1,0 +1,422 @@
+<?php
+
+declare(strict_types=1);
+
+namespace BCC\Core\Tests;
+
+use BCC\Core\PeepSo\PeepSoGroupWriter as Writer;
+use BCC\Core\Tests\Stubs\PdoWpdb;
+use PDO;
+use PHPUnit\Framework\Attributes\DataProvider;
+use PHPUnit\Framework\Attributes\PreserveGlobalState;
+use PHPUnit\Framework\Attributes\RequiresPhpExtension;
+use PHPUnit\Framework\Attributes\RunTestsInSeparateProcesses;
+use PHPUnit\Framework\TestCase;
+
+/**
+ * The staff doors on a community itself: its name, description and privacy, and its cover picture.
+ * PeepSo and WordPress are stubbed as they behave (tests/Stubs/group-edit-stubs.php); the privacy and
+ * meta reads run on SQLite.
+ */
+#[RequiresPhpExtension('pdo_sqlite')]
+#[RunTestsInSeparateProcesses]
+#[PreserveGlobalState(false)]
+final class PeepSoGroupWriterEditTest extends TestCase
+{
+    private const GROUP = 40;
+    private const OTHER = 41;
+    private const LOCKS = ['+bcc_group_edit_40', '-bcc_group_edit_40'];
+    private const URL   = 'https://example.test/groups/40/abc-cover.jpg';
+
+    private PDO $pdo;
+    private PdoWpdb $db;
+    private string $dir = '';
+
+    protected function setUp(): void
+    {
+        require_once __DIR__ . '/Stubs/group-edit-stubs.php';
+        $this->dir = sys_get_temp_dir() . DIRECTORY_SEPARATOR . 'bcc-ge-' . bin2hex(random_bytes(4)) . DIRECTORY_SEPARATOR;
+        mkdir($this->dir);
+        $GLOBALS['__ge'] = [
+            'busy' => [], 'locks' => [], 'dir' => $this->dir, 'cache' => [], 'filter' => null,
+            'lose' => [], 'throw' => false, 'sent' => [], 'request' => [], 'actions' => [],
+        ];
+
+        $this->pdo = new PDO('sqlite::memory:', null, null, [PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION]);
+        $this->pdo->exec('CREATE TABLE t_users (ID INTEGER)');
+        $this->pdo->exec('CREATE TABLE t_posts (ID INTEGER, post_author INTEGER, post_type TEXT, post_status TEXT, post_name TEXT, post_title TEXT, post_content TEXT)');
+        $this->pdo->exec('CREATE TABLE t_postmeta (meta_id INTEGER PRIMARY KEY, post_id INTEGER, meta_key TEXT, meta_value TEXT)');
+        $this->pdo->exec('CREATE TABLE t_peepso_group_members (gm_id INTEGER, gm_user_id INTEGER, gm_group_id INTEGER, gm_user_status TEXT)');
+        $this->db        = new PdoWpdb($this->pdo, 't_');
+        $GLOBALS['wpdb'] = $this->db;
+
+        foreach ([self::GROUP, self::OTHER] as $id) {
+            $this->pdo->exec("INSERT INTO t_posts VALUES ({$id}, 1, 'peepso-group', 'publish', 'old-name', 'Old name', 'Old text')");
+            $this->meta('peepso_group_privacy', '0', $id);
+        }
+    }
+
+    protected function tearDown(): void
+    {
+        array_map(unlink(...), glob($this->dir . '*') ?: []);
+        rmdir($this->dir);
+    }
+
+    // ── The edit ─────────────────────────────────────────────────────────
+
+    public function testAllThreeChange(): void
+    {
+        $other = $this->stored(self::OTHER);
+
+        self::assertSame(
+            ['outcome' => 'done', 'reason' => null, 'changed' => ['name', 'description', 'privacy']],
+            Writer::updatePlainGroup(self::GROUP, ['name' => 'New name', 'description' => 'New text', 'privacy' => 1])
+        );
+
+        self::assertSame(['New name', 'New text', 'old-name', ['1']], $this->stored(), 'and the address is the old one');
+        self::assertSame($other, $this->stored(self::OTHER));
+        self::assertSame([], $GLOBALS['__ge']['actions'], 'no rename or privacy notice to every member');
+        self::assertSame(self::LOCKS, $GLOBALS['__ge']['locks']);
+    }
+
+    /** @return array<string, array{array<string, string|int>, list<string>}> */
+    public static function single(): array
+    {
+        return [
+            'only the name'             => [['name' => 'New name'], ['name']],
+            'only the text'             => [['description' => 'New text'], ['description']],
+            'the text emptied'          => [['description' => ''], ['description']],
+            'only the privacy'          => [['privacy' => 2], ['privacy']],
+            'what is the same is not written' => [['name' => 'Old name', 'description' => 'New text', 'privacy' => 0], ['description']],
+        ];
+    }
+
+    /**
+     * @param array{name?: string, description?: string, privacy?: int} $changes
+     * @param list<string> $fields
+     */
+    #[DataProvider('single')]
+    public function testOnlyWhatChangesIsWritten(array $changes, array $fields): void
+    {
+        self::assertSame(['outcome' => 'done', 'reason' => null, 'changed' => $fields], Writer::updatePlainGroup(self::GROUP, $changes));
+        self::assertCount(1, $GLOBALS['__ge']['sent']);
+        self::assertSame($fields, array_keys($GLOBALS['__ge']['sent'][0]));
+    }
+
+    public function testNothingToChangeWritesNothing(): void
+    {
+        $this->refused(['outcome' => 'unchanged', 'reason' => null, 'changed' => []], ['name' => 'Old name', 'description' => 'Old text', 'privacy' => 0]);
+    }
+
+    /** @return array<string, array{string}> */
+    public static function texts(): array
+    {
+        return [
+            'quotes'            => ['Rock \'n\' "Roll"'],
+            'backslashes'       => ['C:\new\table \\\\server'],
+            'both'              => ["\\'quoted\\' and \\\"escaped\\\""],
+            'a last backslash'  => ['ends with \\'],
+            'lines and letters' => ["first\nsecond é ✓"],
+        ];
+    }
+
+    /** WordPress strips one level of slashes from whatever is saved. */
+    #[DataProvider('texts')]
+    public function testTheTextArrivesAsTyped(string $text): void
+    {
+        self::assertSame('done', Writer::updatePlainGroup(self::GROUP, ['name' => $text, 'description' => $text])['outcome']);
+        self::assertSame([$text, $text], array_slice($this->stored(), 0, 2));
+
+        self::assertSame('unchanged', Writer::updatePlainGroup(self::GROUP, ['name' => $text, 'description' => $text])['outcome'], 'and saving it again changes nothing');
+    }
+
+    /** A save filter may rewrite the text. What it stores is what was asked for. */
+    public function testTextThatWordPressCleansIsStillDone(): void
+    {
+        $GLOBALS['__ge']['filter'] = static fn (string $slashed): string => trim(strip_tags($slashed));
+
+        self::assertSame('done', Writer::updatePlainGroup(self::GROUP, ['description' => ' <b>It\'s</b> new '])['outcome']);
+        self::assertSame("It's new", $this->stored()[1]);
+        self::assertSame('bad_value', Writer::updatePlainGroup(self::GROUP, ['name' => '<i></i>'])['reason'], 'a name of which nothing is left');
+        self::assertSame('Old name', $this->stored()[0]);
+    }
+
+    /** What the request holds must not steer the listeners on the post write. */
+    public function testTheRequestIsPinnedDuringTheWrite(): void
+    {
+        $_POST = ['group_id' => '99', 'type' => 'photo', 'own' => 'x'];
+        Writer::updatePlainGroup(self::GROUP, ['name' => 'New name']);
+
+        self::assertSame(0, $GLOBALS['__ge']['request'][0]['group_id']);
+        self::assertSame('', $GLOBALS['__ge']['request'][0]['type']);
+        self::assertArrayNotHasKey('own', $GLOBALS['__ge']['request'][0]);
+        self::assertSame(['group_id' => '99', 'type' => 'photo', 'own' => 'x'], $_POST);
+    }
+
+    // ── Privacy only becomes stricter ────────────────────────────────────
+
+    /** @return array<string, array{int, int, string}> */
+    public static function privacies(): array
+    {
+        return [
+            'open to closed'   => [0, 1, 'done'],
+            'open to secret'   => [0, 2, 'done'],
+            'closed to secret' => [1, 2, 'done'],
+            'closed to open'   => [1, 0, 'refused'],
+            'secret to open'   => [2, 0, 'refused'],
+            'secret to closed' => [2, 1, 'refused'],
+            'closed stays'     => [1, 1, 'unchanged'],
+        ];
+    }
+
+    #[DataProvider('privacies')]
+    public function testPrivacyOnlyBecomesStricter(int $from, int $to, string $outcome): void
+    {
+        $this->privacy($from);
+        $answer = Writer::updatePlainGroup(self::GROUP, ['privacy' => $to]);
+
+        self::assertSame($outcome, $answer['outcome']);
+        self::assertSame($outcome === 'refused' ? 'privacy_cannot_open' : null, $answer['reason']);
+        self::assertSame([(string) ($outcome === 'done' ? $to : $from)], $this->stored()[3]);
+    }
+
+    public function testARefusedPrivacyRefusesTheWholeEdit(): void
+    {
+        $this->privacy(2);
+        $this->refused(['outcome' => 'refused', 'reason' => 'privacy_cannot_open', 'changed' => []], ['name' => 'New name', 'privacy' => 1]);
+    }
+
+    /** A community can have two privacy rows; everywhere else the stricter one counts. */
+    public function testTheStrictestOfTwoPrivacyRowsCounts(): void
+    {
+        $this->meta('peepso_group_privacy', '2');
+        $this->refused(['outcome' => 'refused', 'reason' => 'privacy_cannot_open', 'changed' => []], ['privacy' => 1]);
+    }
+
+    // ── Refusals and failures ────────────────────────────────────────────
+
+    /** @return array<string, array{array<string, mixed>}> */
+    public static function badValues(): array
+    {
+        return [
+            'nothing'            => [[]],
+            'an empty name'      => [['name' => '']],
+            'a name of spaces'   => [['name' => "  \n"]],
+            'an unknown privacy' => [['privacy' => 3]],
+            'a negative privacy' => [['privacy' => -1]],
+            'privacy as text'    => [['privacy' => '2']],
+            'the address'        => [['name' => 'New name', 'slug' => 'new-name']],
+            'the owner'          => [['owner_id' => 7]],
+        ];
+    }
+
+    /** @param array<string, mixed> $changes */
+    #[DataProvider('badValues')]
+    public function testABadValueRefusesTheWholeEdit(array $changes): void
+    {
+        $this->refused(['outcome' => 'refused', 'reason' => 'bad_value', 'changed' => []], $changes);
+    }
+
+    public function testOnlyAnExistingCommunityCanBeEdited(): void
+    {
+        $this->pdo->exec("INSERT INTO t_posts VALUES (50, 1, 'post', 'publish', 'a', 'A', 'a'), (51, 1, 'peepso-group', 'trash', 'b', 'B', 'b')");
+        foreach ([50, 51, 52] as $id) {
+            self::assertSame(['outcome' => 'refused', 'reason' => 'no_such_group', 'changed' => []], Writer::updatePlainGroup($id, ['name' => 'New name']));
+            self::assertSame(['outcome' => 'refused', 'reason' => 'no_such_group'], Writer::removeGroupCover($id));
+        }
+        self::assertSame('bad_value', Writer::updatePlainGroup(0, ['name' => 'New name'])['reason']);
+        self::assertSame('bad_value', Writer::removeGroupCover(0)['reason']);
+        self::assertSame([], $GLOBALS['__ge']['sent']);
+    }
+
+    /** PeepSo finds no group with an empty id, and an update without an id could reach another post. */
+    public function testACommunityThatGoesBeforeTheWriteIsNotWritten(): void
+    {
+        $reads = 0;
+        $this->db->beforeQuery = function (string $sql) use (&$reads): void {
+            if (str_contains($sql, "post_status <> 'trash'") && ++$reads === 2) {
+                $this->pdo->exec("UPDATE t_posts SET post_status = 'trash' WHERE ID = 40");
+            }
+        };
+        self::assertSame('unavailable', Writer::updatePlainGroup(self::GROUP, ['name' => 'New name'])['outcome']);
+        self::assertSame(2, $reads);
+        self::assertSame([], $GLOBALS['__ge']['sent']);
+    }
+
+    /** @return array<string, array{list<string>, bool, list<string>}> */
+    public static function lostWrites(): array
+    {
+        return [
+            'the text is lost'      => [['text'], false, ['privacy']],
+            'the privacy is lost'   => [['privacy'], false, ['name', 'description']],
+            'both are lost'         => [['text', 'privacy'], false, []],
+            'the post write throws' => [[], true, ['privacy']],
+        ];
+    }
+
+    /**
+     * PeepSo's update() answers nothing. The answer comes from what is stored afterwards.
+     *
+     * @param list<string> $lose
+     * @param list<string> $stored
+     */
+    #[DataProvider('lostWrites')]
+    public function testAWriteThatDidNotLandIsNotDone(array $lose, bool $throw, array $stored): void
+    {
+        $GLOBALS['__ge']['lose']  = $lose;
+        $GLOBALS['__ge']['throw'] = $throw;
+        $edit = ['name' => 'New name', 'description' => 'New text', 'privacy' => 1];
+
+        self::assertSame(['outcome' => 'unavailable', 'reason' => null, 'changed' => $stored], Writer::updatePlainGroup(self::GROUP, $edit));
+        self::assertSame(self::LOCKS, $GLOBALS['__ge']['locks'], 'the lock is given back');
+
+        $GLOBALS['__ge']['lose']  = [];
+        $GLOBALS['__ge']['throw'] = false;
+        self::assertSame('done', Writer::updatePlainGroup(self::GROUP, $edit)['outcome'], 'calling again finishes it');
+        self::assertSame(['New name', 'New text', 'old-name', ['1']], $this->stored());
+    }
+
+    /** @return array<string, array{string}> */
+    public static function reads(): array
+    {
+        return ['the community' => ['/^SELECT p\.ID AS id/'], 'its text' => ['/^SELECT ID, post_title/'], 'its privacy' => ['/^SELECT post_id, MAX/']];
+    }
+
+    #[DataProvider('reads')]
+    public function testWhatCannotBeReadIsNotEdited(string $failOn): void
+    {
+        $this->db->failOn = $failOn;
+        $this->refused(['outcome' => 'unavailable', 'reason' => null, 'changed' => []], ['name' => 'New name', 'privacy' => 1]);
+    }
+
+    public function testAnEditThatCannotBeReadBackIsNotDone(): void
+    {
+        $this->db->beforeQuery = function (string $sql): void {
+            if (str_starts_with($sql, 'UPDATE')) {
+                $this->db->failOn = '/^SELECT post_id, MAX/';
+            }
+        };
+        self::assertSame(['outcome' => 'unavailable', 'reason' => null, 'changed' => []], Writer::updatePlainGroup(self::GROUP, ['privacy' => 1]));
+    }
+
+    public function testABusyLockWritesNothing(): void
+    {
+        $GLOBALS['__ge']['busy'] = ['bcc_group_edit_40'];
+        $this->refused(['outcome' => 'unavailable', 'reason' => null, 'changed' => []], ['name' => 'New name']);
+        self::assertSame(['outcome' => 'unavailable', 'reason' => null], Writer::removeGroupCover(self::GROUP));
+        self::assertSame([], $this->db->log, 'not even a read');
+    }
+
+    // ── The cover picture ────────────────────────────────────────────────
+
+    public function testTheCoverGoesWithItsFile(): void
+    {
+        $file = $this->cover();
+        $this->meta('group_cover_photo', self::URL, self::OTHER);
+
+        self::assertSame(['outcome' => 'done', 'reason' => null], Writer::removeGroupCover(self::GROUP));
+
+        self::assertFileDoesNotExist($file);
+        self::assertSame([], $this->covers(self::GROUP));
+        self::assertSame([self::URL], $this->covers(self::OTHER));
+        self::assertSame(self::LOCKS, $GLOBALS['__ge']['locks']);
+        self::assertSame(['outcome' => 'unchanged', 'reason' => null], Writer::removeGroupCover(self::GROUP));
+    }
+
+    /** @return array<string, array{bool, bool}> */
+    public static function halves(): array
+    {
+        return ['only the address' => [true, false], 'only the file' => [false, true]];
+    }
+
+    #[DataProvider('halves')]
+    public function testHalfACoverIsRemovedToo(bool $address, bool $onDisk): void
+    {
+        $file = $this->cover();
+        if (!$address) {
+            $this->pdo->exec("DELETE FROM t_postmeta WHERE meta_key = 'group_cover_photo'");
+        }
+        if (!$onDisk) {
+            unlink($file);
+        }
+        self::assertSame('done', Writer::removeGroupCover(self::GROUP)['outcome']);
+        self::assertFileDoesNotExist($file);
+        self::assertSame([], $this->covers(self::GROUP));
+    }
+
+    public function testACoverWhoseFileStaysIsNotDone(): void
+    {
+        $file = $this->cover();
+        $GLOBALS['__ge']['lose'] = ['file'];
+        self::assertSame(['outcome' => 'unavailable', 'reason' => null], Writer::removeGroupCover(self::GROUP));
+
+        $GLOBALS['__ge']['lose'] = [];
+        self::assertSame('done', Writer::removeGroupCover(self::GROUP)['outcome'], 'calling again finishes it');
+        self::assertFileDoesNotExist($file);
+    }
+
+    public function testACoverThatCannotBeReadIsNotNoCover(): void
+    {
+        $file = $this->cover();
+        $this->db->failOn = '/^SELECT .*meta_key IN/';
+        self::assertSame(['outcome' => 'unavailable', 'reason' => null], Writer::removeGroupCover(self::GROUP));
+        self::assertFileExists($file);
+    }
+
+    // ── Helpers ──────────────────────────────────────────────────────────
+
+    /**
+     * @param array<string, mixed> $answer
+     * @param array<string, mixed> $changes
+     */
+    private function refused(array $answer, array $changes): void
+    {
+        $before = $this->stored();
+        $this->db->log = [];
+
+        self::assertSame($answer, Writer::updatePlainGroup(self::GROUP, $changes));
+
+        self::assertSame([], $GLOBALS['__ge']['sent']);
+        self::assertSame([], preg_grep('/^(UPDATE|DELETE|INSERT)/', $this->db->log));
+        self::assertSame($before, $this->stored());
+    }
+
+    private function meta(string $key, string $value, int $group = self::GROUP): void
+    {
+        $this->pdo->prepare('INSERT INTO t_postmeta (post_id, meta_key, meta_value) VALUES (?, ?, ?)')->execute([$group, $key, $value]);
+    }
+
+    private function privacy(int $value): void
+    {
+        $this->pdo->exec("UPDATE t_postmeta SET meta_value = '{$value}' WHERE post_id = 40 AND meta_key = 'peepso_group_privacy'");
+    }
+
+    private function cover(): string
+    {
+        $this->meta('group_cover_photo', self::URL);
+        $this->meta('peepso_group_cover_hash', 'abc');
+        file_put_contents($this->dir . 'abc-cover.jpg', 'x');
+
+        return $this->dir . 'abc-cover.jpg';
+    }
+
+    /** @return list<string> */
+    private function covers(int $group): array
+    {
+        return $this->column("SELECT meta_value FROM t_postmeta WHERE post_id = {$group} AND meta_key = 'group_cover_photo'");
+    }
+
+    /** @return array{string, string, string, list<string>} name, text, address, privacy rows */
+    private function stored(int $group = self::GROUP): array
+    {
+        $post = $this->pdo->query("SELECT post_title, post_content, post_name FROM t_posts WHERE ID = {$group}")->fetch(PDO::FETCH_NUM);
+
+        return [...$post, $this->column("SELECT meta_value FROM t_postmeta WHERE post_id = {$group} AND meta_key = 'peepso_group_privacy' ORDER BY meta_id")];
+    }
+
+    /** @return list<string> */
+    private function column(string $sql): array
+    {
+        return array_map(strval(...), $this->pdo->query($sql)->fetchAll(PDO::FETCH_COLUMN));
+    }
+}
