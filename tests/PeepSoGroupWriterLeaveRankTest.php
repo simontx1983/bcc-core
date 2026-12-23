@@ -65,6 +65,19 @@ final class PeepSoGroupWriterLeaveRankTest extends TestCase
         self::assertSame([], $GLOBALS['__bcc_lr_actions'], 'no leave hook');
     }
 
+    /** Behind ten member rows a ban is still seen: leaving changes nothing and deletes no row. */
+    public function testLeaveKeepsABanBehindTenMemberRows(): void
+    {
+        $rows = [...array_fill(0, 10, 'member'), 'banned'];
+        $GLOBALS['__bcc_lr_rows'] = $rows;
+
+        self::assertTrue(PeepSoGroupWriter::leave(7, 42), 'a banned person is not a member');
+
+        self::assertSame($rows, $GLOBALS['__bcc_lr_rows'], 'the ban stays');
+        self::assertSame([], $GLOBALS['__bcc_lr_leaves'], 'member_leave() never reached');
+        self::assertSame([], $GLOBALS['__bcc_lr_actions'], 'no leave hook');
+    }
+
     /** Control: the double does reach member_leave(), so the refusal above is the rank's doing. */
     public function testANonOwnerWithTwoActiveRowsStillLeaves(): void
     {

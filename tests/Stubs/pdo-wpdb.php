@@ -17,6 +17,9 @@ use PDO;
  *   (and was not) sent.
  * - `$failOn`: a statement matching this regex fails as a driver error
  *   would (false, `last_error` set) without reaching the engine.
+ * - `$refuse`: `query()` answers false before it starts, as wpdb does after
+ *   a lost connection: no error is set and `last_result` keeps the rows of
+ *   the query before.
  * - `$insertIdOverride`: report this `insert_id` after an INSERT instead of
  *   the engine's.
  * - `$beforeQuery`: called with each statement just before it runs (after
@@ -38,6 +41,7 @@ final class PdoWpdb
     /** @var list<string> */
     public array $log = [];
     public ?string $failOn = null;
+    public bool $refuse = false;
     public ?int $insertIdOverride = null;
     /** @var (\Closure(string): void)|null */
     public ?\Closure $beforeQuery = null;
@@ -91,6 +95,10 @@ final class PdoWpdb
     /** @return int|false */
     public function query(string $sql)
     {
+        if ($this->refuse) {
+            return false;
+        }
+
         $flat              = trim((string) preg_replace('/\s+/', ' ', $sql));
         $this->last_error  = '';
         $this->last_result = [];

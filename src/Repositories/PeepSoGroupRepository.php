@@ -831,16 +831,14 @@ final class PeepSoGroupRepository
             ...$args
         );
 
-        // ⚠ `|null` is correct HERE, unlike for get_col: get_results returns
-        // null when the QUERY STRING is empty, and `last_result` (so, []) on
-        // a query error. Either way `?: []` below yields no memberships, so
-        // a failed lookup reads as "not a member" — which is the closed
-        // direction for every caller, including the posting decision.
-        /** @var list<object{group_id: numeric-string, joined_at: string, gm_joined_utc: numeric-string, user_status: string}>|null $rows */
-        $rows = $wpdb->get_results($sql);
+        // A read that did not run yields no memberships, so it reads as "not
+        // a member": the closed direction for every caller, including the
+        // posting decision.
+        /** @var list<object{group_id: numeric-string, joined_at: string, gm_joined_utc: numeric-string, user_status: string}> $rows */
+        $rows = self::trustedRows((string) $sql) ?? [];
 
         $best = [];
-        foreach ($rows ?: [] as $row) {
+        foreach ($rows as $row) {
             $groupId = (int) $row->group_id;
             if (!isset($best[$groupId])
                 || self::statusRank($row->user_status) < self::statusRank($best[$groupId]->user_status)) {
@@ -864,32 +862,14 @@ final class PeepSoGroupRepository
      * member_leave is unconditional on status, so the caller must
      * gate the call.
      *
-     * A duplicated pair (no unique index) resolves by {@see statusRank()},
-     * the same row {@see findUserMembershipStatuses()} reports (F-354).
+     * The same read as {@see getMembershipStatusOrFail()}; a read that did
+     * not run answers null here, like no row.
      */
     public static function getMembershipStatus(int $userId, int $groupId): ?string
     {
-        if ($userId <= 0 || $groupId <= 0) {
-            return null;
-        }
+        $status = self::getMembershipStatusOrFail($userId, $groupId);
 
-        global $wpdb;
-        $members = self::membersTable();
-
-        /** @var list<string> $statuses */
-        $statuses = $wpdb->get_col($wpdb->prepare(
-            "SELECT gm_user_status
-               FROM {$members}
-              WHERE gm_user_id  = %d
-                AND gm_group_id = %d
-              ORDER BY gm_id ASC
-              LIMIT %d",
-            $userId,
-            $groupId,
-            self::PAIR_ROW_CAP
-        ));
-
-        return self::rankedStatus(array_map('strval', $statuses));
+        return $status === false ? null : $status;
     }
 
     /**
@@ -975,7 +955,7 @@ final class PeepSoGroupRepository
      * The pair's winning status: best {@see statusRank()}, the first (lowest
      * gm_id) row breaking a tie. null for no rows.
      *
-     * @param list<string> $statuses in gm_id order
+     * @param list<string> $statuses bans first, then in gm_id order
      */
     private static function rankedStatus(array $statuses): ?string
     {
@@ -1071,7 +1051,8 @@ final class PeepSoGroupRepository
      * Uncached, bounded by the (user, group) pair (LIMIT PAIR_ROW_CAP).
      * A duplicated pair resolves by {@see statusRank()} — a banned row
      * always wins — so the doors decide from the same row the list
-     * surfaces show (F-354).
+     * surfaces show (F-354). Bans are read first, as in
+     * {@see findUserMembershipStatuses()}: the cap never cuts one off.
      */
     public static function getMembershipStatusOrFail(int $userId, int $groupId): string|null|false
     {
@@ -1091,7 +1072,7 @@ final class PeepSoGroupRepository
                FROM {$members}
               WHERE gm_user_id  = %d
                 AND gm_group_id = %d
-              ORDER BY gm_id ASC
+              ORDER BY (gm_user_status = 'banned') DESC, gm_id ASC
               LIMIT %d",
             $userId,
             $groupId,
@@ -1558,7 +1539,8 @@ final class PeepSoGroupRepository
         global $wpdb;
         $members = self::membersTable();
 
-        $ids = $wpdb->get_col($wpdb->prepare(
+        /** @var list<object{gm_group_id: numeric-string}> $rows */
+        $rows = self::trustedRows((string) $wpdb->prepare(
             "SELECT gm_group_id
                FROM {$members}
               WHERE gm_user_id = %d
@@ -1570,9 +1552,9 @@ final class PeepSoGroupRepository
             $userId,
             self::ACTIVE_MEMBER_STATUS,
             $limit
-        ));
+        )) ?? [];
 
-        return array_values(array_map('intval', $ids ?: []));
+        return array_map(static fn (object $row): int => (int) $row->gm_group_id, $rows);
     }
 
     /**

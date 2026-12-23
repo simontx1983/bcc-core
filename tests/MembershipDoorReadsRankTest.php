@@ -9,7 +9,7 @@ use PHPUnit\Framework\Attributes\CoversMethod;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 
-/** `$wpdb` double: renders placeholders; models get_col() and query() + last_result over the same rows. */
+/** `$wpdb` double: renders placeholders; models query() + last_result, bans first where the statement says so. */
 final class DoorReadsWpdb
 {
     public string $prefix = 'wp_';
@@ -46,18 +46,11 @@ final class DoorReadsWpdb
     /** @return list<string> */
     private function limited(string $sql): array
     {
-        return preg_match('/LIMIT (\d+)/', $sql, $m) === 1 ? array_slice($this->rows, 0, (int) $m[1]) : $this->rows;
-    }
-
-    /** @return list<string> */
-    public function get_col(string $sql): array
-    {
-        $this->queries[] = $sql;
-        if ($this->fail) {
-            $this->last_error = 'simulated failure';
-            return [];
+        $rows = $this->rows;
+        if (str_contains($sql, "ORDER BY (gm_user_status = 'banned') DESC, gm_id ASC")) {
+            usort($rows, static fn (string $a, string $b): int => ($b === 'banned') <=> ($a === 'banned'));
         }
-        return $this->limited($sql);
+        return preg_match('/LIMIT (\d+)/', $sql, $m) === 1 ? array_slice($rows, 0, (int) $m[1]) : $rows;
     }
 
     public function query(string $sql): int|false
@@ -127,6 +120,7 @@ final class MembershipDoorReadsRankTest extends TestCase
             'ban ahead of an owner row'       => [['banned', 'member_owner'], 'banned'],
             'two inactive: lowest gm_id' => [['pending_user', 'pending_admin'], 'pending_user'],
             'single row'                 => [['pending_admin'], 'pending_admin'],
+            'ban behind ten member rows' => [[...array_fill(0, 10, 'member'), 'banned'], 'banned'],
         ];
     }
 
@@ -176,14 +170,14 @@ final class MembershipDoorReadsRankTest extends TestCase
         self::assertSame($expected, $single);
     }
 
-    public function testEachReadIsOneBoundedPairQueryInGmIdOrder(): void
+    public function testEachReadIsOneBoundedPairQueryWithBansFirst(): void
     {
         PeepSoGroupRepository::getMembershipStatus(7, 42);
         PeepSoGroupRepository::getMembershipStatusOrFail(7, 42);
 
         self::assertCount(2, $this->wpdb->queries);
         foreach ($this->wpdb->queries as $sql) {
-            self::assertStringContainsString('WHERE gm_user_id = 7 AND gm_group_id = 42 ORDER BY gm_id ASC LIMIT 10', $sql);
+            self::assertStringContainsString('WHERE gm_user_id = 7 AND gm_group_id = 42 ORDER BY (gm_user_status = \'banned\') DESC, gm_id ASC LIMIT 10', $sql);
         }
     }
 

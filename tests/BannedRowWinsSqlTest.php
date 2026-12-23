@@ -12,8 +12,9 @@ use PHPUnit\Framework\TestCase;
 
 /**
  * One rule for who is a member of a group: a banned row outranks every other
- * row of the same person and group. findUserMemberships() and
- * getUserMemberGroupIds() answer by it, as findUserMembershipStatuses() does.
+ * row of the same person and group. findUserMemberships(),
+ * getUserMemberGroupIds() and the two reads of one group's status answer by
+ * it, as findUserMembershipStatuses() does.
  *
  * Runs the real statements on SQLite, or on MySQL / MariaDB when
  * BCC_TEST_DB_PORT is set (with _HOST, _USER, _PASS and _NAME, as in
@@ -21,6 +22,8 @@ use PHPUnit\Framework\TestCase;
  */
 #[CoversMethod(PeepSoGroupRepository::class, 'findUserMemberships')]
 #[CoversMethod(PeepSoGroupRepository::class, 'getUserMemberGroupIds')]
+#[CoversMethod(PeepSoGroupRepository::class, 'getMembershipStatus')]
+#[CoversMethod(PeepSoGroupRepository::class, 'getMembershipStatusOrFail')]
 final class BannedRowWinsSqlTest extends TestCase
 {
     private const USER  = 7;
@@ -201,6 +204,52 @@ final class BannedRowWinsSqlTest extends TestCase
             }
         }
         self::assertGreaterThan(50, $compared);
+    }
+
+    /**
+     * Each read stops after some rows of a pair, so a ban has to come first:
+     * here it is newer than two, and than ten, active rows.
+     */
+    public function testANewerBanIsSeenBehindAnyNumberOfActiveRows(): void
+    {
+        foreach ([1 => 2, 2 => 10] as $group => $active) {
+            for ($i = 0; $i < $active; ++$i) {
+                $this->row(self::USER, $group, 'member');
+            }
+            $this->row(self::USER, $group, 'banned');
+
+            self::assertSame([], PeepSoGroupRepository::findUserMemberships(self::USER, [$group]));
+            self::assertSame([$group => 'banned'], PeepSoGroupRepository::findUserMembershipStatuses(self::USER, [$group]));
+            self::assertSame('banned', PeepSoGroupRepository::getMembershipStatus(self::USER, $group));
+            self::assertSame('banned', PeepSoGroupRepository::getMembershipStatusOrFail(self::USER, $group));
+        }
+        self::assertSame([], PeepSoGroupRepository::getUserMemberGroupIds(self::USER));
+    }
+
+    /**
+     * A query that wpdb refuses before it starts leaves the rows of the one
+     * before in place. None of the reads may answer with those.
+     */
+    public function testARefusedQueryNeverAnswersWithTheRowsOfTheOneBefore(): void
+    {
+        $this->row(self::USER, 1, 'member');
+        $wpdb = $GLOBALS['wpdb'];
+        self::assertInstanceOf(PdoWpdb::class, $wpdb);
+
+        self::assertSame([1], array_keys(PeepSoGroupRepository::findUserMemberships(self::USER, [1])));
+        $wpdb->refuse = true;
+        self::assertSame([], PeepSoGroupRepository::findUserMemberships(self::OTHER, [1]));
+
+        $wpdb->refuse = false;
+        self::assertSame([1], PeepSoGroupRepository::getUserMemberGroupIds(self::USER));
+        $wpdb->refuse = true;
+        self::assertSame([], PeepSoGroupRepository::getUserMemberGroupIds(self::OTHER));
+
+        $wpdb->refuse = false;
+        self::assertSame('member', PeepSoGroupRepository::getMembershipStatus(self::USER, 1));
+        $wpdb->refuse = true;
+        self::assertNull(PeepSoGroupRepository::getMembershipStatus(self::OTHER, 1));
+        self::assertFalse(PeepSoGroupRepository::getMembershipStatusOrFail(self::OTHER, 1));
     }
 
     /** Only a ban of the same person in the same group counts. */

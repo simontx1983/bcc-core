@@ -87,10 +87,11 @@ namespace {
 
         public function query(string $sql): int
         {
-            if (!str_contains($sql, 'WHERE gm_user_id = 7 AND gm_group_id = 42 ORDER BY gm_id ASC LIMIT ')) {
+            if (!str_contains($sql, "WHERE gm_user_id = 7 AND gm_group_id = 42 ORDER BY (gm_user_status = 'banned') DESC, gm_id ASC LIMIT ")) {
                 throw new \LogicException('unexpected query: ' . $sql);
             }
             $rows = $GLOBALS['__bcc_lr_rows'] ?? [];
+            usort($rows, static fn (string $a, string $b): int => ($b === 'banned') <=> ($a === 'banned'));
             if (preg_match('/LIMIT (\d+)/', $sql, $m) === 1) {
                 $rows = array_slice($rows, 0, (int) $m[1]);
             }
