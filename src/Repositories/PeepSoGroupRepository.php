@@ -774,6 +774,12 @@ final class PeepSoGroupRepository
      * yes for a read-only member. Returning it here keeps that decision a
      * single batched query instead of one per group.
      *
+     * A group the user is banned from is never in the answer, whatever other
+     * row the pair has: rows rank by {@see statusRank()}, as in
+     * {@see findUserMembershipStatuses()}. The bans are read with the
+     * memberships and compared here, not in a subquery: MySQL answers that
+     * one by reading the whole table.
+     *
      * @param int[] $groupIds
      * @return array<int, object{group_id: numeric-string, joined_at: string, gm_joined_utc: numeric-string, user_status: string}>
      */
@@ -787,7 +793,9 @@ final class PeepSoGroupRepository
         $members = self::membersTable();
         $placeholders = implode(',', array_fill(0, count($groupIds), '%d'));
 
-        $args = array_merge([$userId], $groupIds, [self::ACTIVE_MEMBER_STATUS]);
+        // Bans first and two rows per group, as findUserMembershipStatuses()
+        // reads them: a ban is never cut off while a membership is inside.
+        $args = array_merge([$userId], $groupIds, [self::ACTIVE_MEMBER_STATUS, 2 * count($groupIds)]);
         $sql = $wpdb->prepare(
             "SELECT gm_group_id AS group_id,
                     gm_joined AS joined_at,
@@ -796,8 +804,9 @@ final class PeepSoGroupRepository
                FROM {$members}
               WHERE gm_user_id = %d
                 AND gm_group_id IN ({$placeholders})
-                AND gm_user_status LIKE %s
-              LIMIT 200",
+                AND (gm_user_status LIKE %s OR gm_user_status = 'banned')
+              ORDER BY (gm_user_status = 'banned') DESC, gm_id ASC
+              LIMIT %d",
             ...$args
         );
 
@@ -809,11 +818,18 @@ final class PeepSoGroupRepository
         /** @var list<object{group_id: numeric-string, joined_at: string, gm_joined_utc: numeric-string, user_status: string}>|null $rows */
         $rows = $wpdb->get_results($sql);
 
-        $map = [];
+        $best = [];
         foreach ($rows ?: [] as $row) {
-            $map[(int) $row->group_id] = $row;
+            $groupId = (int) $row->group_id;
+            if (!isset($best[$groupId])
+                || self::statusRank($row->user_status) < self::statusRank($best[$groupId]->user_status)) {
+                $best[$groupId] = $row;
+            }
         }
-        return $map;
+
+        $memberships = array_filter($best, static fn (object $row): bool => $row->user_status !== 'banned');
+
+        return array_slice($memberships, 0, self::MEMBERSHIPS_MAX, true);
     }
 
     /**
@@ -950,6 +966,9 @@ final class PeepSoGroupRepository
         }
         return $best;
     }
+
+    /** The most memberships findUserMemberships() answers. */
+    private const MEMBERSHIPS_MAX = 200;
 
     /**
      * Rows read for ONE (user, group) pair. A pair normally has one row; the
@@ -1487,7 +1506,9 @@ final class PeepSoGroupRepository
      * each group is hydrated via GroupContextResolver.
      *
      * "Active" excludes pending_*, banned, block_invites — same
-     * `member%` filter the rest of this repository uses.
+     * `member%` filter the rest of this repository uses. A group the user is
+     * banned from is left out, whatever other row the pair has, and each
+     * group is listed once.
      *
      * INTENTIONALLY UNCACHED — do not add a wp_cache/transient layer.
      * This feeds bcc-trust's RestrictedGroups (the profile Blog tab's group
@@ -1519,9 +1540,11 @@ final class PeepSoGroupRepository
         $ids = $wpdb->get_col($wpdb->prepare(
             "SELECT gm_group_id
                FROM {$members}
-              WHERE gm_user_id     = %d
-                AND gm_user_status LIKE %s
-              ORDER BY gm_joined DESC
+              WHERE gm_user_id = %d
+                AND (gm_user_status LIKE %s OR gm_user_status = 'banned')
+              GROUP BY gm_group_id
+             HAVING SUM(gm_user_status = 'banned') = 0
+              ORDER BY MAX(gm_joined) DESC, gm_group_id DESC
               LIMIT %d",
             $userId,
             self::ACTIVE_MEMBER_STATUS,
@@ -1536,13 +1559,11 @@ final class PeepSoGroupRepository
      * shows those groups' MEMBER content (the home feed's "My Groups" scope,
      * F-416). Most recently joined first, at most `$limit` (capped at 200).
      *
-     * Stricter than {@see getUserMemberGroupIds()} in three ways, each one
-     * load-bearing for a member read:
-     *   - F-354: a pair can carry a stale duplicate row, so a `member%` row
-     *     alone does not prove membership. Each candidate is re-read through
-     *     {@see findUserMembershipStatuses()} and kept only when its RANKED
-     *     status is active: a `banned` row beside a `member` row wins, and a
-     *     group is out;
+     * Stricter than {@see getUserMemberGroupIds()} in two ways, each one
+     * load-bearing for a member read (both leave out a group the user is
+     * banned from; here each candidate is re-read through
+     * {@see findUserMembershipStatuses()} and kept only when its RANKED
+     * status is active, F-354):
      *   - only published `peepso-group` posts: a trashed or drafted group's
      *     member rows do not reach a feed;
      *   - a read that did not run answers NULL, never `[]`. `[]` is "a member

@@ -74,6 +74,20 @@ final class PdoWpdb
         );
     }
 
+    /** @return list<object> [] after a failure, as wpdb answers */
+    public function get_results(string $sql): array
+    {
+        $this->query($sql);
+
+        return $this->last_result;
+    }
+
+    /** @return list<mixed> the first column; [] after a failure, as wpdb answers */
+    public function get_col(string $sql): array
+    {
+        return array_map(static fn (object $row): mixed => current(get_object_vars($row)), $this->get_results($sql));
+    }
+
     /** @return int|false */
     public function query(string $sql)
     {

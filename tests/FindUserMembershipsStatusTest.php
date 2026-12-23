@@ -218,7 +218,7 @@ final class FindUserMembershipsStatusTest extends TestCase
         self::assertStringContainsString("gm_user_status LIKE 'member%'", $wpdb->lastSql);
         self::assertStringContainsString('gm_group_id IN (3,4)', $wpdb->lastSql);
         self::assertStringContainsString('gm_user_id = 7', $wpdb->lastSql);
-        self::assertStringContainsString('LIMIT 200', $wpdb->lastSql);
+        self::assertStringContainsString('LIMIT 4', $wpdb->lastSql);
     }
 
     public function testNoQueryForAnEmptyGroupListOrAnonymousViewer(): void
