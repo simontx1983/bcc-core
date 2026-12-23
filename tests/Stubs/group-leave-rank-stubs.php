@@ -85,13 +85,23 @@ namespace {
             throw new \LogicException('unexpected get_var: ' . $sql);
         }
 
+        /** @return list<string> */
+        public function get_col(?string $sql = null): array
+        {
+            if ($sql !== null) {
+                throw new \LogicException('unexpected get_col: ' . $sql);
+            }
+
+            return array_map(static fn (object $row): string => (string) $row->gm_user_status, $this->last_result);
+        }
+
         public function query(string $sql): int
         {
-            if (!str_contains($sql, "WHERE gm_user_id = 7 AND gm_group_id = 42 ORDER BY (gm_user_status = 'banned') DESC, gm_id ASC LIMIT ")) {
+            if (!str_contains($sql, "WHERE gm_user_id = 7 AND gm_group_id = 42 ORDER BY (gm_user_status = 'banned') DESC, (gm_user_status = 'member_owner') DESC, gm_id ASC LIMIT ")) {
                 throw new \LogicException('unexpected query: ' . $sql);
             }
             $rows = $GLOBALS['__bcc_lr_rows'] ?? [];
-            usort($rows, static fn (string $a, string $b): int => ($b === 'banned') <=> ($a === 'banned'));
+            usort($rows, static fn (string $a, string $b): int => [$b === 'banned', $b === 'member_owner'] <=> [$a === 'banned', $a === 'member_owner']);
             if (preg_match('/LIMIT (\d+)/', $sql, $m) === 1) {
                 $rows = array_slice($rows, 0, (int) $m[1]);
             }

@@ -52,12 +52,12 @@ final class StatusesWpdb
             $this->last_error = 'simulated failure';
             return false;
         }
-        // $this->rows are in gm_id order. Honour a bans-first ORDER BY and
-        // then the statement's LIMIT, as MySQL would.
+        // $this->rows are in gm_id order. Honour an ORDER BY that puts bans
+        // and owner rows first, then the statement's LIMIT, as MySQL would.
         $rows = $this->rows;
-        if (str_contains($sql, "ORDER BY (gm_user_status = 'banned') DESC, gm_id ASC")) {
-            $banned = array_filter($rows, static fn (object $r): bool => ($r->gm_user_status ?? '') === 'banned');
-            $rows   = array_merge(array_values($banned), array_values(array_diff_key($rows, $banned)));
+        if (str_contains($sql, "ORDER BY (gm_user_status = 'banned') DESC, (gm_user_status = 'member_owner') DESC, gm_id ASC")) {
+            $first = static fn (object $r): array => [($r->gm_user_status ?? '') === 'banned', ($r->gm_user_status ?? '') === 'member_owner'];
+            usort($rows, static fn (object $a, object $b): int => $first($b) <=> $first($a));
         }
         $rows = preg_match('/LIMIT (\d+)/', $sql, $m) === 1 ? array_slice($rows, 0, (int) $m[1]) : $rows;
         $this->last_result = $rows;
@@ -170,7 +170,7 @@ final class MembershipStatusesSqlTest extends TestCase
 
         self::assertSame([42 => $expected], PeepSoGroupRepository::findUserMembershipStatuses(7, [42]));
         self::assertCount(1, $this->wpdb->queries, 'one read, no follow-up per duplicate');
-        self::assertStringContainsString("ORDER BY (gm_user_status = 'banned') DESC, gm_id ASC", $this->wpdb->queries[0]);
+        self::assertStringContainsString("ORDER BY (gm_user_status = 'banned') DESC, (gm_user_status = 'member_owner') DESC, gm_id ASC", $this->wpdb->queries[0]);
     }
 
     /**

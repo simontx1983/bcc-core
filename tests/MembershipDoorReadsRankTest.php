@@ -9,7 +9,7 @@ use PHPUnit\Framework\Attributes\CoversMethod;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 
-/** `$wpdb` double: renders placeholders; models query() + last_result, bans first where the statement says so. */
+/** `$wpdb` double: renders placeholders; models query() + last_result, bans and owner rows first where the statement says so. */
 final class DoorReadsWpdb
 {
     public string $prefix = 'wp_';
@@ -47,10 +47,18 @@ final class DoorReadsWpdb
     private function limited(string $sql): array
     {
         $rows = $this->rows;
-        if (str_contains($sql, "ORDER BY (gm_user_status = 'banned') DESC, gm_id ASC")) {
-            usort($rows, static fn (string $a, string $b): int => ($b === 'banned') <=> ($a === 'banned'));
+        if (str_contains($sql, "ORDER BY (gm_user_status = 'banned') DESC, (gm_user_status = 'member_owner') DESC, gm_id ASC")) {
+            usort($rows, static fn (string $a, string $b): int => [$b === 'banned', $b === 'member_owner'] <=> [$a === 'banned', $a === 'member_owner']);
         }
         return preg_match('/LIMIT (\d+)/', $sql, $m) === 1 ? array_slice($rows, 0, (int) $m[1]) : $rows;
+    }
+
+    /** @return list<string> the first column of the last query's rows, as wpdb answers for null */
+    public function get_col(?string $sql = null): array
+    {
+        TestCase::assertNull($sql, 'the rows of the checked query are read');
+
+        return array_map(static fn (object $row): string => (string) $row->gm_user_status, $this->last_result);
     }
 
     public function query(string $sql): int|false
@@ -120,6 +128,7 @@ final class MembershipDoorReadsRankTest extends TestCase
             'ban ahead of an owner row'       => [['banned', 'member_owner'], 'banned'],
             'two inactive: lowest gm_id' => [['pending_user', 'pending_admin'], 'pending_user'],
             'single row'                 => [['pending_admin'], 'pending_admin'],
+            'owner behind ten member rows' => [[...array_fill(0, 10, 'member'), 'member_owner'], 'member_owner'],
             'ban behind ten member rows' => [[...array_fill(0, 10, 'member'), 'banned'], 'banned'],
         ];
     }
@@ -170,14 +179,14 @@ final class MembershipDoorReadsRankTest extends TestCase
         self::assertSame($expected, $single);
     }
 
-    public function testEachReadIsOneBoundedPairQueryWithBansFirst(): void
+    public function testEachReadIsOneBoundedPairQueryWithBansAndOwnersFirst(): void
     {
         PeepSoGroupRepository::getMembershipStatus(7, 42);
         PeepSoGroupRepository::getMembershipStatusOrFail(7, 42);
 
         self::assertCount(2, $this->wpdb->queries);
         foreach ($this->wpdb->queries as $sql) {
-            self::assertStringContainsString('WHERE gm_user_id = 7 AND gm_group_id = 42 ORDER BY (gm_user_status = \'banned\') DESC, gm_id ASC LIMIT 10', $sql);
+            self::assertStringContainsString('WHERE gm_user_id = 7 AND gm_group_id = 42 ORDER BY (gm_user_status = \'banned\') DESC, (gm_user_status = \'member_owner\') DESC, gm_id ASC LIMIT 10', $sql);
         }
     }
 

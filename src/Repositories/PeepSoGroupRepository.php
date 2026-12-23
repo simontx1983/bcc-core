@@ -813,9 +813,11 @@ final class PeepSoGroupRepository
         global $wpdb;
         $members = self::membersTable();
         $placeholders = implode(',', array_fill(0, count($groupIds), '%d'));
+        $order        = self::PAIR_ROW_ORDER;
 
-        // Bans first and two rows per group, as findUserMembershipStatuses()
-        // reads them: a ban is never cut off while a membership is inside.
+        // PAIR_ROW_ORDER and two rows per group, as
+        // findUserMembershipStatuses() reads them: a ban is never cut off
+        // while a membership is inside.
         $args = array_merge([$userId], $groupIds, [self::ACTIVE_MEMBER_STATUS, 2 * count($groupIds)]);
         $sql = $wpdb->prepare(
             "SELECT gm_group_id AS group_id,
@@ -826,7 +828,7 @@ final class PeepSoGroupRepository
               WHERE gm_user_id = %d
                 AND gm_group_id IN ({$placeholders})
                 AND (gm_user_status LIKE %s OR gm_user_status = 'banned')
-              ORDER BY (gm_user_status = 'banned') DESC, gm_id ASC
+              ORDER BY {$order}
               LIMIT %d",
             ...$args
         );
@@ -900,24 +902,25 @@ final class PeepSoGroupRepository
         global $wpdb;
         $members      = self::membersTable();
         $placeholders = implode(',', array_fill(0, count($groupIds), '%d'));
+        $order        = self::PAIR_ROW_ORDER;
 
         $ok = $wpdb->query($wpdb->prepare(
             "SELECT gm_group_id, gm_user_status
                FROM {$members}
               WHERE gm_user_id = %d
                 AND gm_group_id IN ({$placeholders})
-              ORDER BY (gm_user_status = 'banned') DESC, gm_id ASC
+              ORDER BY {$order}
               LIMIT %d",
             // 2× the ids: with no unique (user, group) index a pair can have
             // a duplicate row, and a limit equal to the id count would let
             // duplicates push a real group past it — read as "no row".
             //
-            // Banned rows FIRST: the limit is shared by every pair, so a pair
-            // with three or more rows can push its own NEWER ban past it and
-            // read as a member (security review, F-416). A ban therefore never
-            // falls outside the window while any active row is inside it.
-            // Within each class gm_id still orders the rows, so the tie-break
-            // below is unchanged.
+            // Banned rows FIRST, then owner rows (PAIR_ROW_ORDER): the limit
+            // is shared by every pair, so a pair with three or more rows can
+            // push its own NEWER ban past it and read as a member (security
+            // review, F-416). A ban therefore never falls outside the window
+            // while any active row is inside it. Within each class gm_id
+            // still orders the rows, so the tie-break below is unchanged.
             ...array_merge([$userId], $groupIds, [2 * count($groupIds)])
         ));
         if ($ok === false || (string) $wpdb->last_error !== '') {
@@ -925,7 +928,7 @@ final class PeepSoGroupRepository
         }
 
         // F-354: no unique (user, group) index, so a pair can carry a stale
-        // duplicate. Rows arrive bans first, then in gm_id order; per group
+        // duplicate. Rows arrive in PAIR_ROW_ORDER; per group
         // the best-ranked row wins and the lowest gm_id breaks a tie, so the answer never
         // depends on which duplicate happened to be inserted first:
         //   banned  >  member_owner  >  other active (member%)  >  anything else (pending_*, …)
@@ -955,7 +958,7 @@ final class PeepSoGroupRepository
      * The pair's winning status: best {@see statusRank()}, the first (lowest
      * gm_id) row breaking a tie. null for no rows.
      *
-     * @param list<string> $statuses bans first, then in gm_id order
+     * @param list<string> $statuses in PAIR_ROW_ORDER
      */
     private static function rankedStatus(array $statuses): ?string
     {
@@ -976,6 +979,14 @@ final class PeepSoGroupRepository
      * cap bounds the read while leaving room for duplicates (F-354).
      */
     private const PAIR_ROW_CAP = 10;
+
+    /**
+     * The order every capped read of a person's rows uses: the two statuses
+     * that must never be cut off come first. A missed ban would let the
+     * person back in; a missed owner row would let leave() delete it with
+     * the others. {@see statusRank()} then picks from the rows read.
+     */
+    private const PAIR_ROW_ORDER = "(gm_user_status = 'banned') DESC, (gm_user_status = 'member_owner') DESC, gm_id ASC";
 
     /**
      * F-354 duplicate-row precedence: lower wins.
@@ -1051,8 +1062,8 @@ final class PeepSoGroupRepository
      * Uncached, bounded by the (user, group) pair (LIMIT PAIR_ROW_CAP).
      * A duplicated pair resolves by {@see statusRank()} — a banned row
      * always wins — so the doors decide from the same row the list
-     * surfaces show (F-354). Bans are read first, as in
-     * {@see findUserMembershipStatuses()}: the cap never cuts one off.
+     * surfaces show (F-354). The rows come in PAIR_ROW_ORDER, so the cap
+     * never cuts off a ban or an owner row.
      */
     public static function getMembershipStatusOrFail(int $userId, int $groupId): string|null|false
     {
@@ -1062,33 +1073,26 @@ final class PeepSoGroupRepository
 
         global $wpdb;
         $members = self::membersTable();
+        $order   = self::PAIR_ROW_ORDER;
 
-        // query() + last_result, not get_var(): get_var() returns null for
-        // a failed read too, which is the ambiguity this method exists to
-        // remove. query() returns false on error; last_error is a second
-        // signal (query() can return false before flush()).
-        $queryOk = $wpdb->query($wpdb->prepare(
+        // runProbe() says whether the read ran; get_col() alone answers a
+        // failed read with an empty list or an earlier query's rows.
+        $ran = self::runProbe((string) $wpdb->prepare(
             "SELECT gm_user_status
                FROM {$members}
               WHERE gm_user_id  = %d
                 AND gm_group_id = %d
-              ORDER BY (gm_user_status = 'banned') DESC, gm_id ASC
+              ORDER BY {$order}
               LIMIT %d",
             $userId,
             $groupId,
             self::PAIR_ROW_CAP
         ));
-        if ($queryOk === false || (string) $wpdb->last_error !== '') {
+        if (!$ran) {
             return false;
         }
 
-        $statuses = [];
-        foreach (is_array($wpdb->last_result) ? $wpdb->last_result : [] as $row) {
-            if (isset($row->gm_user_status)) {
-                $statuses[] = (string) $row->gm_user_status;
-            }
-        }
-        return self::rankedStatus($statuses);
+        return self::rankedStatus(array_values(array_map('strval', $wpdb->get_col(null))));
     }
 
     /**

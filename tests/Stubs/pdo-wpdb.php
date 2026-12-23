@@ -86,10 +86,12 @@ final class PdoWpdb
         return $this->last_result;
     }
 
-    /** @return list<mixed> the first column; [] after a failure, as wpdb answers */
-    public function get_col(string $sql): array
+    /** @return list<mixed> the first column, of the last query's rows for null; [] after a failure, as wpdb answers */
+    public function get_col(?string $sql = null): array
     {
-        return array_map(static fn (object $row): mixed => current(get_object_vars($row)), $this->get_results($sql));
+        $rows = $sql === null ? $this->last_result : $this->get_results($sql);
+
+        return array_map(static fn (object $row): mixed => current(get_object_vars($row)), $rows);
     }
 
     /** @return int|false */

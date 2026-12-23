@@ -218,12 +218,42 @@ final class BannedRowWinsSqlTest extends TestCase
             }
             $this->row(self::USER, $group, 'banned');
 
-            self::assertSame([], PeepSoGroupRepository::findUserMemberships(self::USER, [$group]));
-            self::assertSame([$group => 'banned'], PeepSoGroupRepository::findUserMembershipStatuses(self::USER, [$group]));
-            self::assertSame('banned', PeepSoGroupRepository::getMembershipStatus(self::USER, $group));
-            self::assertSame('banned', PeepSoGroupRepository::getMembershipStatusOrFail(self::USER, $group));
+            $this->assertEveryReadAnswers('banned', $group);
         }
         self::assertSame([], PeepSoGroupRepository::getUserMemberGroupIds(self::USER));
+    }
+
+    /**
+     * The same for an owner row behind two and behind ten others: every read
+     * answers the owner. Beside a ban it answers the ban, in either order.
+     */
+    public function testANewerOwnerRowIsSeenAndABanStillOutranksIt(): void
+    {
+        foreach ([1 => 2, 2 => 10] as $group => $others) {
+            for ($i = 0; $i < $others; ++$i) {
+                $this->row(self::USER, $group, 'member');
+            }
+            $this->row(self::USER, $group, 'member_owner');
+            $this->assertEveryReadAnswers('member_owner', $group);
+        }
+
+        $this->row(self::USER, 3, 'member_owner');
+        $this->row(self::USER, 3, 'banned');
+        $this->assertEveryReadAnswers('banned', 3);
+        $this->row(self::USER, 4, 'banned');
+        $this->row(self::USER, 4, 'member_owner');
+        $this->assertEveryReadAnswers('banned', 4);
+
+        self::assertEqualsCanonicalizing([1, 2], PeepSoGroupRepository::getUserMemberGroupIds(self::USER));
+    }
+
+    private function assertEveryReadAnswers(string $status, int $group): void
+    {
+        $listed = PeepSoGroupRepository::findUserMemberships(self::USER, [$group]);
+        self::assertSame($status === 'banned' ? null : $status, $listed[$group]->user_status ?? null);
+        self::assertSame([$group => $status], PeepSoGroupRepository::findUserMembershipStatuses(self::USER, [$group]));
+        self::assertSame($status, PeepSoGroupRepository::getMembershipStatus(self::USER, $group));
+        self::assertSame($status, PeepSoGroupRepository::getMembershipStatusOrFail(self::USER, $group));
     }
 
     /**
