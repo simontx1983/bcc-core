@@ -9,11 +9,12 @@
  *                     dir         string          the community's picture folder, with a separator
  *                     cache       array<int, WP_Post>
  *                     filter      ?\Closure       what the save filters do to a (slashed) text
- *                     lose        list<string>    'text' / 'privacy' / 'file': that write does not happen
- *                     throw       bool            the post write throws
+ *                     lose        list<string>    'privacy' / 'file': that write does not happen
+ *                     throw       bool            a listener on the saved post throws
  *                     sent        list<array>     what reached PeepSoGroup::update()
- *                     request     list<array>     $_POST as wp_update_post() saw it
- *                     actions     list<array>     do_action() calls
+ *                     request     list<array>     $_POST as the listeners on the saved post saw it
+ *                     saved       list<array>     [hook, id, name the listener sees], in order
+ *                     actions     list<array>     every other do_action() call
  */
 
 declare(strict_types=1);
@@ -58,6 +59,8 @@ namespace {
 
     final class WP_Post
     {
+        public string $post_type = 'peepso-group';
+
         public function __construct(public int $ID, public string $post_title, public string $post_content)
         {
         }
@@ -84,18 +87,11 @@ namespace {
         {
             global $wpdb;
             $GLOBALS['__ge']['sent'][] = $data;
-            $post = ['ID' => $this->id];
-            foreach ($data as $key => $value) {
-                if ($key === 'privacy') {
-                    if (!in_array('privacy', $GLOBALS['__ge']['lose'], true)) {
-                        $wpdb->query($wpdb->prepare("UPDATE {$wpdb->postmeta} SET meta_value = %s WHERE post_id = %d AND meta_key = 'peepso_group_privacy'", $value, $this->id));
-                    }
-                    continue;
-                }
-                $post[['name' => 'post_title', 'description' => 'post_content'][$key]] = $value;
+            if (array_keys($data) !== ['privacy']) {
+                throw new \LogicException('PeepSo stores everything but the privacy with the whole post');
             }
-            if (count($post) > 1) {
-                wp_update_post($post);
+            if (!in_array('privacy', $GLOBALS['__ge']['lose'], true)) {
+                $wpdb->query($wpdb->prepare("UPDATE {$wpdb->postmeta} SET meta_value = %s WHERE post_id = %d AND meta_key = 'peepso_group_privacy'", $data['privacy'], $this->id));
             }
         }
 
@@ -147,25 +143,15 @@ namespace {
         return $filter === null ? $value : $filter($value, $field);
     }
 
-    /** @param array<string, string|int> $post slashed, as WordPress expects it */
-    function wp_update_post(array $post): int
+    function current_time(string $type, bool $gmt = false): string
     {
-        global $wpdb;
-        $GLOBALS['__ge']['request'][] = $_POST;
-        if ($GLOBALS['__ge']['throw']) {
-            throw new \RuntimeException('a listener failed');
-        }
-        if (in_array('text', $GLOBALS['__ge']['lose'], true)) {
-            return 0;
-        }
-        foreach (['post_title', 'post_content'] as $field) {
-            if (isset($post[$field])) {
-                $stored = wp_unslash(sanitize_post_field($field, (string) $post[$field], (int) $post['ID'], 'db'));
-                $wpdb->query($wpdb->prepare("UPDATE {$wpdb->posts} SET {$field} = %s WHERE ID = %d", $stored, $post['ID']));
-            }
-        }
+        return $type === 'mysql' ? ($gmt ? '2026-01-02 08:00:00' : '2026-01-02 03:00:00') : throw new \LogicException($type);
+    }
 
-        return (int) $post['ID'];
+    function wp_after_insert_post(WP_Post $post, bool $update, ?WP_Post $before): void
+    {
+        do_action('wp_after_insert_post', $post->ID, $post, $update);
+        $GLOBALS['__ge']['before'] = $before?->post_title;
     }
 
     function get_post(int $id): ?WP_Post
@@ -189,6 +175,15 @@ namespace {
 
     function do_action(string $hook, mixed ...$args): void
     {
-        $GLOBALS['__ge']['actions'][] = [$hook, ...$args];
+        if (preg_match('/^(edit_post|save_post|wp_insert_post|wp_after_insert_post)/', $hook) !== 1) {
+            $GLOBALS['__ge']['actions'][] = [$hook, ...$args];
+
+            return;
+        }
+        $GLOBALS['__ge']['request'][] = $_POST;
+        $GLOBALS['__ge']['saved'][]   = [$hook, $args[0], $args[1]->post_title];
+        if ($GLOBALS['__ge']['throw']) {
+            throw new \RuntimeException('a listener failed');
+        }
     }
 }

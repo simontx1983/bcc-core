@@ -478,11 +478,13 @@ final class PeepSoGroupWriter
 
     /**
      * Serialize every membership write for one (user, group) pair: join(),
-     * leave(), all eight F-272 doors and the staff doors (setMemberRole, ban,
-     * liftBan) run their read AND write under this one key. peepso_group_members has no unique (user, group) index, so
+     * leave(), all eight F-272 doors, the staff doors (setMemberRole, ban,
+     * liftBan) and both ownership doors run their read AND write under this
+     * one key. peepso_group_members has no unique (user, group) index, so
      * without it a sweep auto-join racing a join request could leave TWO
      * rows for the pair (and getMembershipStatusOrFail reads one, LIMIT 1).
-     * Callers that take their own outer lock must use a DIFFERENT key.
+     * Callers that take their own outer lock must use a DIFFERENT key. A door
+     * that needs more than one lock: {@see withOwnerLock()} has the order.
      *
      * ⚠ Residual: PeepSo's own UI/AJAX doors write without this lock. BCC's
      * headless frontend does not use them.
@@ -853,25 +855,31 @@ final class PeepSoGroupWriter
      * the peepso-write-guard rule. The preconditions below are defense
      * in depth, not the policy.
      *
-     * Mirrors PeepSo's canonical owner-change sequence exactly
+     * Runs under the community's owner lock and both people's pair locks
+     * (order: {@see withOwnerLock()}), so nothing that was checked can change
+     * through another door before it is written.
+     *
+     * Mirrors PeepSo's canonical owner-change sequence
      * (peepso-groups/classes/api/groupuserajax.php, member_modify with
      * role=member_owner):
      *
-     *   1. Capture the current owner from the PeepSoGroup model.
-     *   2. Promote the receiver's EXISTING membership row to
-     *      member_owner via PeepSoGroupUser::member_modify (which also
-     *      refreshes the members-count post meta internally).
+     *   1. Read the current owner from both of PeepSo's books.
+     *   2. Promote the receiver's EXISTING membership row to member_owner.
+     *      Not with PeepSo's member_modify(): that writes whatever the row
+     *      says by then. promoteToOwner() names the state it expects.
      *   3. Switch the owner pointer: $group->update(['owner_id' => …])
      *      (post_author via PeepSo's post_data_map), then VERIFY the
      *      pointer moved by re-reading the group — PeepSoGroup::update()
      *      is void and swallows wp_update_post failure (step 3b below).
-     *   4. Demote the previous owner to member_manager.
+     *   4. Demote the previous owner's row to member_manager, only while it
+     *      still is the owner row, and refresh the member count.
      *   5. Fire `peepso_action_group_user_role_change_manager` (old
      *      owner) then `peepso_action_group_user_role_change_owner`
      *      (new owner) — same order as PeepSo's AJAX layer, so
      *      notification/activity subscribers behave identically.
      *
-     * Preconditions (all failures return false + Logger::error):
+     * Preconditions (all failures return false + Logger::error; a busy lock
+     * too, with a warning):
      *   - group exists (PeepSoGroup resolves the id)
      *   - $fromUserId IS the current owner (both the post_author-backed
      *     owner_id AND the gm_user_status='member_owner' row)
@@ -885,13 +893,17 @@ final class PeepSoGroupWriter
      * returns false with an error log describing the partial state —
      * PeepSo tolerates the intermediate shape (its own AJAX layer does
      * not check these writes at all) and a retry is safe.
+     *
+     * Known limit: the pointer write is wp_update_post(), which stores the
+     * whole post again. A change of the post's status made in wp-admin at
+     * that very moment takes no lock and can be overwritten.
      */
     public static function transferOwnership(int $groupId, int $fromUserId, int $toUserId): bool
     {
         if ($groupId <= 0 || $fromUserId <= 0 || $toUserId <= 0 || $fromUserId === $toUserId) {
             return false;
         }
-        if (!class_exists('PeepSoGroup') || !class_exists('PeepSoGroupUser')) {
+        if (!class_exists('PeepSoGroup') || !class_exists('PeepSoGroupUsers')) {
             \BCC\Core\Observability\DegradationMetrics::record('peepso_absence', 'group_writer_transfer');
             static $loggedOnce = false;
             if (!$loggedOnce) {
@@ -901,10 +913,35 @@ final class PeepSoGroupWriter
             return false;
         }
 
+        return self::withOwnerLock($groupId, static fn (): bool => self::withMemberLock(
+            $groupId,
+            min($fromUserId, $toUserId),
+            static fn (): bool => self::withMemberLock(
+                $groupId,
+                max($fromUserId, $toUserId),
+                static fn (): bool => self::transferOwnershipLocked($groupId, $fromUserId, $toUserId),
+                false
+            ),
+            false
+        ), false);
+    }
+
+    /** transferOwnership() under the owner lock and both pair locks. */
+    private static function transferOwnershipLocked(int $groupId, int $fromUserId, int $toUserId): bool
+    {
+        // Read past the object cache: this request may have loaded the group
+        // before it had to wait for the locks.
+        $owners = \BCC\Core\Repositories\PeepSoGroupRepository::ownersOrUnknown([$groupId]);
+        if ($owners === null) {
+            \BCC\Core\Log\Logger::error('[bcc-core] group transfer refused — the owner could not be read', [
+                'group_id' => $groupId,
+            ]);
+            return false;
+        }
+
         // Group must exist. PeepSoGroup's constructor resolves via
         // get_posts; a missing/foreign id leaves the id unresolved.
-        $group = new \PeepSoGroup($groupId);
-        if ((int) $group->get('id') !== $groupId) {
+        if (!class_exists('PeepSoGroup') || !isset($owners[$groupId]) || (int) (new \PeepSoGroup($groupId))->get('id') !== $groupId) {
             \BCC\Core\Log\Logger::error('[bcc-core] group transfer refused — group not found', [
                 'group_id' => $groupId,
             ]);
@@ -915,21 +952,21 @@ final class PeepSoGroupWriter
         // post_author-backed owner_id AND the membership-row role. A
         // mismatch means the caller is stale (or the two stores drifted)
         // — refuse rather than guess.
-        $currentOwnerId = (int) $group->get('owner_id');
+        $currentOwnerId = $owners[$groupId]['owner_id'];
         if ($currentOwnerId !== $fromUserId) {
             \BCC\Core\Log\Logger::error('[bcc-core] group transfer refused — from-user is not the owner', [
                 'group_id'      => $groupId,
                 'from_user_id'  => $fromUserId,
-                'current_owner' => $currentOwnerId,
+                'current_owner' => (int) $currentOwnerId,
             ]);
             return false;
         }
-        $fromStatus = \BCC\Core\Repositories\PeepSoGroupRepository::getMembershipStatus($fromUserId, $groupId);
+        $fromStatus = \BCC\Core\Repositories\PeepSoGroupRepository::getMembershipStatusOrFail($fromUserId, $groupId);
         if ($fromStatus !== 'member_owner') {
             \BCC\Core\Log\Logger::error('[bcc-core] group transfer refused — owner membership row missing', [
                 'group_id'     => $groupId,
                 'from_user_id' => $fromUserId,
-                'from_status'  => (string) $fromStatus,
+                'from_status'  => $fromStatus === false ? 'unreadable' : (string) $fromStatus,
             ]);
             return false;
         }
@@ -938,21 +975,20 @@ final class PeepSoGroupWriter
         // 'member%' — same ACTIVE convention as PeepSoGroupRepository).
         // pending_* / banned / block_invites / absent rows are refused;
         // we never insert a membership row here (§C2 single-graph).
-        $toStatus = \BCC\Core\Repositories\PeepSoGroupRepository::getMembershipStatus($toUserId, $groupId);
-        if ($toStatus === null || strpos($toStatus, 'member') !== 0 || $toStatus === 'member_owner') {
+        $toStatus = \BCC\Core\Repositories\PeepSoGroupRepository::getMembershipStatusOrFail($toUserId, $groupId);
+        if (!is_string($toStatus) || !str_starts_with($toStatus, 'member') || $toStatus === 'member_owner') {
             \BCC\Core\Log\Logger::error('[bcc-core] group transfer refused — receiver has no active membership', [
                 'group_id'   => $groupId,
                 'to_user_id' => $toUserId,
-                'to_status'  => (string) $toStatus,
+                'to_status'  => $toStatus === false ? 'unreadable' : (string) $toStatus,
             ]);
             return false;
         }
 
-        // Step 2 — promote the receiver's existing row to member_owner.
-        // member_modify returns FALSE on a wpdb UPDATE failure and also
-        // refreshes PeepSo's members-count post meta internally.
-        $receiver = new \PeepSoGroupUser($groupId, $toUserId);
-        if ($receiver->member_modify('member_owner') !== true) {
+        // Step 2 — promote the receiver's row, only while it still says what
+        // was read. PeepSo's own screens take no lock: a ban that landed there
+        // in between stays a ban, and nothing has been written yet.
+        if (\BCC\Core\Repositories\PeepSoGroupMembershipWriteRepository::promoteToOwner($toUserId, $groupId, $toStatus) !== 1) {
             \BCC\Core\Log\Logger::error('[bcc-core] group transfer failed — receiver promote did not apply', [
                 'group_id'   => $groupId,
                 'to_user_id' => $toUserId,
@@ -994,8 +1030,11 @@ final class PeepSoGroupWriter
         // loudly and return false; a retry re-runs the sequence safely
         // (the owner_id check above will then refuse, so the operator
         // sees the partial state instead of a silent success).
-        $oldOwner = new \PeepSoGroupUser($groupId, $fromUserId);
-        if ($oldOwner->member_modify('member_manager') !== true) {
+        // No row changed is fine: then it is no owner row any more, which is
+        // what this step is for.
+        $demoted = \BCC\Core\Repositories\PeepSoGroupMembershipWriteRepository::demoteOwner($fromUserId, $groupId);
+        self::refreshMemberCount($groupId);
+        if ($demoted === false) {
             \BCC\Core\Log\Logger::error('[bcc-core] group transfer PARTIAL — old-owner demote did not apply', [
                 'group_id'     => $groupId,
                 'from_user_id' => $fromUserId,
@@ -1023,6 +1062,10 @@ final class PeepSoGroupWriter
         if (!class_exists('PeepSoGroup')) {
             return 0;
         }
+        // wp_update_post() stores the whole post again, as this request knows
+        // it. Forget what was loaded before the owner lock was taken, or an
+        // edit that was saved meanwhile would be undone.
+        clean_post_cache($groupId);
         $group = new \PeepSoGroup($groupId);
 
         // ⚠ F-361 — the other PeepSo model write: `update()` maps
@@ -1063,10 +1106,41 @@ final class PeepSoGroupWriter
         return (int) (new \PeepSoGroup($groupId))->get('owner_id');
     }
 
-    /** The lock of one group's ownership; {@see appointOwner()} takes it before the pair lock. */
-    private static function ownerLockKey(int $groupId): string
+    /**
+     * One change at a time to the community itself: who owns it
+     * (transferOwnership(), appointOwner()), its name, description, privacy
+     * and cover (the staff doors). So what such a door read is still true
+     * when it writes.
+     *
+     * ⚠ THE ORDER, for every door that needs more than one lock:
+     *   1. this lock;
+     *   2. then the pair locks ({@see withMemberLock()}), lowest account
+     *      number first.
+     * Every other door takes one pair lock and no lock of this class after it.
+     * Never ask for this lock while holding a pair lock. bcc-trust takes its
+     * custody and request locks around a call to a door, never inside one. A
+     * listener that runs inside a door may take a lock of its own only if
+     * nothing is asked for while holding it (the rejoin-block map is one).
+     *
+     * PeepSo's own screens and wp-admin don't take it.
+     *
+     * @template T
+     * @param callable(): T $write
+     * @param T $onBusy
+     * @return T
+     */
+    private static function withOwnerLock(int $groupId, callable $write, mixed $onBusy): mixed
     {
-        return 'bcc_group_owner_' . $groupId;
+        $key = 'bcc_group_owner_' . $groupId;
+        if (!\BCC\Core\DB\AdvisoryLock::acquire($key, self::MEMBER_LOCK_WAIT_SECONDS)) {
+            \BCC\Core\Log\Logger::warning('[bcc-core] group write skipped — owner lock not acquired', ['group_id' => $groupId]);
+            return $onBusy;
+        }
+        try {
+            return $write();
+        } finally {
+            \BCC\Core\DB\AdvisoryLock::release($key);
+        }
     }
 
     /**
@@ -1112,20 +1186,12 @@ final class PeepSoGroupWriter
             return self::appointed(self::OUTCOME_REFUSED);
         }
 
-        $key = self::ownerLockKey($groupId);
-        if (!\BCC\Core\DB\AdvisoryLock::acquire($key, self::MEMBER_LOCK_WAIT_SECONDS)) {
-            return self::appointed(self::OUTCOME_UNAVAILABLE);
-        }
-        try {
-            return self::withMemberLock(
-                $groupId,
-                $userId,
-                static fn (): array => self::appointOwnerLocked($groupId, $userId),
-                self::appointed(self::OUTCOME_UNAVAILABLE)
-            );
-        } finally {
-            \BCC\Core\DB\AdvisoryLock::release($key);
-        }
+        return self::withOwnerLock($groupId, static fn (): array => self::withMemberLock(
+            $groupId,
+            $userId,
+            static fn (): array => self::appointOwnerLocked($groupId, $userId),
+            self::appointed(self::OUTCOME_UNAVAILABLE)
+        ), self::appointed(self::OUTCOME_UNAVAILABLE));
     }
 
     /**
@@ -1207,10 +1273,13 @@ final class PeepSoGroupWriter
     // ── Staff doors: edit a community, change a role, ban, lift a ban ───
     //
     // ⚠ NONE OF THESE CHECKS WHO IS ASKING. The caller must have checked for a
-    // site administrator (`manage_options`) first, and must have checked what
-    // these doors cannot see: that the community is an ordinary one (no Hall,
-    // holder group or delegator community), and that the person is not a site
-    // administrator or the actor.
+    // site administrator (`manage_options`) first, and that the person is not a
+    // site administrator or the actor.
+    //
+    // They work on ordinary, member-created communities only, and check that
+    // themselves: a community with a kind (a Hall, a holder group, a delegator
+    // community, a system group) is REFUSED, one whose kind can't be read is
+    // UNAVAILABLE.
     //
     // Every answer says what happened: `outcome`, and `reason` when nothing
     // was changed on purpose. "Nothing to change" is UNCHANGED, never DONE.
@@ -1231,6 +1300,8 @@ final class PeepSoGroupWriter
     public const REASON_BAD_VALUE = 'bad_value';
     /** There is no such community, or it is in the trash. */
     public const REASON_NO_GROUP = 'no_such_group';
+    /** A Hall, a holder group or another community with a kind of its own. */
+    public const REASON_NOT_ORDINARY = 'not_ordinary';
     /** The new privacy is more open than the current one. */
     public const REASON_PRIVACY_CANNOT_OPEN = 'privacy_cannot_open';
     /** The person owns the community, on either of PeepSo's books. */
@@ -1241,6 +1312,9 @@ final class PeepSoGroupWriter
     public const REASON_BANNED = 'is_banned';
     /** A member who may only read; a new role would lift that. */
     public const REASON_READ_ONLY = 'is_read_only';
+
+    /** The kind marker; an ordinary community has none. Same key as PeepSoGroupRepository::META_KIND. */
+    private const META_KIND = '_bcc_group_kind';
 
     /**
      * Change an ordinary community's name, description or privacy. Its address
@@ -1255,6 +1329,9 @@ final class PeepSoGroupWriter
      * PeepSo's rename and privacy notices are not sent: each writes a notice
      * to every member in one go.
      *
+     * Only the text itself and the "modified" time are written to the post,
+     * never the owner or the status, so a change of either stands.
+     *
      * @param array{name?: string, description?: string, privacy?: int} $changes
      * @return array{outcome: self::OUTCOME_*|self::UNCHANGED, reason: self::REASON_*|null, changed: list<'name'|'description'|'privacy'>}
      */
@@ -1265,11 +1342,11 @@ final class PeepSoGroupWriter
             return self::edited(self::OUTCOME_REFUSED, self::REASON_BAD_VALUE);
         }
 
-        return self::withEditLock($groupId, static fn (): array => self::updatePlainGroupLocked($groupId, $changes), self::edited(self::OUTCOME_UNAVAILABLE));
+        return self::withOwnerLock($groupId, static fn (): array => self::updatePlainGroupLocked($groupId, $changes), self::edited(self::OUTCOME_UNAVAILABLE));
     }
 
     /**
-     * updatePlainGroup() under the edit lock.
+     * updatePlainGroup() under the owner lock.
      *
      * @param array{name?: string, description?: string, privacy?: int} $changes
      * @return array{outcome: self::OUTCOME_*|self::UNCHANGED, reason: self::REASON_*|null, changed: list<'name'|'description'|'privacy'>}
@@ -1285,27 +1362,22 @@ final class PeepSoGroupWriter
             return self::edited(self::OUTCOME_UNAVAILABLE);
         }
 
-        // $data goes to PeepSo, slashed: it ends in wp_update_post(), which
-        // strips one level. $wanted is what WordPress will store for it, its
-        // own filters included, so the read-back compares like with like.
-        $data   = [];
+        // $wanted is what will be stored: the text after WordPress's own save
+        // filters, as wp_update_post() would store it.
         $wanted = [];
         if (isset($changes['name'])) {
-            $data['name']   = wp_slash($changes['name']);
-            $wanted['name'] = self::asStored('post_title', $data['name'], $groupId);
+            $wanted['name'] = self::asStored('post_title', $changes['name'], $groupId);
             if (trim($wanted['name']) === '') {
                 return self::edited(self::OUTCOME_REFUSED, self::REASON_BAD_VALUE);
             }
         }
         if (isset($changes['description'])) {
-            $data['description']   = wp_slash($changes['description']);
-            $wanted['description'] = self::asStored('post_content', $data['description'], $groupId);
+            $wanted['description'] = self::asStored('post_content', $changes['description'], $groupId);
         }
         if (isset($changes['privacy'])) {
             if ($changes['privacy'] < $before['privacy']) {
                 return self::edited(self::OUTCOME_REFUSED, self::REASON_PRIVACY_CANNOT_OPEN);
             }
-            $data['privacy']   = $changes['privacy'];
             $wanted['privacy'] = $changes['privacy'];
         }
 
@@ -1313,7 +1385,7 @@ final class PeepSoGroupWriter
         if ($todo === []) {
             return self::edited(self::UNCHANGED);
         }
-        $data = array_intersect_key($data, array_flip($todo));
+        $data = array_intersect_key($wanted, array_flip($todo));
 
         try {
             PeepSoAddPostGuard::pinOnly(
@@ -1328,8 +1400,13 @@ final class PeepSoGroupWriter
                     if ((int) $group->get('id') !== $groupId) {
                         return false;
                     }
-                    $group->update($data);
-                    return true; // update() hides failures; the read-back decides
+                    if (isset($data['privacy'])) {
+                        $group->update(['privacy' => $data['privacy']]);
+                    }
+                    if (isset($data['name']) || isset($data['description'])) {
+                        self::storeText($groupId, $data['name'] ?? null, $data['description'] ?? null);
+                    }
+                    return true; // no write here says that it failed; the read-back decides
                 }
             );
         } catch (\Throwable $error) {
@@ -1337,7 +1414,7 @@ final class PeepSoGroupWriter
         }
 
         $after   = self::storedGroup($groupId);
-        $changed = $after === null ? [] : array_keys(array_intersect_assoc(array_intersect_key($wanted, array_flip($todo)), $after));
+        $changed = $after === null ? [] : array_keys(array_intersect_assoc($data, $after));
         if ($changed !== $todo) {
             \BCC\Core\Log\Logger::error('[bcc-core] group edit could not be confirmed', [
                 'group_id' => $groupId,
@@ -1348,6 +1425,32 @@ final class PeepSoGroupWriter
         }
 
         return self::edited(self::OUTCOME_DONE, null, $changed);
+    }
+
+    /**
+     * Store the name and/or description (null = leave it), and nothing else of
+     * the post. wp_update_post() can't do that: it stores every field again as
+     * it read them. The announcements afterwards are those WordPress itself
+     * makes when it writes one field (wp_publish_post()); listeners need them,
+     * for example to find the new name in the search.
+     */
+    private static function storeText(int $groupId, ?string $name, ?string $description): void
+    {
+        $before  = get_post($groupId);
+        $written = \BCC\Core\Repositories\PeepSoGroupMembershipWriteRepository::updateGroupText($groupId, $name, $description);
+        clean_post_cache($groupId);
+        $post = get_post($groupId);
+        if ($written !== 1 || !$post instanceof \WP_Post) {
+            \BCC\Core\Log\Logger::error('[bcc-core] group text was not stored', ['group_id' => $groupId]);
+            return;
+        }
+
+        do_action('edit_post_' . $post->post_type, $groupId, $post);
+        do_action('edit_post', $groupId, $post);
+        do_action('save_post_' . $post->post_type, $groupId, $post, true);
+        do_action('save_post', $groupId, $post, true);
+        do_action('wp_insert_post', $groupId, $post, true);
+        wp_after_insert_post($post, true, $before);
     }
 
     /**
@@ -1365,7 +1468,7 @@ final class PeepSoGroupWriter
             return ['outcome' => self::OUTCOME_REFUSED, 'reason' => self::REASON_BAD_VALUE];
         }
 
-        return self::withEditLock($groupId, static function () use ($groupId): array {
+        return self::withOwnerLock($groupId, static function () use ($groupId): array {
             $stop = self::editStop($groupId);
             if ($stop !== null || !class_exists('PeepSoGroup')) {
                 return $stop ?? ['outcome' => self::OUTCOME_UNAVAILABLE, 'reason' => null];
@@ -1437,7 +1540,8 @@ final class PeepSoGroupWriter
     /**
      * Ban a member, a helper, or someone with an open request or invitation.
      * The row stays, as `banned`, and join(), leave(), requestJoin() and
-     * invite() respect it. Someone without a row can't be banned.
+     * invite() respect it. Someone without a row can't be banned; they can be
+     * as soon as they ask or join (again).
      *
      * @return array{outcome: self::OUTCOME_*|self::UNCHANGED, reason: self::REASON_*|null, from: string|null, to: string|null}
      *         as setMemberRole()
@@ -1475,17 +1579,19 @@ final class PeepSoGroupWriter
     /**
      * Lift a ban: the ban row is deleted. The person is NOT made a member
      * again (PeepSo's own unban does that); they join or ask like anyone else.
-     * UNCHANGED when there is no ban.
+     * UNCHANGED when there is no ban. A ban beside an owner's row is for a
+     * person to look at, so the owner is refused here too.
      *
      * @return array{outcome: self::OUTCOME_*|self::UNCHANGED, reason: self::REASON_*|null, from: string|null, to: string|null}
-     *         from = the state before; to is always null: no row is left
+     *         from = the state before; to is always null: no ban, membership or
+     *         request is left (a row that only blocks invitations stays)
      */
     public static function liftBan(int $userId, int $groupId): array
     {
         return self::withMemberLock($groupId, $userId, static function () use ($userId, $groupId): array {
-            [$stop, $from] = self::bannedPrecheck($userId, $groupId, 'lift ban');
+            [$stop, $from] = self::staffPrecheck($userId, $groupId, 'lift ban');
             if ($stop !== null) {
-                return self::moved($stop);
+                return $stop;
             }
             if ($from !== 'banned') {
                 return self::moved(self::UNCHANGED, null, $from);
@@ -1522,13 +1628,17 @@ final class PeepSoGroupWriter
     }
 
     /**
-     * bannedPrecheck(), and the person is not the owner on either book. Read
-     * from both, because a ban outranks an owner row in the status read.
+     * bannedPrecheck(), the community is an ordinary one, and the person is not
+     * the owner on either book. Read from both, because a ban outranks an owner
+     * row in the status read.
      *
      * @return array{0: array{outcome: self::OUTCOME_*|self::UNCHANGED, reason: self::REASON_*|null, from: string|null, to: string|null}|null, 1: string|null}
      */
     private static function staffPrecheck(int $userId, int $groupId, string $op): array
     {
+        if ($userId <= 0 || $groupId <= 0) {
+            return [self::moved(self::OUTCOME_REFUSED, self::REASON_BAD_VALUE), null];
+        }
         [$stop, $status] = self::bannedPrecheck($userId, $groupId, $op);
         if ($stop !== null) {
             return [self::moved($stop), null];
@@ -1539,6 +1649,10 @@ final class PeepSoGroupWriter
         }
         if (!isset($owners[$groupId])) {
             return [self::moved(self::OUTCOME_REFUSED, self::REASON_NO_GROUP), null];
+        }
+        $kind = self::kindStop($groupId);
+        if ($kind !== null) {
+            return [self::moved($kind['outcome'], $kind['reason']), null];
         }
         ['owner_id' => $pointer, 'living_rows' => $living, 'gone_rows' => $gone] = $owners[$groupId];
         if (in_array($userId, [$pointer, ...$living, ...$gone], true)) {
@@ -1568,7 +1682,25 @@ final class PeepSoGroupWriter
             return ['outcome' => self::OUTCOME_REFUSED, 'reason' => self::REASON_NO_GROUP];
         }
 
-        return null;
+        return self::kindStop($groupId);
+    }
+
+    /**
+     * Null for an ordinary community: one without a kind. Any other value
+     * stops, known here or not.
+     *
+     * @return array{outcome: self::OUTCOME_*, reason: self::REASON_*|null}|null
+     */
+    private static function kindStop(int $groupId): ?array
+    {
+        $kinds = \BCC\Core\Repositories\PostMetaRepository::valuesOrUnknown([$groupId], [self::META_KIND]);
+        if ($kinds === null) {
+            return ['outcome' => self::OUTCOME_UNAVAILABLE, 'reason' => null];
+        }
+
+        return array_filter($kinds[$groupId][self::META_KIND] ?? [], static fn (string $kind): bool => $kind !== '') === []
+            ? null
+            : ['outcome' => self::OUTCOME_REFUSED, 'reason' => self::REASON_NOT_ORDINARY];
     }
 
     /**
@@ -1589,10 +1721,10 @@ final class PeepSoGroupWriter
         return ['name' => $post->post_title, 'description' => $post->post_content, 'privacy' => $privacy];
     }
 
-    /** What wp_update_post() will store for this slashed text, its save filters included. */
-    private static function asStored(string $field, string $slashed, int $groupId): string
+    /** What wp_update_post() would store for this text. Its save filters expect slashes. */
+    private static function asStored(string $field, string $text, int $groupId): string
     {
-        return (string) wp_unslash(sanitize_post_field($field, $slashed, $groupId, 'db'));
+        return (string) wp_unslash(sanitize_post_field($field, wp_slash($text), $groupId, 'db'));
     }
 
     /**
@@ -1616,29 +1748,6 @@ final class PeepSoGroupWriter
     {
         if (class_exists('PeepSoGroupUsers')) {
             (new \PeepSoGroupUsers($groupId))->update_members_count();
-        }
-    }
-
-    /**
-     * One edit of a community at a time, so that the privacy that was read is
-     * still the current one at the write. PeepSo's own screens don't take it.
-     *
-     * @template T
-     * @param callable(): T $write
-     * @param T $onBusy
-     * @return T
-     */
-    private static function withEditLock(int $groupId, callable $write, mixed $onBusy): mixed
-    {
-        $key = 'bcc_group_edit_' . $groupId;
-        if (!\BCC\Core\DB\AdvisoryLock::acquire($key, self::MEMBER_LOCK_WAIT_SECONDS)) {
-            \BCC\Core\Log\Logger::warning('[bcc-core] group edit skipped — edit lock not acquired', ['group_id' => $groupId]);
-            return $onBusy;
-        }
-        try {
-            return $write();
-        } finally {
-            \BCC\Core\DB\AdvisoryLock::release($key);
         }
     }
 
