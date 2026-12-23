@@ -12,7 +12,7 @@ use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 
 /**
- * Halls, group members and albums: "there are none" and "the read did not
+ * Halls, groups by id, group members and albums: "there are none" and "the read did not
  * run" are two answers.
  *
  * Each `...OrUnknown()` read answers null for a read that did not run, and
@@ -24,6 +24,8 @@ use PHPUnit\Framework\TestCase;
 #[CoversMethod(PeepSoGroupRepository::class, 'listHallsOrUnknown')]
 #[CoversMethod(PeepSoGroupRepository::class, 'countHalls')]
 #[CoversMethod(PeepSoGroupRepository::class, 'countHallsOrUnknown')]
+#[CoversMethod(PeepSoGroupRepository::class, 'findManyByIds')]
+#[CoversMethod(PeepSoGroupRepository::class, 'findManyByIdsOrUnknown')]
 #[CoversMethod(PeepSoGroupRepository::class, 'listGroupMembers')]
 #[CoversMethod(PeepSoGroupRepository::class, 'listGroupMembersOrUnknown')]
 #[CoversMethod(PeepSoGroupRepository::class, 'countGroupMembers')]
@@ -79,6 +81,11 @@ final class ReadsThatReportAFailureTest extends TestCase
                 static fn () => PeepSoGroupRepository::countHallsOrUnknown(5, 'cos', PeepSoGroupRepository::HALL_KIND_CHAIN),
                 static fn () => PeepSoGroupRepository::countHalls(5, 'cos', PeepSoGroupRepository::HALL_KIND_CHAIN),
                 [(object) ['n' => '12']], 12, [(object) ['n' => '0']], 0,
+            ],
+            'groups by id' => [
+                static fn () => PeepSoGroupRepository::findManyByIdsOrUnknown([42, 43]),
+                static fn () => PeepSoGroupRepository::findManyByIds([42, 43]),
+                [$hall], [42 => $hall], [], [],
             ],
             'members' => [
                 static fn () => PeepSoGroupRepository::listGroupMembersOrUnknown(42, 40, 15),
@@ -176,6 +183,7 @@ final class ReadsThatReportAFailureTest extends TestCase
     {
         $this->wpdb->errorOnQuery = 'must not be reached';
 
+        self::assertSame([], PeepSoGroupRepository::findManyByIdsOrUnknown([]));
         self::assertSame([], PeepSoGroupRepository::listGroupMembersOrUnknown(0, 0, 20));
         self::assertSame([], PeepSoGroupRepository::listGroupMembersOrUnknown(42, 0, 0));
         self::assertSame(0, PeepSoGroupRepository::countGroupMembersOrUnknown(0));
