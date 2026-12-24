@@ -178,6 +178,15 @@ final class PeepSoPhotoWriter
             return ['ok' => false, 'reason' => 'invalid_upload'];
         }
 
+        // The member's default post audience; nothing for a community post.
+        // Read before the file is staged: if it cannot be read, nothing is
+        // written and no file is left behind. PeepSo copies the post's level
+        // onto the photo's own activity row.
+        $extra = DefaultPostAudience::extraFor($authorId, $groupId);
+        if ($extra === null) {
+            return ['ok' => false, 'reason' => 'persist_failed'];
+        }
+
         // ─── Stage in PeepSo's tmp dir ───────────────────────────────
         // PeepSo's save_images expects files in get_tmp_dir() under
         // a hash filename matching the convention upload_photo uses
@@ -250,7 +259,7 @@ final class PeepSoPhotoWriter
                 'files'     => [$hashName],
                 'module_id' => \PeepSoSharePhotos::MODULE_ID,
             ],
-            static function () use ($authorId, $caption, $tmpJpg, $isGif) {
+            static function () use ($authorId, $caption, $extra, $tmpJpg, $isGif) {
                 try {
                     // PeepSo's add_post may reject a strictly empty content
                     // string. Photo-only posts are a real social use case, so
@@ -263,7 +272,8 @@ final class PeepSoPhotoWriter
                     return \PeepSoActivity::get_instance()->add_post(
                         $authorId,
                         $authorId,
-                        $contentForPeepSo
+                        $contentForPeepSo,
+                        $extra
                     );
                 } catch (\Throwable $e) {
                     // add_post threw (not just returned false) — the staged
@@ -276,7 +286,8 @@ final class PeepSoPhotoWriter
                     }
                     throw $e;
                 }
-            }
+            },
+            $authorId
         );
 
         if ($postId === false || (int) $postId <= 0) {

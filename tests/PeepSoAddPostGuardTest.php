@@ -76,6 +76,7 @@ final class PeepSoAddPostGuardTest extends TestCase
         $GLOBALS['wpdb']        = new class {
             public string $prefix     = 'wp_';
             public string $postmeta   = 'wp_postmeta';
+            public string $usermeta   = 'wp_usermeta';
             // F-542 — the hijack path reads post_status through
             // PeepSoActivityRepository, which names the table the way the
             // other nine call sites do: $wpdb->posts.
@@ -360,7 +361,8 @@ final class PeepSoAddPostGuardTest extends TestCase
         PeepSoAddPostGuard::around(
             [PeepSoAddPostGuard::KEEP_PHOTOS],
             ['type' => 'photo', 'files' => ['abc.jpg'], 'module_id' => 4],
-            static fn () => \PeepSoActivity::get_instance()->add_post(self::AUTHOR, self::AUTHOR, 'x')
+            static fn () => \PeepSoActivity::get_instance()->add_post(self::AUTHOR, self::AUTHOR, 'x'),
+            self::AUTHOR
         );
 
         self::assertContains(
@@ -435,7 +437,8 @@ final class PeepSoAddPostGuardTest extends TestCase
         PeepSoAddPostGuard::around(
             [['PeepSoTags', 'after_save_post'], ['PeepSoPolls', 'after_add_post']],
             [],
-            static fn () => \PeepSoActivity::get_instance()->add_post(self::AUTHOR, self::AUTHOR, 'hello @someone')
+            static fn () => \PeepSoActivity::get_instance()->add_post(self::AUTHOR, self::AUTHOR, 'hello @someone'),
+            self::AUTHOR
         );
 
         self::assertNotContains('PeepSoTags::after_save_post', $this->ran());
@@ -624,7 +627,8 @@ final class PeepSoAddPostGuardTest extends TestCase
         PeepSoAddPostGuard::around(
             [PeepSoAddPostGuard::KEEP_PHOTOS],
             ['type' => 'photo', 'files' => ['abc.jpg'], 'module_id' => 4],
-            static fn () => \PeepSoActivity::get_instance()->add_post(self::AUTHOR, self::AUTHOR, 'x')
+            static fn () => \PeepSoActivity::get_instance()->add_post(self::AUTHOR, self::AUTHOR, 'x'),
+            self::AUTHOR
         );
 
         self::assertContains(
@@ -649,7 +653,8 @@ final class PeepSoAddPostGuardTest extends TestCase
         PeepSoAddPostGuard::around(
             [PeepSoAddPostGuard::KEEP_PHOTOS],
             ['type' => 'photo', 'files' => ['abc.jpg'], 'module_id' => 4],
-            static fn () => \PeepSoActivity::get_instance()->add_post(self::AUTHOR, self::AUTHOR, 'x')
+            static fn () => \PeepSoActivity::get_instance()->add_post(self::AUTHOR, self::AUTHOR, 'x'),
+            self::AUTHOR
         );
 
         $call = $GLOBALS['__bcc_apg']['add_post'][0] ?? [];
@@ -702,7 +707,8 @@ final class PeepSoAddPostGuardTest extends TestCase
                 [],
                 static function (): int {
                     throw new \RuntimeException('add_post blew up');
-                }
+                },
+                self::AUTHOR
             );
             self::fail('the exception should propagate');
         } catch (\RuntimeException $e) {

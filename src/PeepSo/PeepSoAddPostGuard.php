@@ -309,11 +309,32 @@ final class PeepSoAddPostGuard
      *                                                    merged over the
      *                                                    neutral pins
      * @param callable(): TResult               $write    the add_post call
+     * @param int                               $authorId whose post it is. PeepSo
+     *                                                    stores the level of a
+     *                                                    member's last own post
+     *                                                    under the key that
+     *                                                    holds their default
+     *                                                    post audience; that
+     *                                                    write is refused here,
+     *                                                    so posting never
+     *                                                    changes the setting.
      * @return TResult whatever $write returns
      */
-    public static function around(array $keep, array $intended, callable $write)
+    public static function around(array $keep, array $intended, callable $write, int $authorId)
     {
-        return self::aroundHooks([self::HOOK], $keep, $intended, $write);
+        // Any answer but null makes update_user_meta() write nothing. This
+        // member's key only; last in line, so nobody else's answer replaces it.
+        $keepSetting = static fn (mixed $answer, mixed $userId, mixed $key): mixed
+            => $key === DefaultPostAudience::META_KEY && is_numeric($userId) && (int) $userId === $authorId
+                ? true
+                : $answer;
+
+        add_filter('update_user_metadata', $keepSetting, PHP_INT_MAX, 3);
+        try {
+            return self::aroundHooks([self::HOOK], $keep, $intended, $write);
+        } finally {
+            remove_filter('update_user_metadata', $keepSetting, PHP_INT_MAX);
+        }
     }
 
     /**

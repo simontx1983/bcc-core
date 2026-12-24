@@ -104,6 +104,13 @@ final class PeepSoGifWriter
             return ['ok' => false, 'reason' => 'invalid_url'];
         }
 
+        // The member's default post audience; nothing for a community post.
+        // Read first: if it cannot be read, nothing is written.
+        $extra = DefaultPostAudience::extraFor($authorId, $groupId);
+        if ($extra === null) {
+            return ['ok' => false, 'reason' => 'persist_failed'];
+        }
+
         // ⚠⚠ F-361 — the write goes through the GUARD, never straight to
         // add_post. PeepSo's `peepso_activity_after_add_post` listeners read
         // request input and carry no authorization of their own, so the guard
@@ -135,8 +142,10 @@ final class PeepSoGifWriter
             static fn () => \PeepSoActivity::get_instance()->add_post(
                 $authorId,
                 $authorId,
-                trim($caption)
-            )
+                trim($caption),
+                $extra
+            ),
+            $authorId
         );
 
         if ($postId === false || (int) $postId <= 0) {
