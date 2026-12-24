@@ -29,6 +29,9 @@
  *   albums      => list<string>               albums the album listener made
  *   deleted     => list<int>                  post ids PeepSo deleted
  *   add_post    => list<array>                spy log of add_post() calls
+ *   profile[<uid>]   => int                    the member's profile level (default 10)
+ *   user_meta[<uid>] => array<string, string>  stored user-meta
+ *   user_meta_fails  => bool                   the user-meta read fails
  */
 
 declare(strict_types=1);
@@ -362,6 +365,15 @@ namespace {
                     'post'    => $_POST,
                 ];
 
+                // activity.php:232 and :260 - the level the post gets, and
+                // PeepSo storing it as "last used" after a member's own post
+                // (a photo post carries the photos module, so not there).
+                $level = $extra['act_access'] ?? $GLOBALS['__bcc_apg']['profile'][(int) $author] ?? 10;
+                $GLOBALS['__bcc_apg']['levels'][] = $level;
+                if ($owner === $author && ($_POST['type'] ?? '') !== 'photo') {
+                    update_user_meta($author, 'peepso_last_used_post_privacy', $level);
+                }
+
                 $postId = 4242;
                 __bcc_apg_fire('peepso_activity_after_add_post', $postId, 777);
 
@@ -570,6 +582,29 @@ namespace {
         }
     }
 
+    /**
+     * WordPress's own shape: `update_user_metadata` is asked first, and any
+     * answer but null means nothing is written.
+     */
+    if (!function_exists('update_user_meta')) {
+        function update_user_meta(int $userId, string $key, mixed $value): bool
+        {
+            $answer   = null;
+            $registry = $GLOBALS['wp_filter']['update_user_metadata'] ?? null;
+            foreach ($registry instanceof FakeWpHook ? $registry->callbacks : [] as $callbacks) {
+                foreach ($callbacks as $entry) {
+                    $answer = $entry['function'](...array_slice([$answer, $userId, $key, $value, ''], 0, $entry['accepted_args']));
+                }
+            }
+            if ($answer !== null) {
+                return (bool) $answer;
+            }
+            $GLOBALS['__bcc_apg']['user_meta'][$userId][$key] = (string) $value;
+
+            return true;
+        }
+    }
+
     // attachToGroup()'s writer drops the post's meta cache after a write.
     if (!\function_exists('wp_cache_delete')) {
         /** @param int|string $key */
@@ -586,6 +621,7 @@ namespace {
         $GLOBALS['wpdb'] = new class {
             public string $prefix = 'wp_';
             public string $postmeta = 'wp_postmeta';
+            public string $usermeta = 'wp_usermeta';
             public string $last_error = '';
             public int $insert_id = 0;
             /** @var list<object> */
@@ -604,12 +640,32 @@ namespace {
              * the post-meta stubs read, one value per key, so the DELETE of
              * the key's other rows has nothing left to do.
              *
+             * A user-meta read (UserMetaRepository) answers from the
+             * fixture: the asked members and keys only.
+             *
              * @param string $sql
+             * @return int|false
              */
-            public function query($sql): int
+            public function query($sql)
             {
                 $this->last_error  = '';
                 $this->last_result = [];
+                if (str_contains((string) $sql, 'FROM wp_usermeta')) {
+                    if ($GLOBALS['__bcc_apg']['user_meta_fails'] ?? false) {
+                        $this->last_error = 'user-meta read failed';
+
+                        return false;
+                    }
+                    foreach ($GLOBALS['__bcc_apg']['user_meta'] ?? [] as $userId => $byKey) {
+                        foreach ($byKey as $key => $value) {
+                            if (in_array($userId, $this->args, true) && in_array($key, $this->args, true)) {
+                                $this->last_result[] = (object) ['user_id' => (string) $userId, 'meta_key' => $key, 'meta_value' => $value];
+                            }
+                        }
+                    }
+
+                    return count($this->last_result);
+                }
                 if (str_starts_with(ltrim((string) $sql), 'INSERT INTO wp_postmeta')) {
                     [$postId, $key, $value] = $this->args;
                     $GLOBALS['__bcc_apg']['meta'][(int) $postId][(string) $key] = (string) $value;
@@ -657,6 +713,26 @@ namespace BCC\Core\PeepSo {
     if (!\function_exists('BCC\Core\PeepSo\remove_action')) {
         /** @param mixed $cb */
         function remove_action(string $hook, $cb, int $priority = 10): bool
+        {
+            \__bcc_apg_remove($hook, $cb, $priority);
+
+            return true;
+        }
+    }
+
+    if (!\function_exists('BCC\Core\PeepSo\add_filter')) {
+        /** @param mixed $cb */
+        function add_filter(string $hook, $cb, int $priority = 10, int $args = 1): bool
+        {
+            \__bcc_apg_add($hook, $cb, $priority, $args);
+
+            return true;
+        }
+    }
+
+    if (!\function_exists('BCC\Core\PeepSo\remove_filter')) {
+        /** @param mixed $cb */
+        function remove_filter(string $hook, $cb, int $priority = 10): bool
         {
             \__bcc_apg_remove($hook, $cb, $priority);
 
@@ -773,16 +849,6 @@ namespace BCC\Core\PeepSo {
         function sanitize_text_field($text): string
         {
             return (string) $text;
-        }
-    }
-
-    if (!\function_exists('BCC\Core\PeepSo\get_user_meta')) {
-        /** @return mixed */
-        function get_user_meta($userId, $key = '', $single = false)
-        {
-            unset($userId, $key, $single);
-
-            return '';
         }
     }
 

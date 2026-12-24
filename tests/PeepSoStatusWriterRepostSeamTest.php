@@ -137,8 +137,8 @@ final class PeepSoStatusWriterRepostSeamTest extends TestCase
 
         $extra = $this->extra();
         self::assertSame(self::ROOT, $extra['repost'] ?? null);
-        // ⚠ An INT: storedDefaultAudience() casts the stored meta before
-        // handing it over, so `act_access` is 40 and not '40'.
+        // ⚠ An INT: DefaultPostAudience hands over a level of the
+        // ladder, so `act_access` is 40 and not '40'.
         self::assertSame(40, $extra['act_access'] ?? null, 'the chosen audience was dropped');
     }
 }

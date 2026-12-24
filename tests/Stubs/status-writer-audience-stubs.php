@@ -1,6 +1,6 @@
 <?php
 /**
- * Stubs for PeepSoStatusWriterDefaultAudienceTest (F-291).
+ * Stubs for PeepSoStatusWriterRepostSeamTest (F-346).
  *
  * ⚠⚠ SUBPROCESS-ONLY. This declares `\PeepSoActivity`, a class that exists
  * for real whenever PeepSo is loaded; a declaration cannot be undone and the
@@ -13,10 +13,10 @@
  * back to the author's PROFILE level, so "did we pass it, and what" is the
  * whole behaviour under test.
  *
- * `get_user_meta` is shadowed inside `BCC\Core\PeepSo` rather than globally:
- * PHP resolves an unqualified call to the current namespace first, and a
- * global declaration would be the shared-WordPress-function trap this suite
- * warns about elsewhere.
+ * The functions below are shadowed inside `BCC\Core\PeepSo` rather than
+ * globally: PHP resolves an unqualified call to the current namespace first,
+ * and a global declaration would be the shared-WordPress-function trap this
+ * suite warns about elsewhere.
  *
  * Fixture ($GLOBALS['__bcc_swa']):
  *   meta[<uid>]  => mixed  stored peepso_last_used_post_privacy (omit = unset)
@@ -75,6 +75,7 @@ namespace {
         $GLOBALS['wpdb'] = new class {
             public string $prefix = 'wp_';
             public string $postmeta = 'wp_postmeta';
+            public string $usermeta = 'wp_usermeta';
             public string $last_error = '';
             public int $insert_id = 0;
             /** @var list<object> */
@@ -93,6 +94,17 @@ namespace {
             {
                 $this->last_error  = '';
                 $this->last_result = [];
+                if (str_contains((string) $sql, 'FROM wp_usermeta')) {
+                    foreach ($GLOBALS['__bcc_swa']['meta'] ?? [] as $userId => $value) {
+                        $this->last_result[] = (object) [
+                            'user_id'    => (string) $userId,
+                            'meta_key'   => 'peepso_last_used_post_privacy',
+                            'meta_value' => (string) $value,
+                        ];
+                    }
+
+                    return count($this->last_result);
+                }
                 if (str_starts_with(ltrim((string) $sql), 'INSERT INTO wp_postmeta')) {
                     $this->insert_id++;
 
@@ -122,18 +134,12 @@ namespace {
 }
 
 namespace BCC\Core\PeepSo {
-    if (!\function_exists('BCC\Core\PeepSo\get_user_meta')) {
-        /** @return mixed */
-        function get_user_meta($userId, $key = '', $single = false)
+    if (!\function_exists('BCC\Core\PeepSo\remove_filter')) {
+        function remove_filter(string $hook, mixed $cb, int $priority = 10): bool
         {
-            unset($single);
-            if ($key !== 'peepso_last_used_post_privacy') {
-                return '';
-            }
+            unset($hook, $cb, $priority);
 
-            // '' for an untouched account, exactly as WordPress answers for
-            // absent meta — which is the "member never chose" case.
-            return $GLOBALS['__bcc_swa']['meta'][(int) $userId] ?? '';
+            return true;
         }
     }
 

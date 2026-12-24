@@ -100,6 +100,7 @@ class ComposerStaticInitea7b703606a2e0006d221abf64e2ef6e
         'BCC\\Core\\Observability\\DegradationAlerter' => __DIR__ . '/../..' . '/src/Observability/DegradationAlerter.php',
         'BCC\\Core\\Observability\\DegradationMetrics' => __DIR__ . '/../..' . '/src/Observability/DegradationMetrics.php',
         'BCC\\Core\\Observability\\ReadModelLag' => __DIR__ . '/../..' . '/src/Observability/ReadModelLag.php',
+        'BCC\\Core\\PeepSo\\DefaultPostAudience' => __DIR__ . '/../..' . '/src/PeepSo/DefaultPostAudience.php',
         'BCC\\Core\\PeepSo\\OrphanedPostRepair' => __DIR__ . '/../..' . '/src/PeepSo/OrphanedPostRepair.php',
         'BCC\\Core\\PeepSo\\PeepSo' => __DIR__ . '/../..' . '/src/PeepSo/PeepSo.php',
         'BCC\\Core\\PeepSo\\PeepSoAddPostGuard' => __DIR__ . '/../..' . '/src/PeepSo/PeepSoAddPostGuard.php',

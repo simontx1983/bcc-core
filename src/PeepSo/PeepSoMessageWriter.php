@@ -153,7 +153,8 @@ final class PeepSoMessageWriter
                 $body,
                 '', // post_title — empty by convention (PeepSo uses post_content)
                 [$recipientId] // participants; create_new_conversation adds the creator
-            )
+            ),
+            $authorId
         );
 
         if (is_wp_error($result) || $result === false) {
@@ -213,7 +214,8 @@ final class PeepSoMessageWriter
         $result = PeepSoAddPostGuard::around(
             [],
             [],
-            static fn () => $model->add_to_conversation($authorId, $rootMsgId, $body)
+            static fn () => $model->add_to_conversation($authorId, $rootMsgId, $body),
+            $authorId
         );
 
         if ($result === false || !is_int($result)) {
