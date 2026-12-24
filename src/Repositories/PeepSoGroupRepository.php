@@ -174,7 +174,8 @@ final class PeepSoGroupRepository
      * before passing it — bcc-core does not depend on the chain registry.
      * Optionally filtered by name ({@see nameQueryClause()}) and by Hall
      * kind ({@see hallKindClause()}); countHalls() takes the same filters,
-     * so a page and its total agree.
+     * so a page and its total agree. Only published Halls that are not
+     * secret, as for the home Hall ({@see PeepSoGroupPrivacy::notSecretSql()}).
      *
      * A failed read answers [] here, the same as "no Halls". A caller that
      * tells people there are none uses {@see listHallsOrUnknown()}.
@@ -209,6 +210,7 @@ final class PeepSoGroupRepository
         $members = self::membersTable();
         [$nameSql, $nameArgs] = self::nameQueryClause($nameQuery, 'p.post_title');
         [$kindSql, $kindArgs] = self::hallKindClause($hallKind, 'p.ID');
+        $notSecret = PeepSoGroupPrivacy::notSecretSql('p.ID');
 
         // INNER JOIN on the hall-kind meta is the discriminator; a single
         // meta row per post keeps COUNT(gm.gm_id) accurate under GROUP BY.
@@ -228,6 +230,7 @@ final class PeepSoGroupRepository
              . " LEFT JOIN {$members} gm ON gm.gm_group_id = p.ID
                                         AND gm.gm_user_status LIKE %s
                  WHERE p.post_type = %s
+                   AND {$notSecret}
                    AND p.post_status = %s{$nameSql}{$kindSql}
                  GROUP BY p.ID
                  ORDER BY p.post_title ASC
@@ -2488,6 +2491,7 @@ final class PeepSoGroupRepository
         global $wpdb;
         [$nameSql, $nameArgs] = self::nameQueryClause($nameQuery, 'p.post_title');
         [$kindSql, $kindArgs] = self::hallKindClause($hallKind, 'p.ID');
+        $notSecret = PeepSoGroupPrivacy::notSecretSql('p.ID');
 
         $chainJoin = $chainId !== null
             ? " INNER JOIN {$wpdb->postmeta} pm_chain ON pm_chain.post_id = p.ID
@@ -2501,7 +2505,7 @@ final class PeepSoGroupRepository
                                                 AND pm_kind.meta_key = %s
                                                 AND pm_kind.meta_value = %s"
              . $chainJoin
-             . " WHERE p.post_type = %s AND p.post_status = %s{$nameSql}{$kindSql}";
+             . " WHERE p.post_type = %s AND {$notSecret} AND p.post_status = %s{$nameSql}{$kindSql}";
 
         $params = [self::META_KIND, self::KIND_HALL];
         if ($chainId !== null) {
