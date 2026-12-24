@@ -12,11 +12,8 @@ use PHPUnit\Framework\TestCase;
  * `$wpdb` double that renders each placeholder with its bound argument, so
  * the test reads the statement MySQL would receive.
  *
- * ⚠ `get_results` models the REAL contract, which is not the same as
- * `get_col`'s: it returns null only when the QUERY STRING is empty, and
- * the (post-flush, empty) `last_result` on a query ERROR. It never signals
- * an error by returning null. A double that pretended otherwise is exactly
- * how a dead failure check passed its own tests earlier in this work.
+ * `query()` models the REAL contract: false and an empty `last_result` on a
+ * query error, else the number of rows.
  */
 final class MembershipWpdb
 {
@@ -51,23 +48,23 @@ final class MembershipWpdb
         return (string) preg_replace('/\s+/', ' ', (string) $sql);
     }
 
-    /**
-     * @param string $sql
-     * @return list<object>
-     */
-    public function get_results($sql): array
+    /** @var list<object> */
+    public array $last_result = [];
+
+    public function query(string $sql): int|false
     {
-        $this->lastSql    = $sql;
-        $this->last_error = '';
+        $this->lastSql     = $sql;
+        $this->last_error  = '';
+        $this->last_result = [];
 
         if ($this->fail) {
             $this->last_error = 'WordPress database error: simulated failure';
 
-            // An errored query leaves last_result empty, so callers get [].
-            return [];
+            return false;
         }
+        $this->last_result = $this->rows;
 
-        return $this->rows;
+        return count($this->rows);
     }
 }
 
@@ -218,7 +215,7 @@ final class FindUserMembershipsStatusTest extends TestCase
         self::assertStringContainsString("gm_user_status LIKE 'member%'", $wpdb->lastSql);
         self::assertStringContainsString('gm_group_id IN (3,4)', $wpdb->lastSql);
         self::assertStringContainsString('gm_user_id = 7', $wpdb->lastSql);
-        self::assertStringContainsString('LIMIT 200', $wpdb->lastSql);
+        self::assertStringContainsString('LIMIT 4', $wpdb->lastSql);
     }
 
     public function testNoQueryForAnEmptyGroupListOrAnonymousViewer(): void

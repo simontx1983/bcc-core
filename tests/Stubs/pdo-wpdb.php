@@ -17,6 +17,9 @@ use PDO;
  *   (and was not) sent.
  * - `$failOn`: a statement matching this regex fails as a driver error
  *   would (false, `last_error` set) without reaching the engine.
+ * - `$refuse`: `query()` answers false before it starts, as wpdb does after
+ *   a lost connection: no error is set and `last_result` keeps the rows of
+ *   the query before.
  * - `$insertIdOverride`: report this `insert_id` after an INSERT instead of
  *   the engine's.
  * - `$beforeQuery`: called with each statement just before it runs (after
@@ -38,6 +41,7 @@ final class PdoWpdb
     /** @var list<string> */
     public array $log = [];
     public ?string $failOn = null;
+    public bool $refuse = false;
     public ?int $insertIdOverride = null;
     /** @var (\Closure(string): void)|null */
     public ?\Closure $beforeQuery = null;
@@ -74,9 +78,29 @@ final class PdoWpdb
         );
     }
 
+    /** @return list<object> [] after a failure, as wpdb answers */
+    public function get_results(string $sql): array
+    {
+        $this->query($sql);
+
+        return $this->last_result;
+    }
+
+    /** @return list<mixed> the first column, of the last query's rows for null; [] after a failure, as wpdb answers */
+    public function get_col(?string $sql = null): array
+    {
+        $rows = $sql === null ? $this->last_result : $this->get_results($sql);
+
+        return array_map(static fn (object $row): mixed => current(get_object_vars($row)), $rows);
+    }
+
     /** @return int|false */
     public function query(string $sql)
     {
+        if ($this->refuse) {
+            return false;
+        }
+
         $flat              = trim((string) preg_replace('/\s+/', ' ', $sql));
         $this->last_error  = '';
         $this->last_result = [];

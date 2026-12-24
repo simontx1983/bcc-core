@@ -44,10 +44,12 @@ final class MembershipStatusOrFailTest extends TestCase
                 return $sql;
             }
 
-            /** @return list<string> */
-            public function get_col(string $sql): array
+            /** @return list<string> for null: the last query's rows, as wpdb answers */
+            public function get_col(?string $sql = null): array
             {
-                return $this->col;
+                return $sql === null
+                    ? array_map(static fn (object $row): string => (string) $row->gm_user_status, $this->last_result)
+                    : $this->col;
             }
 
             /** @return int|false */

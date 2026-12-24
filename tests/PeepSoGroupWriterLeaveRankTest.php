@@ -49,6 +49,7 @@ final class PeepSoGroupWriterLeaveRankTest extends TestCase
             'stray member row first'    => [['member', 'member_owner']],
             'owner row first'           => [['member_owner', 'member']],
             'stray moderator row first' => [['member_moderator', 'member_owner']],
+            'ten member rows first'     => [[...array_fill(0, 10, 'member'), 'member_owner']],
         ];
     }
 
@@ -60,7 +61,20 @@ final class PeepSoGroupWriterLeaveRankTest extends TestCase
 
         self::assertFalse(PeepSoGroupWriter::leave(7, 42));
 
-        self::assertSame($rows, $GLOBALS['__bcc_lr_rows'], 'both rows kept: the owner row survives');
+        self::assertSame($rows, $GLOBALS['__bcc_lr_rows'], 'every row kept: the owner row survives');
+        self::assertSame([], $GLOBALS['__bcc_lr_leaves'], 'member_leave() never reached');
+        self::assertSame([], $GLOBALS['__bcc_lr_actions'], 'no leave hook');
+    }
+
+    /** Behind ten member rows a ban is still seen: leaving changes nothing and deletes no row. */
+    public function testLeaveKeepsABanBehindTenMemberRows(): void
+    {
+        $rows = [...array_fill(0, 10, 'member'), 'banned'];
+        $GLOBALS['__bcc_lr_rows'] = $rows;
+
+        self::assertTrue(PeepSoGroupWriter::leave(7, 42), 'a banned person is not a member');
+
+        self::assertSame($rows, $GLOBALS['__bcc_lr_rows'], 'the ban stays');
         self::assertSame([], $GLOBALS['__bcc_lr_leaves'], 'member_leave() never reached');
         self::assertSame([], $GLOBALS['__bcc_lr_actions'], 'no leave hook');
     }
