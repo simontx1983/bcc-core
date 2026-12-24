@@ -441,41 +441,6 @@ final class WalletIdentityService
         ];
     }
 
-    // ── Disconnect ──────────────────────────────────────────────────────
-
-    /**
-     * Unlink a wallet and fire the disconnected event.
-     *
-     * @param int    $userId        WordPress user ID.
-     * @param string $chainSlug     Chain slug.
-     * @param string $walletAddress Wallet address.
-     * @return bool True if the wallet was unlinked.
-     */
-    public static function unlinkWallet(
-        int $userId,
-        string $chainSlug,
-        string $walletAddress
-    ): bool {
-        $deleted = ServiceLocator::resolveWalletLinkWrite()->unlinkWallet(
-            $userId,
-            $chainSlug,
-            $walletAddress
-        );
-
-        if ($deleted) {
-            /**
-             * Fires after a wallet is disconnected.
-             *
-             * @param int    $userId WordPress user ID.
-             * @param string $chainSlug Chain slug.
-             * @param string $walletAddress Wallet address.
-             */
-            do_action('bcc_wallet_disconnected', $userId, $chainSlug, $walletAddress);
-        }
-
-        return $deleted;
-    }
-
     // ── Helpers ──────────────────────────────────────────────────────────
 
     /**
