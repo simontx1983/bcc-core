@@ -20,6 +20,7 @@
  *    who left it earlier and still have an account;
  *  - other members' comments and quotes. A mention of the member in them becomes "Deleted member"; a
  *    name or handle that somebody typed by hand stays, because nothing says whom it means;
+ *  - what was written in a page's name (post types of its own): it is the page's;
  *  - the member's communities and pages, without an owner, and the albums in them, also one this
  *    member made: PeepSo stores the community as its owner and does not say who typed its name;
  *  - the member's bare number where it says nothing by itself: `act_owner_id` and the automatic
@@ -64,6 +65,7 @@ final class PeepSoMemberEraser
     public const STEP_MESSAGES    = 'messages';
     public const STEP_NOTICES     = 'notices';
     public const STEP_POSTS       = 'posts';
+    public const STEP_ON_PROFILE  = 'on_profile';
     public const STEP_PHOTOS      = 'photos';
     public const STEP_MEMBERSHIPS = 'memberships';
     public const STEP_OWN_ROWS    = 'own_rows';
@@ -77,6 +79,7 @@ final class PeepSoMemberEraser
         self::STEP_MESSAGES,
         self::STEP_NOTICES,
         self::STEP_POSTS,
+        self::STEP_ON_PROFILE,
         self::STEP_PHOTOS,
         self::STEP_MEMBERSHIPS,
         self::STEP_OWN_ROWS,
@@ -116,6 +119,7 @@ final class PeepSoMemberEraser
             self::STEP_MESSAGES    => self::eraseMessages($userId),
             self::STEP_NOTICES     => self::eraseNotices($userId),
             self::STEP_POSTS       => self::erasePosts($userId),
+            self::STEP_ON_PROFILE  => self::erasePostsOnProfile($userId),
             self::STEP_PHOTOS      => self::erasePhotos($userId),
             self::STEP_MEMBERSHIPS => self::eraseMemberships($userId),
             self::STEP_MENTIONS    => self::replaceMentions($userId, $displayName),
@@ -314,6 +318,22 @@ final class PeepSoMemberEraser
         }
 
         return count($postIds) < self::POST_BATCH ? self::DONE : self::MORE;
+    }
+
+    /**
+     * What others wrote on this member's profile. It was written to the member, and nobody can open the
+     * profile any more. Comments under it stay, as they do under the member's own posts.
+     *
+     * @return self::DONE|self::MORE|self::FAILED
+     */
+    private static function erasePostsOnProfile(int $userId): string
+    {
+        $rows = PeepSoMemberErasureRepository::profilePostsOn($userId, self::POST_BATCH);
+        if ($rows === null || !self::deleteWithRows(array_column($rows, 'post_id'), $rows)) {
+            return self::FAILED;
+        }
+
+        return count($rows) < self::POST_BATCH ? self::DONE : self::MORE;
     }
 
     /**

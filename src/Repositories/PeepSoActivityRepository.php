@@ -1419,7 +1419,7 @@ final class PeepSoActivityRepository
               INNER JOIN {$wpdb->posts} p ON p.ID = a.act_external_id
               WHERE p.post_author    = %d
                 AND p.post_status    = 'publish'
-                AND p.post_date_gmt >= %s" . ' AND NOT ' . self::pageAffinitySql(),
+                AND p.post_date_gmt >= %s" . self::nonContributingExclusion(),
             $userId,
             $sinceMysql
         ));
@@ -1433,7 +1433,7 @@ final class PeepSoActivityRepository
             "SELECT COUNT(DISTINCT p.post_author) FROM {$table} a
               INNER JOIN {$wpdb->posts} p ON p.ID = a.act_external_id
               WHERE p.post_status    = 'publish'
-                AND p.post_date_gmt >= %s" . ' AND NOT ' . self::pageAffinitySql(),
+                AND p.post_date_gmt >= %s" . self::nonContributingExclusion(),
             $sinceMysql
         ));
 
@@ -1450,7 +1450,7 @@ final class PeepSoActivityRepository
                   FROM {$table} a
                   INNER JOIN {$wpdb->posts} p ON p.ID = a.act_external_id
                  WHERE p.post_status    = 'publish'
-                   AND p.post_date_gmt >= %s" . ' AND NOT ' . self::pageAffinitySql() . "
+                   AND p.post_date_gmt >= %s" . self::nonContributingExclusion() . "
                  GROUP BY p.post_author
                 HAVING cnt > %d
             ) AS ahead",
@@ -1479,9 +1479,14 @@ final class PeepSoActivityRepository
 
     /**
      * F-345: the SQL fragment that keeps non-contributing modules (review
-     * replies) out of the streak / contribution aggregates below. Built from
-     * FeedItemNormalizer::NON_CONTRIBUTING_MODULE_IDS; the ids are cast to
+     * replies, page posts, posts on another member's profile) out of the
+     * percentile above and the streak / contribution aggregates below. Built
+     * from FeedItemNormalizer::NON_CONTRIBUTING_MODULE_IDS; the ids are cast to
      * int, so inlining them is safe (no user input reaches this string).
+     *
+     * A comment has module 1 whatever it is under, so one under a profile post is
+     * left out by the kind of its parent. bcc-trust stores every reply on the post
+     * itself, so there is no deeper level to look at.
      */
     private static function nonContributingExclusion(): string
     {
@@ -1489,7 +1494,10 @@ final class PeepSoActivityRepository
         if ($ids === []) {
             return '';
         }
-        return ' AND a.act_module_id NOT IN (' . implode(',', $ids) . ') AND NOT ' . self::pageAffinitySql();
+        return ' AND a.act_module_id NOT IN (' . implode(',', $ids) . ')'
+            . ' AND (a.act_comment_module_id IS NULL OR a.act_comment_module_id <> '
+            . \BCC\Core\Feed\FeedItemNormalizer::PROFILE_POST_MODULE_ID . ')'
+            . ' AND NOT ' . self::pageAffinitySql();
     }
 
     /**
