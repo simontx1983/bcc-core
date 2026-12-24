@@ -134,6 +134,8 @@ final class NonOpenGroupIdsStrictTest extends TestCase
         parent::setUp();
         require_once __DIR__ . '/Stubs/object-cache-stubs.php';
         \BccTestPersistentCache::reset();
+        require_once __DIR__ . '/Stubs/throttle-logger-stub.php';
+        $GLOBALS['__thr'] = ['logged' => [], 'context' => []];
     }
 
     /** @param list<string> $next */
@@ -331,6 +333,78 @@ final class NonOpenGroupIdsStrictTest extends TestCase
         $this->installWpdb(array_map('strval', range(1, $limit + 1)));
 
         self::assertNull(PeepSoGroupRepository::getNonOpenGroupIdsStrict($limit));
+    }
+
+    /**
+     * Both reasons answer null, but only one of them passes by itself. The
+     * log tells them apart, once per reason, with counts and no group.
+     */
+    public function testTheLogTellsAFailedReadFromAListOverItsLimit(): void
+    {
+        $wpdb = $this->installWpdb([], true);
+        PeepSoGroupRepository::getNonOpenGroupIdsStrict(3);
+        PeepSoGroupRepository::getNonOpenGroupIdsStrict(3);
+        self::assertSame([['reason' => 'read_failed', 'limit' => 3]], $GLOBALS['__thr']['context']);
+
+        $wpdb->fail = false;
+        $wpdb->next = ['11', '12', '13', '14'];
+        PeepSoGroupRepository::getNonOpenGroupIdsStrict(3);
+        PeepSoGroupRepository::getNonOpenGroupIdsStrict(3);
+        self::assertSame(
+            [['reason' => 'read_failed', 'limit' => 3], ['reason' => 'over_limit', 'limit' => 3]],
+            $GLOBALS['__thr']['context']
+        );
+    }
+
+    /** What a new request starts with: nothing logged in it yet, the cache as it was. */
+    private function nextRequest(): void
+    {
+        (new \ReflectionProperty(PeepSoGroupRepository::class, 'nonOpenReported'))->setValue(null, []);
+    }
+
+    /** A list over its limit is never cached, so without the shared limit every request would log. */
+    public function testManyRequestsLogOnceAnHour(): void
+    {
+        $this->installWpdb(['11', '12', '13', '14']);
+        foreach (range(1, 3) as $request) {
+            self::assertNull(PeepSoGroupRepository::getNonOpenGroupIdsStrict(3));
+            $this->nextRequest();
+        }
+
+        self::assertCount(1, $GLOBALS['__thr']['logged']);
+        self::assertSame([3600], array_values(\BccTestPersistentCache::$addTtl));
+
+        // The other reason has a limit of its own, and the hour ends.
+        $this->installWpdb([], true);
+        PeepSoGroupRepository::getNonOpenGroupIdsStrict(3);
+        self::assertCount(2, $GLOBALS['__thr']['logged']);
+
+        \BccTestPersistentCache::$store = [];
+        $this->nextRequest();
+        PeepSoGroupRepository::getNonOpenGroupIdsStrict(3);
+        self::assertCount(3, $GLOBALS['__thr']['logged']);
+    }
+
+    /** A cache that takes no writes must not hide the warning; one request still logs once. */
+    public function testACacheThatRefusesTheWriteDoesNotHideTheWarning(): void
+    {
+        \BccTestPersistentCache::$refuseAdds = true;
+        $this->installWpdb(['11', '12', '13', '14']);
+        PeepSoGroupRepository::getNonOpenGroupIdsStrict(3);
+        PeepSoGroupRepository::getNonOpenGroupIdsStrict(3);
+        self::assertCount(1, $GLOBALS['__thr']['logged']);
+
+        $this->nextRequest();
+        PeepSoGroupRepository::getNonOpenGroupIdsStrict(3);
+        self::assertCount(2, $GLOBALS['__thr']['logged']);
+    }
+
+    public function testAnAnswerLogsNothing(): void
+    {
+        $this->installWpdb(['11', '12', '13']);
+
+        PeepSoGroupRepository::getNonOpenGroupIdsStrict(3);
+        self::assertSame([], $GLOBALS['__thr']['logged']);
     }
 
     public function testStrictRefusesANonPositiveLimit(): void

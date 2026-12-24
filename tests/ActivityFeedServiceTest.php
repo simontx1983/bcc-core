@@ -22,6 +22,8 @@ namespace BCC\Core\Feed\Tests {
     use BCC\Core\Feed\FeedItemNormalizer;
     use BCC\Core\Tests\Stubs\GroupStatusWpdb;
     use PHPUnit\Framework\Attributes\CoversClass;
+    use PHPUnit\Framework\Attributes\PreserveGlobalState;
+    use PHPUnit\Framework\Attributes\RunInSeparateProcess;
     use PHPUnit\Framework\TestCase;
     use ReflectionClass;
     use ReflectionMethod;
@@ -359,8 +361,12 @@ namespace BCC\Core\Feed\Tests {
             self::assertFalse(self::isVisibleGlobally(123));
         }
 
+        /** In its own process: the failed lookup writes a log line, and the logger is a stub here. */
+        #[RunInSeparateProcess]
+        #[PreserveGlobalState(false)]
         public function testAFailedNonOpenLookupHidesGroupPostsButNotOthers(): void
         {
+            require_once dirname(__DIR__) . '/tests/Stubs/throttle-logger-stub.php';
             // Cold cache + a failing query: the strict lookup returns null.
             \BccTestPersistentCache::reset();
             $prior = $GLOBALS['wpdb'] ?? null;

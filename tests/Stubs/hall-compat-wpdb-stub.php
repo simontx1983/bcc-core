@@ -116,12 +116,22 @@ namespace {
                 return ['5', '6'];
             }
 
-            /** @return string */
-            public function get_var(string $query): string
+            public string $last_error = '';
+
+            /** @var list<object> */
+            public array $last_result = [];
+
+            /** The trusted reads (listHalls, countHalls): rows land in last_result. */
+            public function query(string $query): int
             {
-                $this->queries[] = $query;
-                // countHalls COUNT(*).
-                return '7';
+                if (str_contains($query, 'COUNT(*) AS n')) {
+                    $this->queries[]   = $query;
+                    $this->last_result = [(object) ['n' => '7']];
+                } else {
+                    $this->last_result = $this->get_results($query);
+                }
+
+                return count($this->last_result);
             }
         }
     }

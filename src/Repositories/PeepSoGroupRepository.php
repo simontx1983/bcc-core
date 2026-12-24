@@ -2,6 +2,8 @@
 
 namespace BCC\Core\Repositories;
 
+use BCC\Core\Log\Logger;
+
 if (!defined('ABSPATH')) {
     exit;
 }
@@ -71,7 +73,11 @@ final class PeepSoGroupRepository
     private const NONOPEN_CACHE_KEY_LIST = 'non_open_group_ids';
     private const NONOPEN_CACHE_KEY_GEN  = 'non_open_gen';
     private const NONOPEN_CACHE_TTL      = 600; // 10 min
+    private const NONOPEN_REPORT_TTL     = 3600; // one log line per reason and hour
     private const NONOPEN_DEFAULT_LIMIT  = 500; // V1 scale: ~hundreds of groups
+
+    /** @var array<string, true> reasons already logged in this request */
+    private static array $nonOpenReported = [];
 
     private static function membersTable(): string
     {
@@ -168,6 +174,9 @@ final class PeepSoGroupRepository
      * kind ({@see hallKindClause()}); countHalls() takes the same filters,
      * so a page and its total agree.
      *
+     * A failed read answers [] here, the same as "no Halls". A caller that
+     * tells people there are none uses {@see listHallsOrUnknown()}.
+     *
      * @param self::HALL_KIND_*|null $hallKind
      * @return list<object{
      *   id: numeric-string,
@@ -177,6 +186,22 @@ final class PeepSoGroupRepository
      * }>
      */
     public static function listHalls(?int $chainId, int $offset, int $limit, string $nameQuery = '', ?string $hallKind = null): array
+    {
+        return self::listHallsOrUnknown($chainId, $offset, $limit, $nameQuery, $hallKind) ?? [];
+    }
+
+    /**
+     * {@see listHalls()}, with null when the read did not run.
+     *
+     * @param self::HALL_KIND_*|null $hallKind
+     * @return list<object{
+     *   id: numeric-string,
+     *   post_name: string,
+     *   post_title: string,
+     *   member_count: numeric-string
+     * }>|null
+     */
+    public static function listHallsOrUnknown(?int $chainId, int $offset, int $limit, string $nameQuery = '', ?string $hallKind = null): ?array
     {
         global $wpdb;
         $members = self::membersTable();
@@ -218,9 +243,8 @@ final class PeepSoGroupRepository
         $params[] = $limit;
         $params[] = $offset;
 
-        /** @var list<object{id: numeric-string, post_name: string, post_title: string, member_count: numeric-string}>|null $rows */
-        $rows = $wpdb->get_results($wpdb->prepare($sql, ...$params));
-        return $rows ?: [];
+        /** @var list<object{id: numeric-string, post_name: string, post_title: string, member_count: numeric-string}>|null */
+        return self::trustedRows((string) $wpdb->prepare($sql, ...$params));
     }
 
     /**
@@ -326,23 +350,43 @@ final class PeepSoGroupRepository
      * Callers are responsible for stripping tags + truncating before
      * surfacing to the wire.
      *
+     * A failed read answers [] here, the same as "no such groups". A caller
+     * that must tell them apart uses {@see findManyByIdsOrUnknown()}.
+     *
      * @param int[] $groupIds
      * @return array<int, object{id: numeric-string, post_name: string, post_title: string, post_content: string, member_count: numeric-string}>
      */
     public static function findManyByIds(array $groupIds): array
     {
+        return self::findManyByIdsOrUnknown($groupIds) ?? [];
+    }
+
+    /**
+     * {@see findManyByIds()}, with null when the read did not run. A group
+     * that is missing from the answer is then one that does not exist.
+     *
+     * @param int[] $groupIds At most 200 are answered.
+     * @return array<int, object{id: numeric-string, post_name: string, post_title: string, post_content: string, member_count: numeric-string}>|null
+     */
+    public static function findManyByIdsOrUnknown(array $groupIds): ?array
+    {
         if ($groupIds === []) {
             return [];
         }
 
-        global $wpdb;
         $sql = self::groupInfoSql($groupIds, false);
+        if ($sql === null) {
+            return null;
+        }
 
         /** @var list<object{id: numeric-string, post_name: string, post_title: string, post_content: string, member_count: numeric-string}>|null $rows */
-        $rows = $wpdb->get_results($sql);
+        $rows = self::trustedRows($sql);
+        if ($rows === null) {
+            return null;
+        }
 
         $map = [];
-        foreach ($rows ?: [] as $row) {
+        foreach ($rows as $row) {
             $map[(int) $row->id] = $row;
         }
         return $map;
@@ -1819,6 +1863,7 @@ final class PeepSoGroupRepository
         $prepared = $wpdb->prepare($sql, ...$params);
         $queryOk  = $wpdb->query($prepared);
         if ($queryOk === false || (string) $wpdb->last_error !== '') {
+            self::reportNoNonOpenList('read_failed', $limit);
             return null;
         }
 
@@ -1828,6 +1873,7 @@ final class PeepSoGroupRepository
         // The detector row came back, so rows were dropped. Refuse, and
         // cache nothing — an incomplete list must never be served again.
         if (count($rows) > $limit) {
+            self::reportNoNonOpenList('over_limit', $limit);
             return null;
         }
 
@@ -1844,6 +1890,37 @@ final class PeepSoGroupRepository
         }
 
         return $ids;
+    }
+
+    /**
+     * Say in the log WHY the deny list has no answer, once per reason and
+     * hour: a failed read passes by itself, a list over its limit stays
+     * until the limit is raised, and nothing is cached for it, so every
+     * request comes by here. No group is named.
+     *
+     * wp_cache_add() also answers false when the cache refuses the write.
+     * The key is then not there, and the line is written: a broken cache
+     * must not hide the warning.
+     *
+     * @param 'read_failed'|'over_limit' $reason
+     */
+    private static function reportNoNonOpenList(string $reason, int $limit): void
+    {
+        if (isset(self::$nonOpenReported[$reason])) {
+            return;
+        }
+        self::$nonOpenReported[$reason] = true;
+
+        $key = 'no_non_open_list_' . $reason;
+        if (!wp_cache_add($key, 1, self::NONOPEN_CACHE_GROUP, self::NONOPEN_REPORT_TTL)
+            && wp_cache_get($key, self::NONOPEN_CACHE_GROUP) !== false) {
+            return;
+        }
+
+        Logger::warning('[bcc-core] The list of groups that are not open has no answer; callers show less until it does.', [
+            'reason' => $reason,
+            'limit'  => $limit,
+        ]);
     }
 
     /**
@@ -2075,9 +2152,24 @@ final class PeepSoGroupRepository
      * it and format in PHP. `joined_at` stays for back-compat only
      * (bcc-trust switches in a paired PR; deploy order core-first).
      *
+     * A failed read answers [] here, the same as "no more members". A caller
+     * that pages through the list, or shows it, uses
+     * {@see listGroupMembersOrUnknown()}.
+     *
      * @return list<object{user_id: numeric-string, role: string, joined_at: string, gm_joined_utc: numeric-string}>
      */
     public static function listGroupMembers(int $groupId, int $offset, int $limit): array
+    {
+        return self::listGroupMembersOrUnknown($groupId, $offset, $limit) ?? [];
+    }
+
+    /**
+     * {@see listGroupMembers()}, with null when the read did not run. [] is
+     * then always the end of the list.
+     *
+     * @return list<object{user_id: numeric-string, role: string, joined_at: string, gm_joined_utc: numeric-string}>|null
+     */
+    public static function listGroupMembersOrUnknown(int $groupId, int $offset, int $limit): ?array
     {
         if ($groupId <= 0 || $limit <= 0) {
             return [];
@@ -2114,10 +2206,13 @@ final class PeepSoGroupRepository
         );
 
         /** @var list<object{user_id: numeric-string, role: string, joined_at: string, gm_joined_utc: numeric-string, role_rank: numeric-string}>|null $rows */
-        $rows = $wpdb->get_results($sql);
+        $rows = self::trustedRows((string) $sql);
+        if ($rows === null) {
+            return null;
+        }
 
         $out = [];
-        foreach ($rows ?: [] as $row) {
+        foreach ($rows as $row) {
             // Drop the synthetic role_rank from the wire shape — caller
             // doesn't need it; the stable contract is {user_id, role,
             // joined_at, gm_joined_utc} (prefer gm_joined_utc — see the
@@ -2145,8 +2240,17 @@ final class PeepSoGroupRepository
      * total. A direct COUNT(*) on the same `gm_user_status LIKE 'member%'`
      * filter is one PK-indexed read and stays consistent with
      * `listGroupMembers`.
+     *
+     * A failed read answers 0 here; {@see countGroupMembersOrUnknown()}
+     * reports it.
      */
     public static function countGroupMembers(int $groupId): int
+    {
+        return self::countGroupMembersOrUnknown($groupId) ?? 0;
+    }
+
+    /** {@see countGroupMembers()}, with null when the read did not run. */
+    public static function countGroupMembersOrUnknown(int $groupId): ?int
     {
         if ($groupId <= 0) {
             return 0;
@@ -2155,16 +2259,14 @@ final class PeepSoGroupRepository
         global $wpdb;
         $members = self::membersTable();
 
-        $sql = $wpdb->prepare(
-            "SELECT COUNT(*)
+        return self::trustedCount((string) $wpdb->prepare(
+            "SELECT COUNT(*) AS n
                FROM {$members}
               WHERE gm_group_id = %d
                 AND gm_user_status LIKE %s",
             $groupId,
             self::ACTIVE_MEMBER_STATUS
-        );
-
-        return (int) $wpdb->get_var($sql);
+        ));
     }
 
     /** PeepSo's two pending states (F-272): a join request, an invitation. */
@@ -2302,9 +2404,21 @@ final class PeepSoGroupRepository
      * filter via the `_bcc_chain_tag` numeric-chain-id post-meta, and the
      * same optional name and Hall-kind filters as listHalls().
      *
+     * A failed read answers 0 here; {@see countHallsOrUnknown()} reports it.
+     *
      * @param self::HALL_KIND_*|null $hallKind
      */
     public static function countHalls(?int $chainId, string $nameQuery = '', ?string $hallKind = null): int
+    {
+        return self::countHallsOrUnknown($chainId, $nameQuery, $hallKind) ?? 0;
+    }
+
+    /**
+     * {@see countHalls()}, with null when the read did not run.
+     *
+     * @param self::HALL_KIND_*|null $hallKind
+     */
+    public static function countHallsOrUnknown(?int $chainId, string $nameQuery = '', ?string $hallKind = null): ?int
     {
         global $wpdb;
         [$nameSql, $nameArgs] = self::nameQueryClause($nameQuery, 'p.post_title');
@@ -2316,7 +2430,7 @@ final class PeepSoGroupRepository
                                                      AND pm_chain.meta_value = %d"
             : '';
 
-        $sql = "SELECT COUNT(*)
+        $sql = "SELECT COUNT(*) AS n
                   FROM {$wpdb->posts} p
             INNER JOIN {$wpdb->postmeta} pm_kind ON pm_kind.post_id = p.ID
                                                 AND pm_kind.meta_key = %s
@@ -2333,7 +2447,18 @@ final class PeepSoGroupRepository
         $params[] = self::POST_STATUS;
         array_push($params, ...$nameArgs, ...$kindArgs);
 
-        return (int) $wpdb->get_var($wpdb->prepare($sql, ...$params));
+        return self::trustedCount((string) $wpdb->prepare($sql, ...$params));
+    }
+
+    /**
+     * The `n` of a `SELECT COUNT(*) AS n`, or null when the read did not run.
+     * A count always yields one row, so a missing row is a failure, not 0.
+     */
+    private static function trustedCount(string $sql): ?int
+    {
+        $rows = self::trustedRows($sql);
+
+        return isset($rows[0]->n) ? (int) $rows[0]->n : null;
     }
 
     // -----------------------------------------------------------------

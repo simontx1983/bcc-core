@@ -44,21 +44,21 @@ final class HallKindFilterTest extends TestCase
                 return $sql;
             }
 
+            public string $last_error = '';
+            /** @var list<object> */
+            public array $last_result = [];
+
+            /** No Halls; a count is one row with 0. */
+            public function query(string $sql): int
+            {
+                $this->last_result = str_contains($sql, 'COUNT(*) AS n') ? [(object) ['n' => '0']] : [];
+                return count($this->last_result);
+            }
+
             /** WordPress's wpdb::esc_like(). */
             public function esc_like(string $text): string
             {
                 return addcslashes($text, '_%\\');
-            }
-
-            /** @return list<object> */
-            public function get_results(string $sql): array
-            {
-                return [];
-            }
-
-            public function get_var(string $sql): string
-            {
-                return '0';
             }
         };
         $GLOBALS['wpdb'] = $this->wpdb;
