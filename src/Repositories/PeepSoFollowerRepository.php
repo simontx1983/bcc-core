@@ -115,7 +115,7 @@ final class PeepSoFollowerRepository
     }
 
     /**
-     * Clean and cap a caller-supplied friend list: positive ints only,
+     * Clean and cap a caller-supplied id list: positive ints only,
      * de-duplicated, and emptied entirely if it exceeds the cap.
      *
      * @param list<int>|null $friendIds
@@ -425,14 +425,28 @@ final class PeepSoFollowerRepository
      * since {@see getSecondDegreeCandidates}'s `array<int,int>` contract
      * may have callers beyond this codebase's current grep.
      *
+     * @param list<int>|null $throughIds Count only connections made THROUGH these followees of the
+     *                                      viewer; null = through any of them. Everybody else is out
+     *                                      before anything is computed: out of `count`, of `sample_ids`,
+     *                                      and of the candidates and their order under `$limit`. []
+     *                                      answers []. Capped at {@see self::VIEWER_FRIEND_IDS_MAX};
+     *                                      over the cap the list is emptied, never truncated.
+     *                                      ⚠ A list of who counts, not of who does not: a followee the
+     *                                      caller knows nothing about (a follow made a moment ago, one
+     *                                      beyond the caller's own cap) is not counted.
      * @return array<int, array{count: int, sample_ids: list<int>}>
      */
     public static function getSecondDegreeCandidatesWithSamples(
         int $viewerId,
         int $limit = 200,
-        int $followCap = 200
+        int $followCap = 200,
+        ?array $throughIds = null
     ): array {
         if ($viewerId <= 0 || $limit <= 0) {
+            return [];
+        }
+        $through = $throughIds === null ? [] : self::cleanFriendIds($throughIds);
+        if ($throughIds !== null && $through === []) {
             return [];
         }
         if ($limit > 500) {
@@ -449,6 +463,10 @@ final class PeepSoFollowerRepository
         // the contributing active-side user ids (freshest edges first,
         // matching the count query's own ORDER BY) so the caller can take
         // a small prefix as the "sample" without a second round-trip.
+        // `$throughIds` narrows a1, so everything computed from it follows.
+        $throughSql = $through === []
+            ? ''
+            : ' AND uf_passive_user_id IN (' . implode(',', array_fill(0, count($through), '%d')) . ')';
         $sql = $wpdb->prepare(
             "SELECT a2.uf_passive_user_id AS candidate_id,
                     COUNT(DISTINCT a2.uf_active_user_id) AS mutual_count,
@@ -457,7 +475,7 @@ final class PeepSoFollowerRepository
                        SELECT uf_passive_user_id
                          FROM {$table}
                         WHERE uf_active_user_id = %d
-                          AND uf_follow = 1
+                          AND uf_follow = 1{$throughSql}
                         ORDER BY uf_id DESC
                         LIMIT %d
                     ) AS a1
@@ -468,10 +486,7 @@ final class PeepSoFollowerRepository
               GROUP BY a2.uf_passive_user_id
               ORDER BY MAX(a2.uf_id) DESC
               LIMIT %d",
-            $viewerId,
-            $followCap,
-            $viewerId,
-            $limit
+            ...array_merge([$viewerId], $through, [$followCap, $viewerId, $limit])
         );
 
         /** @var list<array{candidate_id: string, mutual_count: string, sample_ids: string|null}>|null $rows */
