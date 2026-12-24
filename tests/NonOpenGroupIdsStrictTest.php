@@ -372,7 +372,7 @@ final class NonOpenGroupIdsStrictTest extends TestCase
         }
 
         self::assertCount(1, $GLOBALS['__thr']['logged']);
-        self::assertSame([3600], array_values(\BccTestPersistentCache::$addTtl));
+        self::assertSame([3600], array_values(array_filter(\BccTestPersistentCache::$addTtl)), 'the list\'s own number has no lifetime');
 
         // The other reason has a limit of its own, and the hour ends.
         $this->installWpdb([], true);

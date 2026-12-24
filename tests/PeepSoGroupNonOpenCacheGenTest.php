@@ -38,6 +38,8 @@ use ReflectionMethod;
 #[PreserveGlobalState(false)]
 final class PeepSoGroupNonOpenCacheGenTest extends TestCase
 {
+    private const NUMBER = 1_000_000_000_000_006;
+
     protected function setUp(): void
     {
         parent::setUp();
@@ -72,34 +74,44 @@ final class PeepSoGroupNonOpenCacheGenTest extends TestCase
 
     public function testCacheKeySurvivesStringRoundTrip(): void
     {
-        wp_cache_set(self::genKeyName(), 6, self::cacheGroupName());
-        // Cross-process view: the stub returns '6' (string).
-        self::assertSame('6', wp_cache_get(self::genKeyName(), self::cacheGroupName()));
-        self::assertStringEndsWith(':6', self::nonOpenCacheKey(50));
+        wp_cache_set(self::genKeyName(), self::NUMBER, self::cacheGroupName());
+        // Cross-process view: the stub returns a string.
+        self::assertSame((string) self::NUMBER, wp_cache_get(self::genKeyName(), self::cacheGroupName()));
+        self::assertStringEndsWith(':' . self::NUMBER, self::nonOpenCacheKey(50));
     }
 
     public function testCacheKeyReadDoesNotResetGeneration(): void
     {
-        wp_cache_set(self::genKeyName(), 4, self::cacheGroupName());
-        self::assertStringEndsWith(':4', self::nonOpenCacheKey(50));
-        // The old is_int guard reset the counter to 0 on first read.
-        self::assertStringEndsWith(':4', self::nonOpenCacheKey(50));
-        self::assertSame(4, (int) \BccTestPersistentCache::raw(self::genKeyName(), self::cacheGroupName()));
+        wp_cache_set(self::genKeyName(), self::NUMBER, self::cacheGroupName());
+        self::nonOpenCacheKey(50);
+        self::assertStringEndsWith(':' . self::NUMBER, self::nonOpenCacheKey(50));
+        self::assertSame(self::NUMBER, \BccTestPersistentCache::raw(self::genKeyName(), self::cacheGroupName()));
     }
 
-    public function testBustIncrementsInsteadOfReinitializing(): void
+    /** A stored number the clock has not reached yet: the bust goes on from it, also when it reads back as a string. */
+    public function testBustGoesOnFromAHigherStoredNumber(): void
     {
-        wp_cache_set(self::genKeyName(), 9, self::cacheGroupName());
-        // Old bug: is_int(wp_cache_get(...)) failed on '9', the bust
-        // re-initialized to 0, then incremented — landing on 1 and
-        // erasing all prior generations. Must land on 10.
+        $ahead = self::NUMBER * 9;
+        wp_cache_set(self::genKeyName(), $ahead, self::cacheGroupName());
         PeepSoGroupRepository::bustNonOpenGroupIdsCache();
-        self::assertStringEndsWith(':10', self::nonOpenCacheKey(50));
+        self::assertStringEndsWith(':' . ($ahead + 1), self::nonOpenCacheKey(50));
     }
 
-    public function testBustOnColdCacheInitializesThenIncrements(): void
+    public function testBustOnColdCacheStoresAClockNumber(): void
     {
         PeepSoGroupRepository::bustNonOpenGroupIdsCache();
-        self::assertStringEndsWith(':1', self::nonOpenCacheKey(50));
+        $stored = (int) \BccTestPersistentCache::raw(self::genKeyName(), self::cacheGroupName());
+        self::assertEqualsWithDelta(time(), $stored / 1_000_000, 60);
+        self::assertStringEndsWith(':' . $stored, self::nonOpenCacheKey(50));
+    }
+
+    /** A cache that keeps nothing: every read gets a number of its own, so no list is found under it. */
+    public function testACacheThatRefusesTheNumberGivesNoSharedKey(): void
+    {
+        \BccTestPersistentCache::$refuseAdds = true;
+        $first = self::nonOpenCacheKey(50);
+        usleep(10);
+        self::assertNotSame($first, self::nonOpenCacheKey(50));
+        self::assertStringEndsNotWith(':0', $first);
     }
 }

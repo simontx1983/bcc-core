@@ -73,6 +73,8 @@ final class PeepSoGroupRepository
     private const NONOPEN_CACHE_KEY_LIST = 'non_open_group_ids';
     private const NONOPEN_CACHE_KEY_GEN  = 'non_open_gen';
     private const NONOPEN_CACHE_TTL      = 600; // 10 min
+    /** 1e15 microseconds (2001). A lower number was not taken from the clock; see bustNonOpenGroupIdsCache(). */
+    private const NONOPEN_GEN_FLOOR      = 1_000_000_000_000_000;
     private const NONOPEN_REPORT_TTL     = 3600; // one log line per reason and hour
     private const NONOPEN_DEFAULT_LIMIT  = 500; // V1 scale: ~hundreds of groups
 
@@ -1937,21 +1939,46 @@ final class PeepSoGroupRepository
      * (`transition_post_status`). Public
      * because the hook callbacks register against this class
      * statically — no service-locator wiring needed for cache busts.
+     *
+     * The number in the list's key is always new: the clock in microseconds,
+     * or the stored number + 1 while the clock is behind it (it was set
+     * back). The forced read goes past the copy this request may hold. Not
+     * wp_cache_incr: some drop-ins add to that copy, not to the stored
+     * number. bcc-trust's Core\Support\CacheGeneration follows the same rule.
      */
     public static function bustNonOpenGroupIdsCache(): void
     {
         self::$publishedMemo = [];
 
-        // wp_cache_incr returns false when the key is uninitialized;
-        // initialize-then-incr avoids the no-op on cold caches.
-        // Missing-key check is `=== false` (NOT is_int): persistent
-        // backends return ints as numeric strings cross-process, and a
-        // strict is_int check re-initialized the counter to 0 on every
-        // bust — erasing all prior increments instead of adding one.
-        if (wp_cache_get(self::NONOPEN_CACHE_KEY_GEN, self::NONOPEN_CACHE_GROUP) === false) {
-            wp_cache_set(self::NONOPEN_CACHE_KEY_GEN, 0, self::NONOPEN_CACHE_GROUP);
+        $stored = (int) wp_cache_get(self::NONOPEN_CACHE_KEY_GEN, self::NONOPEN_CACHE_GROUP, true);
+        wp_cache_set(self::NONOPEN_CACHE_KEY_GEN, max(self::clockNumber(), $stored + 1), self::NONOPEN_CACHE_GROUP);
+    }
+
+    /**
+     * The number the list is keyed on now. A missing one, and one that was
+     * not taken from the clock, is replaced here. If the cache keeps nothing,
+     * the caller gets a number no list is stored under, so it reads the
+     * database.
+     */
+    private static function nonOpenGeneration(): int
+    {
+        // (int): persistent backends return ints as numeric strings.
+        $stored = wp_cache_get(self::NONOPEN_CACHE_KEY_GEN, self::NONOPEN_CACHE_GROUP);
+        if ((int) $stored < self::NONOPEN_GEN_FLOOR) {
+            if ($stored === false) {
+                wp_cache_add(self::NONOPEN_CACHE_KEY_GEN, self::clockNumber(), self::NONOPEN_CACHE_GROUP);
+            } else {
+                wp_cache_set(self::NONOPEN_CACHE_KEY_GEN, self::clockNumber(), self::NONOPEN_CACHE_GROUP);
+            }
+            $stored = wp_cache_get(self::NONOPEN_CACHE_KEY_GEN, self::NONOPEN_CACHE_GROUP);
         }
-        wp_cache_incr(self::NONOPEN_CACHE_KEY_GEN, 1, self::NONOPEN_CACHE_GROUP);
+
+        return (int) $stored < self::NONOPEN_GEN_FLOOR ? self::clockNumber() : (int) $stored;
+    }
+
+    private static function clockNumber(): int
+    {
+        return (int) floor(microtime(true) * 1_000_000);
     }
 
     /**
@@ -1979,22 +2006,10 @@ final class PeepSoGroupRepository
 
     private static function nonOpenCacheKey(int $limit): string
     {
-        $gen = wp_cache_get(self::NONOPEN_CACHE_KEY_GEN, self::NONOPEN_CACHE_GROUP);
-        if (is_numeric($gen)) {
-            // Tolerant read (NOT is_int): persistent backends return
-            // ints as numeric strings cross-process; a strict is_int
-            // reset the generation to 0 on every read and neutralized
-            // bustNonOpenGroupIdsCache(). See
-            // HiddenActivityRepository::getGeneration (bcc-trust).
-            $gen = (int) $gen;
-        } else {
-            $gen = 0;
-            wp_cache_set(self::NONOPEN_CACHE_KEY_GEN, $gen, self::NONOPEN_CACHE_GROUP);
-        }
         // Encode `$limit` into the cache key so callers asking for
         // different bounds don't trample each other (only the default
         // limit is in production paths today; future callers stay safe).
-        return self::NONOPEN_CACHE_KEY_LIST . ':' . $limit . ':' . $gen;
+        return self::NONOPEN_CACHE_KEY_LIST . ':' . $limit . ':' . self::nonOpenGeneration();
     }
 
     /**

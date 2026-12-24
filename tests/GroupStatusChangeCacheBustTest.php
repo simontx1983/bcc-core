@@ -79,7 +79,7 @@ final class GroupStatusChangeCacheBustTest extends TestCase
         PeepSoGroupRepository::bustOnGroupStatusChange($new, $old, self::post('peepso-group'));
 
         self::assertNotSame($before, self::generation(), 'the deny list generation moved');
-        self::assertSame((int) $before + 1, (int) self::generation(), 'by exactly one');
+        self::assertGreaterThan((int) $before, (int) self::generation(), 'and only goes up');
         self::assertArrayNotHasKey($this->trendingKey, $GLOBALS['__pt']['transients'], 'the trending ranking is dropped');
     }
 
