@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace BCC\Core\Tests;
 
+use BCC\Core\Feed\FeedItemNormalizer;
 use BCC\Core\PeepSo\PeepSoMemberEraser as Eraser;
 use BCC\Core\Repositories\PeepSoMemberErasureRepository as Repo;
 use BCC\Core\Repositories\PeepSoMessageRepository;
@@ -177,6 +178,7 @@ final class PeepSoMemberEraserTest extends TestCase
         $this->message(100, 0, 0, 'erased');
         $this->post(200, 0, 'nobody');
         $this->activity(1, 0, 200);
+        $this->activity(2, 0, 200, ['act_module_id' => 209]);
         $this->thread(100, [0, self::OTHER]);
         $this->add('posts', ['ID' => 300, 'post_type' => 'peepso-page', 'post_author' => 0]);
         $this->add('peepso_page_members', ['pm_page_id' => 300, 'pm_user_id' => 0]);
@@ -190,6 +192,7 @@ final class PeepSoMemberEraserTest extends TestCase
         self::assertSame(0, Repo::hidePosts([200], 0));
         self::assertSame([], Repo::activitiesOf([200], 0));
         self::assertSame([], Repo::plainRepostsOf([0], 9));
+        self::assertSame([], Repo::profilePostsOn(0, 9));
         self::assertSame([], Repo::threadsOf(0, 9));
         self::assertSame([], Repo::threadsWithSomeoneLeft([0]));
         self::assertSame([], Repo::threadPostIds(0, 9));
@@ -291,6 +294,92 @@ final class PeepSoMemberEraserTest extends TestCase
         self::assertSame(Eraser::DONE, Eraser::run(Eraser::STEP_POSTS, self::MEMBER));
 
         self::assertSame([], $this->rows('posts', 'post_author = ' . self::MEMBER . " AND post_type IN ('peepso-post', 'peepso-comment')"));
+    }
+
+    // ── Posts on a profile ───────────────────────────────────────────────
+
+    /** On these rows, and only on these, the owner column says whose profile the post is on. */
+    public function testWhatOthersWroteOnTheMembersProfileGoesAndNothingElseOfThem(): void
+    {
+        $this->post(200, self::OTHER, 'on this profile');
+        $this->activity(20, self::MEMBER, 200, ['act_module_id' => 209]);
+        $this->add('postmeta', ['post_id' => 200, 'meta_key' => 'k', 'meta_value' => 'v']);
+        $this->add('peepso_reactions', ['reaction_user_id' => self::THIRD, 'reaction_act_id' => 20]);
+        $this->add('peepso_report', ['rep_user_id' => self::THIRD, 'rep_external_id' => 200, 'rep_module_id' => 209]);
+        $this->post(201, self::OTHER, 'on another profile');
+        $this->activity(21, self::THIRD, 201, ['act_module_id' => 209]);
+        $this->post(202, self::OTHER, 'an ordinary post');
+        $this->activity(22, self::OTHER, 202);
+        $this->post(203, self::OTHER, 'their comment on a post of the member', Repo::TYPE_COMMENT);
+        $this->activity(23, self::MEMBER, 203, ['act_comment_object_id' => 900]);
+        $this->add('posts', ['ID' => 204, 'post_type' => 'peepso-page', 'post_author' => self::OTHER]);
+        $this->activity(24, self::MEMBER, 204, ['act_module_id' => 209]);
+        $this->post(205, self::OTHER, 'an old post of theirs with the member as its owner, of another kind');
+        $this->activity(25, self::MEMBER, 205);
+
+        self::assertSame(Eraser::DONE, Eraser::run(Eraser::STEP_ON_PROFILE, self::MEMBER));
+
+        self::assertSame(['201', '202', '203', '204', '205'], $this->column('posts', 'ID'), 'a page is never deleted, whatever a row says');
+        self::assertSame(['21', '22', '23', '24', '25'], $this->column(self::POSTS, 'act_id'));
+        foreach (['postmeta', 'peepso_reactions', 'peepso_report'] as $table) {
+            self::assertSame([], $this->rows($table), $table);
+        }
+        self::assertSame([20], $GLOBALS['__me_seen'][200], 'WordPress\'s delete hooks can still look the activity up');
+    }
+
+    /** The row is on someone else's wall, so only the module says that its number is a post's. */
+    public function testWhatTheMemberWroteOnAnotherProfileGoesWithItsRow(): void
+    {
+        $this->post(200, self::MEMBER, 'mine, on their profile');
+        $this->activity(20, self::OTHER, 200, ['act_module_id' => 209]);
+        $this->add('peepso_report', ['rep_user_id' => self::THIRD, 'rep_external_id' => 200, 'rep_module_id' => 209]);
+
+        self::assertSame(Eraser::DONE, Eraser::run(Eraser::STEP_POSTS, self::MEMBER));
+
+        self::assertSame([], $this->rows('posts'));
+        self::assertSame([], $this->rows(self::POSTS));
+        self::assertSame([], $this->rows('peepso_report'));
+    }
+
+    public function testManyPostsOnAProfileAreDoneInSteps(): void
+    {
+        for ($i = 0; $i < 51; $i++) {
+            $this->post(1000 + $i, self::OTHER, 'theirs');
+            $this->activity(100 + $i, self::MEMBER, 1000 + $i, ['act_module_id' => 209]);
+        }
+
+        self::assertSame(Eraser::MORE, Eraser::run(Eraser::STEP_ON_PROFILE, self::MEMBER));
+        self::assertCount(1, $this->rows('posts'));
+        self::assertSame(Eraser::DONE, Eraser::run(Eraser::STEP_ON_PROFILE, self::MEMBER));
+        self::assertSame([], $this->rows('posts'));
+        self::assertSame([], $this->rows(self::POSTS));
+    }
+
+    /** A post that stays keeps its row, so it is found again; a row whose post is gone is found too. */
+    public function testAPostOnAProfileThatCannotBeDeletedIsAFailureAndTheNextRunFinishesIt(): void
+    {
+        $this->post(200, self::OTHER, 'theirs');
+        $this->activity(20, self::MEMBER, 200, ['act_module_id' => 209]);
+        $this->activity(21, self::MEMBER, 201, ['act_module_id' => 209]);
+        $GLOBALS['__me_undeletable'] = [200];
+
+        self::assertSame(Eraser::FAILED, Eraser::run(Eraser::STEP_ON_PROFILE, self::MEMBER));
+        self::assertSame(['20'], $this->column(self::POSTS, 'act_id'));
+
+        $GLOBALS['__me_undeletable'] = [];
+        self::assertSame(Eraser::DONE, Eraser::run(Eraser::STEP_ON_PROFILE, self::MEMBER));
+        self::assertSame([], $this->rows(self::POSTS));
+        self::assertSame([], $this->rows('posts'));
+    }
+
+    /** A kind added to the feeds or to the kinds without credit must be known here too. Photos have a rule of their own. */
+    public function testEveryKindOfPostWeWriteIsKnownHere(): void
+    {
+        $known = array_map('intval', explode(',', (string) (new \ReflectionClassConstant(Repo::class, 'POST_MODULES'))->getValue()));
+        $ours  = array_diff([...FeedItemNormalizer::publicFeedModuleIds(), ...FeedItemNormalizer::NON_CONTRIBUTING_MODULE_IDS], [4]);
+
+        self::assertSame([], array_values(array_diff($ours, $known)));
+        self::assertNotContains(4, $known);
     }
 
     // ── Private messages ─────────────────────────────────────────────────
@@ -1137,6 +1226,8 @@ final class PeepSoMemberEraserTest extends TestCase
             'posts: rows that cannot be told apart' => [Eraser::STEP_POSTS, '/HAVING COUNT/'],
             'posts: likes'                 => [Eraser::STEP_POSTS, '/^DELETE FROM \S*likes/'],
             'posts: followers'             => [Eraser::STEP_POSTS, '/^DELETE FROM \S*activity_followers/'],
+            'on the profile: the read'     => [Eraser::STEP_ON_PROFILE, '/^SELECT a\.act_id.*LEFT JOIN/'],
+            'on the profile: emptying the rows' => [Eraser::STEP_ON_PROFILE, '/^UPDATE \S*activities/'],
             'photos: the read'             => [Eraser::STEP_PHOTOS, '/^SELECT pho_id/'],
             'photos: likes'                => [Eraser::STEP_PHOTOS, '/^DELETE FROM \S*likes/'],
             'photos: the albums'           => [Eraser::STEP_PHOTOS, '/^DELETE FROM \S*album/'],
@@ -1542,6 +1633,8 @@ final class PeepSoMemberEraserTest extends TestCase
         $this->activity(25, self::OTHER, 210, ['act_module_id' => 4, 'act_ip' => '10.0.0.' . self::MEMBER]);
         $this->add(self::PHOTOS, ['pho_id' => 8, 'pho_owner_id' => self::MEMBER, 'pho_post_id' => 210]);
         $this->activity(26, self::OTHER, 8, ['act_module_id' => 4, 'act_ip' => '10.0.0.' . self::MEMBER]);
+        $this->post(230, self::OTHER, 'post');
+        $this->activity(28, self::MEMBER, 230, ['act_module_id' => 209]);
         // One that nothing can tell from the photo below it.
         $this->post(220, self::MEMBER, 'post');
         $this->activity(27, self::OTHER, 220, ['act_module_id' => 4, 'act_ip' => '10.0.0.' . self::MEMBER]);

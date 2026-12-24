@@ -127,4 +127,22 @@ final class PdoWpdb
 
         return $statement->rowCount();
     }
+
+    /** The first column of the first row, as wpdb does; null for no row and for a failure. */
+    public function get_var(string $sql): ?string
+    {
+        $this->query($sql);
+        $row   = isset($this->last_result[0]) ? array_values((array) $this->last_result[0]) : [];
+        $value = $row[0] ?? null;
+
+        return $value === null ? null : (string) $value;
+    }
+
+    /** @return list<object> */
+    public function get_results(string $sql): array
+    {
+        $this->query($sql);
+
+        return $this->last_result;
+    }
 }

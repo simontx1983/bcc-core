@@ -53,10 +53,27 @@ final class NonContributingModulesTest extends TestCase
     public function testBothAggregatesExcludeReviewReplies(): void
     {
         PeepSoActivityRepository::aggregateByDay(7, '2026-01-01 00:00:00');
-        $this->assertStringContainsString('AND a.act_module_id NOT IN (206,207,208)', $this->wpdb->lastSqlFlat());
+        $this->assertStringContainsString('AND a.act_module_id NOT IN (206,207,208,209)', $this->wpdb->lastSqlFlat());
 
         PeepSoActivityRepository::aggregateByModule(7, '2026-01-01 00:00:00');
-        $this->assertStringContainsString('AND a.act_module_id NOT IN (206,207,208)', $this->wpdb->lastSqlFlat());
+        $this->assertStringContainsString('AND a.act_module_id NOT IN (206,207,208,209)', $this->wpdb->lastSqlFlat());
+    }
+
+    /**
+     * The rank compares the member with everyone else, so all three of its counts must leave out the
+     * same rows. What the condition does to real rows: PeepSoActivityCreditTest.
+     */
+    public function testAllThreeCountsOfTheRankLeaveOutTheSameRows(): void
+    {
+        $this->wpdb->varToReturn = 5;
+
+        $this->assertNotNull(PeepSoActivityRepository::getNetworkPercentile(7, '2026-01-01 00:00:00'));
+
+        $this->assertCount(3, $this->wpdb->prepared);
+        foreach ($this->wpdb->prepared as $prepared) {
+            $this->assertStringContainsString('AND a.act_module_id NOT IN (206,207,208,209)', $prepared['sql']);
+            $this->assertStringContainsString('a.act_comment_module_id <> 209', $prepared['sql']);
+        }
     }
 
     public function testTheExclusionSitsInsideTheWhereClauseBeforeTheGrouping(): void
@@ -66,7 +83,7 @@ final class NonContributingModulesTest extends TestCase
 
         $this->assertLessThan(
             strpos($sql, 'GROUP BY'),
-            strpos($sql, 'NOT IN (206,207,208)'),
+            strpos($sql, 'NOT IN (206,207,208,209)'),
             'the exclusion must filter rows, not follow the GROUP BY'
         );
         $this->assertSame([7, '2026-01-01 00:00:00', 400], $this->wpdb->lastArgs(), 'placeholders and arguments unchanged');
@@ -83,9 +100,9 @@ final class NonContributingModulesTest extends TestCase
         $this->assertSame([207, 208], array_values(array_intersect(FeedItemNormalizer::publicFeedModuleIds(), FeedItemNormalizer::NON_CONTRIBUTING_MODULE_IDS)), 'page artifacts are readable without personal contribution credit');
     }
 
-    public function testReviewRepliesStayOutOfEveryFeedToo(): void
+    public function testReviewRepliesAndProfilePostsStayOutOfEveryFeedToo(): void
     {
-        foreach ([206] as $id) {
+        foreach ([206, 209] as $id) {
             $this->assertArrayNotHasKey((string) $id, FeedItemNormalizer::MODULE_TO_KIND, "module {$id} must stay off the feed allowlist");
         }
     }

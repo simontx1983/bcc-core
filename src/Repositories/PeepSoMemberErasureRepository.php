@@ -27,6 +27,8 @@ declare(strict_types=1);
 
 namespace BCC\Core\Repositories;
 
+use BCC\Core\Feed\FeedItemNormalizer;
+
 if (!defined('ABSPATH')) {
     exit;
 }
@@ -63,10 +65,10 @@ final class PeepSoMemberErasureRepository
 
     /**
      * The modules whose number is always a post's: posts and comments (1), communities (8), pages (9),
-     * polls (30), post backgrounds (111), blog posts (6661) and bcc-trust's own (200 to 206). Not 0:
+     * polls (30), post backgrounds (111), blog posts (6661) and bcc-trust's own (200 to 209). Not 0:
      * bcc-trust's oldest rows have it, with numbers of other tables.
      */
-    private const POST_MODULES = '1, 8, 9, 30, 111, 200, 201, 202, 203, 204, 205, 206, 6661';
+    private const POST_MODULES = '1, 8, 9, 30, 111, 200, 201, 202, 203, 204, 205, 206, 207, 208, 209, 6661';
 
     /**
      * Rows that go as a whole, by the column that names the member.
@@ -305,6 +307,37 @@ final class PeepSoMemberErasureRepository
                        WHERE b.act_external_id = a.act_external_id AND b.act_module_id = a.act_module_id
                          AND b.act_description IS NOT NULL)))",
             ...[...$postIds, self::MODULE_PHOTOS, $userId, self::MODULE_PHOTOS, self::MODULE_PHOTOS]
+        ));
+    }
+
+    /**
+     * What anyone wrote on this member's profile. Only here does `act_owner_id` say whose it is: on
+     * other rows it is also the number on comments by others. A row whose post is already gone is in
+     * the answer too, so a run that stopped in between is finished by the next one.
+     *
+     * @return list<ActivityRef>|null
+     */
+    public static function profilePostsOn(int $userId, int $limit): ?array
+    {
+        if ($userId <= 0) {
+            return [];
+        }
+        $table = self::table('peepso_activities');
+        if ($table === null || $table === '') {
+            return $table === null ? null : [];
+        }
+        global $wpdb;
+
+        return self::activityRefs($wpdb->prepare(
+            "SELECT a.act_id, a.act_external_id AS post_id FROM {$table} a
+              LEFT JOIN {$wpdb->posts} p ON p.ID = a.act_external_id
+              WHERE a.act_owner_id = %d AND a.act_module_id = %d AND a.act_external_id > 0
+                AND (p.ID IS NULL OR p.post_type = %s)
+              ORDER BY a.act_id LIMIT %d",
+            $userId,
+            FeedItemNormalizer::PROFILE_POST_MODULE_ID,
+            self::TYPE_POST,
+            max(1, $limit)
         ));
     }
 
