@@ -338,6 +338,26 @@ final class WalletIdentityService
             ];
         }
 
+        // The text must have been issued for the chain that is being linked.
+        // The caller read its chain from an earlier look at the challenge
+        // (peekChallenge()), and a newer request for the same address may
+        // have replaced it since. The chain is part of what the member
+        // signed, so it is never taken from anywhere else. The challenge is
+        // spent either way: the member asks for a new one.
+        if ((int) ($challenge['chain_id'] ?? 0) !== $req->chainId
+            || (string) ($challenge['chain_slug'] ?? '') !== $req->chainSlug
+        ) {
+            Logger::warning('[WalletIdentity] Challenge was issued for another chain', [
+                'user_id' => $req->userId,
+                'chain'   => $req->chainSlug,
+            ]);
+            return [
+                'success'        => false,
+                'wallet_link_id' => 0,
+                'message'        => 'Challenge not found or expired. Please try again.',
+            ];
+        }
+
         $challengeMessage = isset($challenge['message']) ? (string) $challenge['message'] : '';
         if ($challengeMessage === '') {
             Logger::error('[WalletIdentity] Stored challenge is malformed', [
