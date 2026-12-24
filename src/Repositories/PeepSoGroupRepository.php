@@ -263,6 +263,17 @@ final class PeepSoGroupRepository
      */
     public static function findHallBySlug(string $slug): ?object
     {
+        return self::findHallBySlugOrUnknown($slug) ?: null;
+    }
+
+    /**
+     * {@see findHallBySlug()}, with false when the read did not run: null then
+     * means that no such Hall exists.
+     *
+     * @return object{id: numeric-string, post_name: string, post_title: string, member_count: numeric-string}|null|false
+     */
+    public static function findHallBySlugOrUnknown(string $slug): object|null|false
+    {
         if ($slug === '') {
             return null;
         }
@@ -292,9 +303,9 @@ final class PeepSoGroupRepository
             $slug
         );
 
-        /** @var object{id: numeric-string, post_name: string, post_title: string, member_count: numeric-string}|null $row */
-        $row = $wpdb->get_row($sql);
-        return $row;
+        /** @var list<object{id: numeric-string, post_name: string, post_title: string, member_count: numeric-string}>|null $rows */
+        $rows = self::trustedRows((string) $sql);
+        return $rows === null ? false : ($rows[0] ?? null);
     }
 
     /**
@@ -556,6 +567,17 @@ final class PeepSoGroupRepository
      */
     public static function findGroupBySlug(string $slug): ?object
     {
+        return self::findGroupBySlugOrUnknown($slug) ?: null;
+    }
+
+    /**
+     * {@see findGroupBySlug()}, with false when the read did not run: null then
+     * means that no such group exists.
+     *
+     * @return object{id: numeric-string, post_name: string, post_title: string, post_content: string, member_count: numeric-string}|null|false
+     */
+    public static function findGroupBySlugOrUnknown(string $slug): object|null|false
+    {
         if ($slug === '') {
             return null;
         }
@@ -580,9 +602,9 @@ final class PeepSoGroupRepository
             $slug
         );
 
-        /** @var object{id: numeric-string, post_name: string, post_title: string, post_content: string, member_count: numeric-string}|null $row */
-        $row = $wpdb->get_row($sql);
-        return $row;
+        /** @var list<object{id: numeric-string, post_name: string, post_title: string, post_content: string, member_count: numeric-string}>|null $rows */
+        $rows = self::trustedRows((string) $sql);
+        return $rows === null ? false : ($rows[0] ?? null);
     }
 
     /**
@@ -1403,6 +1425,16 @@ final class PeepSoGroupRepository
      */
     public static function listBrowsableGroupIds(int $limit = 500, string $nameQuery = ''): array
     {
+        return self::listBrowsableGroupIdsOrUnknown($limit, $nameQuery) ?? [];
+    }
+
+    /**
+     * {@see listBrowsableGroupIds()}, with null when the read did not run.
+     *
+     * @return list<int>|null
+     */
+    public static function listBrowsableGroupIdsOrUnknown(int $limit = 500, string $nameQuery = ''): ?array
+    {
         global $wpdb;
         [$nameSql, $nameArgs] = self::nameQueryClause($nameQuery, 'p.post_title');
 
@@ -1413,7 +1445,8 @@ final class PeepSoGroupRepository
         // the join removes the duplicate rows along with the leak.
         $notSecret = PeepSoGroupPrivacy::notSecretSql('p.ID');
 
-        $rows = $wpdb->get_col($wpdb->prepare(
+        /** @var list<object{ID: numeric-string}>|null $rows */
+        $rows = self::trustedRows((string) $wpdb->prepare(
             "SELECT p.ID
                FROM {$wpdb->posts} p
               WHERE p.post_type   = %s
@@ -1426,7 +1459,7 @@ final class PeepSoGroupRepository
             ...[...$nameArgs, $limit]
         ));
 
-        return array_values(array_map('intval', $rows ?: []));
+        return $rows === null ? null : array_map(static fn (object $row): int => (int) $row->ID, $rows);
     }
 
     /** Largest page {@see openGroupsAfter()} answers. */
@@ -1538,6 +1571,16 @@ final class PeepSoGroupRepository
      */
     public static function getUserMemberGroupIds(int $userId, int $limit = 200): array
     {
+        return self::getUserMemberGroupIdsOrUnknown($userId, $limit) ?? [];
+    }
+
+    /**
+     * {@see getUserMemberGroupIds()}, with null when the read did not run.
+     *
+     * @return list<int>|null
+     */
+    public static function getUserMemberGroupIdsOrUnknown(int $userId, int $limit = 200): ?array
+    {
         if ($userId <= 0) {
             return [];
         }
@@ -1545,7 +1588,7 @@ final class PeepSoGroupRepository
         global $wpdb;
         $members = self::membersTable();
 
-        /** @var list<object{gm_group_id: numeric-string}> $rows */
+        /** @var list<object{gm_group_id: numeric-string}>|null $rows */
         $rows = self::trustedRows((string) $wpdb->prepare(
             "SELECT gm_group_id
                FROM {$members}
@@ -1558,9 +1601,9 @@ final class PeepSoGroupRepository
             $userId,
             self::ACTIVE_MEMBER_STATUS,
             $limit
-        )) ?? [];
+        ));
 
-        return array_map(static fn (object $row): int => (int) $row->gm_group_id, $rows);
+        return $rows === null ? null : array_map(static fn (object $row): int => (int) $row->gm_group_id, $rows);
     }
 
     /**
