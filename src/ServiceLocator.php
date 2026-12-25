@@ -13,6 +13,7 @@ use BCC\Core\Contracts\WalletLinkWriteInterface;
 use BCC\Core\Contracts\OnchainDataReadInterface;
 use BCC\Core\Contracts\ChainReadInterface;
 use BCC\Core\Contracts\TrendingDataInterface;
+use BCC\Core\Contracts\ValidatorChainReadInterface;
 use BCC\Core\Contracts\WalletSignalWriteInterface;
 
 if (!defined('ABSPATH')) {
@@ -63,6 +64,7 @@ final class ServiceLocator
         WalletSignalWriteInterface::class      => ['BCC\\Trust\\Onchain\\Services\\WalletSignalWriteService'],
         TrendingDataInterface::class           => ['BCC\\Trust\\Core\\Application\\TrendingDataService'],
         RecalcQueueReadInterface::class        => ['BCC\\Trust\\Core\\Application\\RecalcQueueReadService'],
+        ValidatorChainReadInterface::class     => ['BCC\\Trust\\Onchain\\Services\\ValidatorChainReadService'],
     ];
 
     /**
@@ -88,6 +90,7 @@ final class ServiceLocator
         ChainReadInterface::class              => \BCC\Core\NullServices\NullChainRead::class,
         TrendingDataInterface::class           => \BCC\Core\NullServices\NullTrendingData::class,
         RecalcQueueReadInterface::class        => \BCC\Core\NullServices\NullRecalcQueueRead::class,
+        ValidatorChainReadInterface::class     => \BCC\Core\NullServices\NullValidatorChainRead::class,
     ];
 
     public static function resolveDisputeAdjudication(): DisputeAdjudicationInterface
@@ -150,6 +153,11 @@ final class ServiceLocator
         return self::resolveOnce('bcc.resolve.recalc_queue_read', RecalcQueueReadInterface::class);
     }
 
+    public static function resolveValidatorChainRead(): ValidatorChainReadInterface
+    {
+        return self::resolveOnce('bcc.resolve.validator_chain_read', ValidatorChainReadInterface::class);
+    }
+
     /**
      * Map of contract class → filter name.
      *
@@ -172,6 +180,7 @@ final class ServiceLocator
         ChainReadInterface::class              => 'bcc.resolve.chain_read',
         TrendingDataInterface::class           => 'bcc.resolve.trending_data',
         RecalcQueueReadInterface::class        => 'bcc.resolve.recalc_queue_read',
+        ValidatorChainReadInterface::class     => 'bcc.resolve.validator_chain_read',
     ];
 
     /**
