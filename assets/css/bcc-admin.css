@@ -946,6 +946,17 @@ body:is(.bcc-admin, .bcc-admin-native) #wpbody-content :is(input[type="checkbox"
     accent-color: var(--bcc-accent);
 }
 
+/* WordPress draws the tick and the dot in white, so what is chosen needs a dark ground. */
+body:is(.bcc-admin, .bcc-admin-native) #wpbody-content :is(input[type="checkbox"], input[type="radio"]):checked {
+    border-color: var(--bcc-accent);
+    background-color: var(--bcc-accent);
+}
+
+body:is(.bcc-admin, .bcc-admin-native) #wpbody-content :is(input[type="checkbox"], input[type="radio"]):checked:disabled {
+    border-color: var(--bcc-text-muted);
+    background-color: var(--bcc-text-muted);
+}
+
 body:is(.bcc-admin, .bcc-admin-native) #wpbody-content :is(.widefat, .tablenav) .button,
 body.bcc-admin #wpbody-content .tablenav :is(input, select),
 body.bcc-admin #wpbody-content .button-small {
