@@ -796,22 +796,23 @@ final class PeepSoActivityRepository
             // a group that is closed or secret NOW drops from every read
             // behind this gate (global / hot / tag), for everyone, unless it
             // was made public_all while the group was ALREADY non-open (a
-            // deliberate syndication: "public_all wins"). No record = made
-            // while open = dropped. Members still see everything in the
-            // group's own feed ($onlyForGroupId path, never here).
+            // deliberate syndication: "public_all wins"), and only while the
+            // group is published (open or not). So the predicate is never
+            // empty, whatever the set is. No record = made while open =
+            // dropped. Members still see everything in the group's own feed
+            // ($onlyForGroupId path, never here).
             //
             // FAIL CLOSED: the strict lookup returns null when it cannot
             // answer (query error, or over its cap); the predicate then
-            // admits only posts recorded as made while non-open.
+            // admits only posts recorded as made while non-open, in a
+            // published group.
             $syndication = \BCC\Core\Feed\GroupSyndicationGate::sqlPredicate(
                 $wpdb->postmeta,
                 PeepSoGroupRepository::getNonOpenGroupIdsStrict()
             );
-            if ($syndication['where'] !== '') {
-                $where[] = $syndication['where'];
-                foreach ($syndication['params'] as $param) {
-                    $params[] = $param;
-                }
+            $where[] = $syndication['where'];
+            foreach ($syndication['params'] as $param) {
+                $params[] = $param;
             }
         }
 
