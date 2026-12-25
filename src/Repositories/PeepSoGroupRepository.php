@@ -1333,6 +1333,150 @@ final class PeepSoGroupRepository
         return $owners;
     }
 
+    /** {@see listCommunitiesOrUnknown()}: made by a member, no kind stored. */
+    public const COMMUNITY_MEMBER = 'member';
+
+    /** Two different kinds are stored, so the site shows no context for it. */
+    public const COMMUNITY_TWO_KINDS = 'two_kinds';
+
+    /** One kind is stored, and it is none of {@see COMMUNITY_STORED_KINDS}. */
+    public const COMMUNITY_UNKNOWN_KIND = 'unknown_kind';
+
+    /**
+     * Every word a community's kind row can hold. Paired with bcc-trust's
+     * GroupContextResolver::resolveType(), which gives each its meaning.
+     */
+    public const COMMUNITY_STORED_KINDS = [self::KIND_HALL, 'holders', 'delegators', 'system'];
+
+    /** All answers for a community's kind. */
+    public const COMMUNITY_KINDS = [
+        ...self::COMMUNITY_STORED_KINDS,
+        self::COMMUNITY_MEMBER,
+        self::COMMUNITY_TWO_KINDS,
+        self::COMMUNITY_UNKNOWN_KIND,
+    ];
+
+    /** Most communities {@see listCommunitiesOrUnknown()} answers at once. */
+    public const COMMUNITIES_PAGE_MAX = 100;
+
+    /**
+     * The joined kind rows and the kind they add up to, shared by
+     * {@see listCommunitiesOrUnknown()} and {@see communityCountsOrUnknown()}.
+     *
+     * The same rule as bcc-trust's GroupContextResolver: no row, or an empty
+     * one, is a member's community; rows that repeat one kind are that kind;
+     * rows that differ decide nothing. Compared by their bytes (HEX), as PHP
+     * does: the column's own comparison also takes "Hall" for "hall".
+     *
+     * @return array{0: string, 1: string} the JOIN on `p`, and the expression
+     */
+    private static function communityKindSql(): array
+    {
+        global $wpdb;
+
+        $join = (string) $wpdb->prepare(
+            " LEFT JOIN (SELECT pm.post_id,
+                               COUNT(DISTINCT HEX(COALESCE(pm.meta_value, ''))) AS kinds,
+                               MIN(HEX(COALESCE(pm.meta_value, ''))) AS stored
+                          FROM {$wpdb->postmeta} pm
+                         WHERE pm.meta_key = %s
+                         GROUP BY pm.post_id) k ON k.post_id = p.ID",
+            self::META_KIND
+        );
+
+        $case = "CASE WHEN k.post_id IS NULL THEN '" . self::COMMUNITY_MEMBER . "'"
+            . " WHEN k.kinds > 1 THEN '" . self::COMMUNITY_TWO_KINDS . "'"
+            . " WHEN k.stored = '' THEN '" . self::COMMUNITY_MEMBER . "'";
+        foreach (self::COMMUNITY_STORED_KINDS as $kind) {
+            $case .= " WHEN k.stored = '" . strtoupper(bin2hex($kind)) . "' THEN '{$kind}'";
+        }
+
+        return [$join, $case . " ELSE '" . self::COMMUNITY_UNKNOWN_KIND . "' END"];
+    }
+
+    /**
+     * Every community of every kind, for staff only: secret, unpublished and
+     * archived ones too, and those without a member. Left out are a draft
+     * WordPress made by itself and the trash. By title, then id.
+     *
+     * No public answer may use this: it holds what members must not see.
+     *
+     *   post_status   as stored: `publish`, `unpublish` (PeepSo), `private` (an archived Hall), …
+     *   kind          one of {@see COMMUNITY_KINDS}
+     *   member_count  active members
+     *
+     * @param list<string> $kinds only these {@see COMMUNITY_KINDS}; [] = all
+     * @return list<object{
+     *   id: numeric-string,
+     *   post_name: string,
+     *   post_title: string,
+     *   post_status: string,
+     *   kind: string,
+     *   member_count: numeric-string
+     * }>|null null = the read failed, or arguments out of range. Never read it as "none".
+     */
+    public static function listCommunitiesOrUnknown(array $kinds, int $offset, int $limit, string $nameQuery = ''): ?array
+    {
+        if ($offset < 0 || $limit < 1 || $limit > self::COMMUNITIES_PAGE_MAX || array_diff($kinds, self::COMMUNITY_KINDS) !== []) {
+            return null;
+        }
+        global $wpdb;
+        [$kindJoin, $kind]    = self::communityKindSql();
+        [$nameSql, $nameArgs] = self::nameQueryClause($nameQuery, 'p.post_title');
+        $kindFilter = $kinds === [] ? '' : " AND {$kind} IN (" . implode(',', array_fill(0, count($kinds), '%s')) . ')';
+
+        // The page is cut first: members are counted for its rows only.
+        $sql = "SELECT page.id, page.post_name, page.post_title, page.post_status, page.kind,
+                       (SELECT COUNT(*) FROM " . self::membersTable() . " gm
+                         WHERE gm.gm_group_id = page.id
+                           AND gm.gm_user_status LIKE %s) AS member_count
+                  FROM (SELECT p.ID AS id, p.post_name, p.post_title, p.post_status, {$kind} AS kind
+                          FROM {$wpdb->posts} p{$kindJoin}
+                         WHERE p.post_type = %s
+                           AND p.post_status NOT IN ('auto-draft', 'trash'){$nameSql}{$kindFilter}
+                         ORDER BY p.post_title ASC, p.ID ASC
+                         LIMIT %d OFFSET %d) page
+                 ORDER BY page.post_title ASC, page.id ASC";
+
+        /** @var list<object{id: numeric-string, post_name: string, post_title: string, post_status: string, kind: string, member_count: numeric-string}>|null */
+        return self::trustedRows((string) $wpdb->prepare(
+            $sql,
+            ...[self::ACTIVE_MEMBER_STATUS, self::POST_TYPE, ...$nameArgs, ...$kinds, $limit, $offset]
+        ));
+    }
+
+    /**
+     * How many communities {@see listCommunitiesOrUnknown()} holds of each
+     * kind, with the same name filter. One read; their sum is the whole list.
+     *
+     * @return array<string, int>|null every {@see COMMUNITY_KINDS}, 0 included; null = the read failed
+     */
+    public static function communityCountsOrUnknown(string $nameQuery = ''): ?array
+    {
+        global $wpdb;
+        [$kindJoin, $kind]    = self::communityKindSql();
+        [$nameSql, $nameArgs] = self::nameQueryClause($nameQuery, 'p.post_title');
+
+        $rows = self::trustedRowsAssoc((string) $wpdb->prepare(
+            "SELECT {$kind} AS kind, COUNT(*) AS n
+               FROM {$wpdb->posts} p{$kindJoin}
+              WHERE p.post_type = %s
+                AND p.post_status NOT IN ('auto-draft', 'trash'){$nameSql}
+              GROUP BY {$kind}",
+            ...[self::POST_TYPE, ...$nameArgs]
+        ));
+        if ($rows === null) {
+            return null;
+        }
+
+        $counts = array_fill_keys(self::COMMUNITY_KINDS, 0);
+        foreach ($rows as $row) {
+            $counts[(string) $row['kind']] = (int) $row['n'];
+        }
+
+        return $counts;
+    }
+
     /**
      * How many User-kind (member-created) groups this user CURRENTLY
      * owns. Backs the §21.2 ownership caps (Rank Phase 7): the
