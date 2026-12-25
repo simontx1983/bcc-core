@@ -1141,6 +1141,15 @@ add_filter('bcc_system_health', function (array $health): array {
         //                           and claims nothing. Steady state zero;
         //                           any activation is worth a look.
         'auth_token' => ['revoke_write_failed'],
+        // suspension_check — bcc-trust's SuspendedWriteGate, which asks before every write.
+        //   `write_refused_unknown` — it could not be read whether the member is
+        //                             suspended or banned, so the write was
+        //                             answered 503 "try again". Counted once per
+        //                             request. Expected steady state is zero; a
+        //                             count that stays up means members cannot
+        //                             write. bcc-trust records it from the
+        //                             release that brings the refusal.
+        'suspension_check' => ['write_refused_unknown'],
         // validator_index — bcc-trust's validator index run (F-550).
         //   `solana_shared_identity` — a Solana identity named more than one
         //                              vote account in getVoteAccounts, so
