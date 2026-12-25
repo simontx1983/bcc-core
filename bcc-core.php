@@ -144,6 +144,10 @@ add_action('deleted_user', static function ($userId): void {
     }
 });
 
+// Their follow rows go too, on both sides (PeepSo keeps them). At 20, after the
+// plugins that find something of their own through these rows (default, 10).
+add_action('deleted_user', [\BCC\Core\PeepSo\PeepSoMemberEraser::class, 'onDeletedUser'], 20);
+
 // ── Logger secret pre-seed ──────────────────────────────────────
 // Logger::ensureInit() writes `bcc_log_file_secret` to wp_options on the
 // first log call.  If that first call happens inside a transaction that
