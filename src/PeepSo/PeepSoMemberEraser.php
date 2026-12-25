@@ -35,7 +35,8 @@
  * ⚠ RUN IT WHILE THE MEMBER'S POSTS STILL EXIST: before PeepSo's own `deleted_user` clean-up, or
  * instead of it. An activity row does not say who wrote the post, so it is found through the post.
  *
- * The caller is bcc-trust's account deletion, which comes in its own change.
+ * The caller is bcc-trust's account deletion, which comes in its own change. Until then one part runs
+ * by itself on every deletion: the follow rows, see {@see onDeletedUser()}.
  *
  * @package BCC\Core\PeepSo
  */
@@ -44,6 +45,7 @@ declare(strict_types=1);
 
 namespace BCC\Core\PeepSo;
 
+use BCC\Core\Log\Logger;
 use BCC\Core\Media\MemberFileRemover;
 use BCC\Core\Media\MemberFolders;
 use BCC\Core\Repositories\PeepSoMemberErasureRepository;
@@ -89,6 +91,10 @@ final class PeepSoMemberEraser
 
     /** Rows per call where one statement handles them all. */
     private const BATCH = 200;
+    /** Follow rows per call: one statement by their own number. */
+    private const FOLLOW_BATCH = 1000;
+    /** How long {@see onDeletedUser()} may work while somebody waits for the answer. */
+    private const SECONDS_AT_ONCE = 3.0;
     /** Posts per call: WordPress deletes them one by one. */
     private const POST_BATCH = 50;
 
@@ -122,6 +128,39 @@ final class PeepSoMemberEraser
             self::STEP_EXPORTS     => self::eraseExports($userId),
             default                => self::eraseOwnRows($userId),
         };
+    }
+
+    /**
+     * On WordPress's `deleted_user`: the follow rows go, on both sides, so nobody's number of watchers
+     * counts somebody who is gone.
+     *
+     * The account is already deleted, so a failure is logged and stops nothing. The rows are also in
+     * {@see PeepSoMemberErasureRepository::OWN_ROWS}: whoever runs all the {@see STEPS} on a deletion
+     * takes this action off, as it needs no second run.
+     */
+    public static function onDeletedUser(int $userId): void
+    {
+        $answer = self::REFUSED;
+        if ($userId > 0 && MemberFolders::isGone($userId)) {
+            $until = microtime(true) + self::SECONDS_AT_ONCE;
+            do {
+                $answer = self::eraseFollows($userId);
+            } while ($answer === self::MORE && microtime(true) < $until);
+        }
+        if ($answer !== self::DONE) {
+            Logger::warning('[bcc-core] a deleted member\'s follow rows were not all removed', ['answer' => $answer]);
+        }
+    }
+
+    /** @return self::DONE|self::MORE|self::FAILED */
+    private static function eraseFollows(int $userId): string
+    {
+        $ids = PeepSoMemberErasureRepository::followIdsOf($userId, self::FOLLOW_BATCH);
+        if ($ids === null || PeepSoMemberErasureRepository::deleteFollows($ids) === false) {
+            return self::FAILED;
+        }
+
+        return count($ids) < self::FOLLOW_BATCH ? self::DONE : self::MORE;
     }
 
     /**

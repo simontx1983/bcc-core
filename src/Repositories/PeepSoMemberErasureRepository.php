@@ -884,6 +884,40 @@ final class PeepSoMemberErasureRepository
         return $rows;
     }
 
+    // ── Follows ──────────────────────────────────────────────────────────
+
+    /**
+     * The next follow rows that name the member, on either side.
+     *
+     * @return list<int>|null
+     */
+    public static function followIdsOf(int $userId, int $limit): ?array
+    {
+        if ($userId <= 0) {
+            return [];
+        }
+        $table = self::table('peepso_user_followers');
+        if ($table === null || $table === '') {
+            return $table === null ? null : [];
+        }
+        global $wpdb;
+        $limit = max(1, $limit);
+        $rows  = self::trustedRowsAssoc($wpdb->prepare(
+            "SELECT uf_id FROM {$table} WHERE uf_active_user_id = %d OR uf_passive_user_id = %d LIMIT %d",
+            $userId,
+            $userId,
+            $limit
+        ));
+
+        return $rows === null ? null : array_map(self::int(...), array_column($rows, 'uf_id'));
+    }
+
+    /** @param list<int> $followIds */
+    public static function deleteFollows(array $followIds): int|false
+    {
+        return self::deleteWhereIn('peepso_user_followers', 'uf_id', $followIds);
+    }
+
     // ── Everything that goes as a whole ──────────────────────────────────
 
     public static function deleteOwnRows(string $suffix, string $column, int $userId): int|false
