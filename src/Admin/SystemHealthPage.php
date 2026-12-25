@@ -315,9 +315,17 @@ final class SystemHealthPage
             if ($state === 'ok' && !$hasAge) {
                 $state = null;
             }
+            // Absent when the last run didn't fail, or from a plugin version
+            // that doesn't report it.
+            $failedAge = $job['last_failed_age_seconds'] ?? null;
+            $lastRunFailed = is_int($failedAge) && $failedAge >= 0;
+            if ($lastRunFailed && $state !== 'stale') {
+                $state = 'failed';
+            }
             $badge = match ($state) {
                 'ok' => AdminUi::badge('OK', AdminUi::OK),
                 'stale' => AdminUi::badge('Stale', AdminUi::BAD),
+                'failed' => AdminUi::badge('Last run failed', AdminUi::WARN),
                 'pending' => AdminUi::badge('Pending', AdminUi::WARN),
                 default => AdminUi::badge('Unknown', AdminUi::WARN),
             };
@@ -328,7 +336,10 @@ final class SystemHealthPage
             if ($description !== '') {
                 echo '<br><span class="bcc-muted">' . esc_html($description) . '</span>';
             }
-            echo '</th><td>' . $badge . '</td><td>' . esc_html($lastRun) . '</td><td>' . esc_html($interval) . '</td></tr>';
+            $failedLine = $lastRunFailed
+                ? '<br>' . esc_html('The last run failed, ' . human_time_diff(1, 1 + $failedAge) . ' ago.')
+                : '';
+            echo '</th><td>' . $badge . '</td><td>' . esc_html($lastRun) . $failedLine . '</td><td>' . esc_html($interval) . '</td></tr>';
         }
         echo '</tbody></table></div>';
     }

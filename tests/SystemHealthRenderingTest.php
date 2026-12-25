@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace BCC\Core\Admin;
 
 use PHPUnit\Framework\Attributes\CoversClass;
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\PreserveGlobalState;
 use PHPUnit\Framework\Attributes\RunTestsInSeparateProcesses;
 use PHPUnit\Framework\TestCase;
@@ -43,6 +44,18 @@ final class SystemHealthRenderingTest extends TestCase
             function esc_url(string $url): string
             {
                 return esc_attr($url);
+            }
+            // WordPress's own rules for seconds to days, and its "no end time = now".
+            function human_time_diff(int $from, int $to = 0): string
+            {
+                $diff = abs(($to === 0 ? time() : $to) - $from);
+                [$n, $unit] = match (true) {
+                    $diff < 60 => [max(1, $diff), 'second'],
+                    $diff < 3600 => [max(1, (int) round($diff / 60)), 'minute'],
+                    $diff < 86400 => [max(1, (int) round($diff / 3600)), 'hour'],
+                    default => [max(1, (int) round($diff / 86400)), 'day'],
+                };
+                return $n . ' ' . $unit . ($n === 1 ? '' : 's');
             }
             function wp_json_encode(mixed $data, int $flags = 0): string|false
             {
@@ -105,6 +118,30 @@ final class SystemHealthRenderingTest extends TestCase
         self::assertStringContainsString('send_failed', $html);
         self::assertSame(1, preg_match('/<summary[^>]*>Raw JSON<\/summary><pre[^>]*>(.*?)<\/pre>/s', $html, $matches));
         self::assertSame($data, json_decode(html_entity_decode($matches[1], ENT_QUOTES, 'UTF-8'), true, 512, JSON_THROW_ON_ERROR));
+    }
+
+    /** @return array<string, array{array<string, mixed>, string, string}> job, badge, last-run cell */
+    public static function failedRuns(): array
+    {
+        return [
+            'after a good run' => [['state' => 'ok', 'age_seconds' => 97200, 'last_failed_age_seconds' => 10800], 'bcc-badge--warn">Last run failed', '1d ago<br>The last run failed, 3 hours ago.'],
+            'never a good run' => [['state' => 'pending', 'age_seconds' => null, 'last_failed_age_seconds' => 60], 'bcc-badge--warn">Last run failed', 'Not recorded<br>The last run failed, 1 minute ago.'],
+            'this second' => [['state' => 'ok', 'age_seconds' => 60, 'last_failed_age_seconds' => 0], 'bcc-badge--warn">Last run failed', '1m ago<br>The last run failed, 1 second ago.'],
+            'Stale wins' => [['state' => 'stale', 'age_seconds' => 259200, 'last_failed_age_seconds' => 7200], 'bcc-badge--bad">Stale', '3d ago<br>The last run failed, 2 hours ago.'],
+            'did not fail' => [['state' => 'ok', 'age_seconds' => 60, 'last_failed_age_seconds' => null], 'bcc-badge--ok">OK', '1m ago'],
+            'not reported' => [['state' => 'ok', 'age_seconds' => 60], 'bcc-badge--ok">OK', '1m ago'],
+            'unreadable' => [['state' => 'ok', 'age_seconds' => 60, 'last_failed_age_seconds' => '60'], 'bcc-badge--ok">OK', '1m ago'],
+        ];
+    }
+
+    /** @param array<string, mixed> $job */
+    #[DataProvider('failedRuns')]
+    public function testAFailedLastRunIsShownUntilTheNextGoodRun(array $job, string $badge, string $lastRun): void
+    {
+        $html = $this->render(['status' => 'ok', 'plugins' => ['crons' => ['jobs' => ['a_job' => $job + ['interval' => 'daily']]]]]);
+
+        self::assertSame(1, preg_match('/Scheduled job health.*?<tbody><tr>.*?<\/th>(.*?)<\/tr>/s', $html, $matches));
+        self::assertSame('<td><span class="bcc-badge ' . $badge . '</span></td><td>' . $lastRun . '</td><td>daily</td>', $matches[1]);
     }
 
     public function testMalformedJobsRemainUnknownOrStaleAndAllTextIsEscaped(): void
