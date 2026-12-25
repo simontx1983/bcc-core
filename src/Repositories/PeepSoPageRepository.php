@@ -123,7 +123,8 @@ final class PeepSoPageRepository
      * `_bcc_page_type` by meta_id, which is what
      * get_post_meta($id, '_bcc_page_type', true) returns, with the default
      * for a page that has none. A scalar subquery rather than a join, so a
-     * page with two rows is still counted once.
+     * page with two rows is still counted once. Compared byte for byte
+     * (CAST … AS BINARY), as PHP compares the kind on the page's card.
      *
      * No `%` and no placeholders: it goes into prepared statements.
      */
@@ -131,7 +132,7 @@ final class PeepSoPageRepository
     {
         global $wpdb;
 
-        return "COALESCE(NULLIF((SELECT bcc_kind.meta_value FROM {$wpdb->postmeta} bcc_kind"
+        return "COALESCE(NULLIF((SELECT CAST(bcc_kind.meta_value AS BINARY) FROM {$wpdb->postmeta} bcc_kind"
             . " WHERE bcc_kind.post_id = pm.pm_page_id"
             . " AND bcc_kind.meta_key = '" . self::KIND_META . "'"
             . " ORDER BY bcc_kind.meta_id ASC LIMIT 1), ''), '" . self::UNTYPED_KIND . "')";

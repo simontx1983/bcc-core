@@ -115,6 +115,7 @@ final class PeepSoPageKindSqlTest extends TestCase
         yield 'an empty first row is a project'   => [['', 'validator'], 'project'];
         yield 'an unknown kind has no badge'      => [['shop'], null];
         yield 'dao is not a stored kind'          => [['dao'], null];
+        yield 'another spelling is another kind'  => [['Validator'], null];
     }
 
     /** @param list<string> $stored */
@@ -153,6 +154,8 @@ final class PeepSoPageKindSqlTest extends TestCase
         $this->member(self::OWNER, 102, 'member_owner');
         $this->member(self::OWNER, 103, 'member_owner');
         $this->member(self::OTHER, 104, 'member_owner');
+        $this->page(105, ['VALIDATOR']);
+        $this->member(self::OWNER, 105, 'member_owner');
 
         self::assertSame(
             [

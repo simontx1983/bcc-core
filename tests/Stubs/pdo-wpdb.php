@@ -126,6 +126,8 @@ final class PdoWpdb
         // Nor CONVERT(... USING ...); its texts are utf-8 already.
         if ($this->pdo->getAttribute(PDO::ATTR_DRIVER_NAME) === 'sqlite') {
             $sql = (string) preg_replace('/\bCONVERT\((\w+) USING utf8mb4\)/', '$1', $sql);
+            // A BINARY cast would make a number of a text; SQLite compares texts byte for byte already.
+            $sql = (string) preg_replace('/\bCAST\(([\w.]+) AS BINARY\)/', '$1', $sql);
         }
 
         try {

@@ -46,7 +46,7 @@ final class PeepSoPageOwnershipCountsSqlTest extends TestCase
 
     /** The page's first stored kind; none or an empty one is a project page. */
     private const KIND =
-        "COALESCE(NULLIF((SELECT bcc_kind.meta_value FROM wp_postmeta bcc_kind"
+        "COALESCE(NULLIF((SELECT CAST(bcc_kind.meta_value AS BINARY) FROM wp_postmeta bcc_kind"
         . " WHERE bcc_kind.post_id = pm.pm_page_id"
         . " AND bcc_kind.meta_key = '_bcc_page_type'"
         . " ORDER BY bcc_kind.meta_id ASC LIMIT 1), ''), 'builder')";
