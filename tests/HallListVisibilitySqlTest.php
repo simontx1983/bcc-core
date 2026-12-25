@@ -14,7 +14,8 @@ use PHPUnit\Framework\TestCase;
 
 /**
  * The Hall list and its total hold the same Halls: published, and not secret
- * ({@see PeepSoGroupPrivacy::notSecretSql()}).
+ * ({@see PeepSoGroupPrivacy::notSecretSql()}), unless the caller asks for all.
+ * One Hall, by name or by id, is found for a person who may see it.
  *
  * Runs the real statements on SQLite, or on MySQL / MariaDB when
  * BCC_TEST_DB_PORT is set (with _HOST, _USER, _PASS and _NAME, as in
@@ -22,6 +23,8 @@ use PHPUnit\Framework\TestCase;
  */
 #[CoversMethod(PeepSoGroupRepository::class, 'listHallsOrUnknown')]
 #[CoversMethod(PeepSoGroupRepository::class, 'countHallsOrUnknown')]
+#[CoversMethod(PeepSoGroupRepository::class, 'findHallBySlugOrUnknown')]
+#[CoversMethod(PeepSoGroupRepository::class, 'findHallByIdOrUnknown')]
 final class HallListVisibilitySqlTest extends TestCase
 {
     private const CHAIN   = 7;
@@ -72,6 +75,7 @@ final class HallListVisibilitySqlTest extends TestCase
         $this->hall(5, 'Epsilon Hall', ['0', '2']); // any secret row counts
         $this->hall(6, 'Zeta Hall', ['0'], 'draft');
         $this->pdo->exec("INSERT INTO {$this->prefix}peepso_group_members VALUES (1, 51, 1, 'member'), (2, 52, 1, 'member_owner'), (3, 53, 1, 'banned'), (4, 51, 4, 'member')");
+        $this->pdo->exec("INSERT INTO {$this->prefix}peepso_group_members VALUES (5, 52, 4, 'member_owner'), (6, 54, 4, 'pending_user'), (7, 55, 4, 'pending_admin'), (8, 53, 4, 'member'), (9, 53, 4, 'banned'), (10, 0, 4, 'member'), (11, 56, 5, 'member')");
     }
 
     protected function tearDown(): void
@@ -134,5 +138,76 @@ final class HallListVisibilitySqlTest extends TestCase
             static fn (object $row): string => (string) $row->member_count,
             PeepSoGroupRepository::listHalls(null, 0, 20)
         ));
+    }
+
+    /** The option adds the secret Halls to the page and to its total, and nothing else. */
+    public function testAllPublishedHallsWhenTheCallerAsksForThem(): void
+    {
+        $ids = static fn (?array $rows): array => array_map(static fn (object $row): int => (int) $row->id, $rows ?? []);
+
+        self::assertSame([1, 2, 4, 5, 3], $ids(PeepSoGroupRepository::listHallsOrUnknown(null, 0, 20, '', null, true)));
+        self::assertSame(5, PeepSoGroupRepository::countHallsOrUnknown(null, '', null, true));
+        self::assertSame([4], $ids(PeepSoGroupRepository::listHallsOrUnknown(self::CHAIN, 0, 20, 'Delta', null, true)));
+        self::assertSame(1, PeepSoGroupRepository::countHallsOrUnknown(self::CHAIN, 'Delta', null, true));
+    }
+
+    /** @return iterable<string, array{0: int|null, 1: list<int>}> */
+    public static function viewers(): iterable
+    {
+        yield 'no viewer asked about'       => [null, [1, 2, 3, 4, 5]];
+        yield 'signed out'                  => [0, [1, 2, 3]];
+        yield 'a member who is in neither'  => [99, [1, 2, 3]];
+        yield 'a member of Delta'           => [51, [1, 2, 3, 4]];
+        yield 'the owner of Delta'          => [52, [1, 2, 3, 4]];
+        yield 'invited to Delta'            => [54, [1, 2, 3, 4]];
+        yield 'only asked to join Delta'    => [55, [1, 2, 3]];
+        yield 'banned from Delta, with an old member row' => [53, [1, 2, 3]];
+        yield 'a member of Epsilon'         => [56, [1, 2, 3, 5]];
+    }
+
+    /** @param list<int> $found */
+    #[DataProvider('viewers')]
+    public function testOneHallIsFoundForThePeopleWhoMaySeeIt(?int $viewer, array $found): void
+    {
+        $names = [1 => 'alpha-hall', 2 => 'beta-hall', 3 => 'gamma-hall', 4 => 'delta-hall', 5 => 'epsilon-hall', 6 => 'zeta-hall', 7 => 'no-such-hall'];
+
+        foreach ($names as $id => $slug) {
+            $bySlug = PeepSoGroupRepository::findHallBySlugOrUnknown($slug, $viewer);
+            $byId   = PeepSoGroupRepository::findHallByIdOrUnknown($id, $viewer);
+
+            self::assertEquals($bySlug, $byId, $slug);
+            if (in_array($id, $found, true)) {
+                self::assertIsObject($bySlug, $slug);
+                self::assertSame((string) $id, (string) $bySlug->id);
+            } else {
+                self::assertNull($bySlug, $slug);
+            }
+        }
+    }
+
+    /** The visibility rule must not change what is counted. */
+    public function testTheMemberCountIsTheSameForEveryViewer(): void
+    {
+        foreach ([null, 51, 52, 54] as $viewer) {
+            $hall = PeepSoGroupRepository::findHallByIdOrUnknown(4, $viewer);
+
+            self::assertIsObject($hall);
+            self::assertSame('4', (string) $hall->member_count);
+        }
+    }
+
+    /** A failed read is the same answer for every Hall, there or not. */
+    public function testAFailedReadIsUnknownForEveryHall(): void
+    {
+        $GLOBALS['wpdb']->failOn = '/SELECT/';
+
+        foreach ([1, 4, 7] as $id) {
+            self::assertFalse(PeepSoGroupRepository::findHallByIdOrUnknown($id, 99));
+        }
+        foreach (['alpha-hall', 'delta-hall', 'no-such-hall'] as $slug) {
+            self::assertFalse(PeepSoGroupRepository::findHallBySlugOrUnknown($slug, 99));
+        }
+        self::assertNull(PeepSoGroupRepository::listHallsOrUnknown(null, 0, 20, '', null, true));
+        self::assertNull(PeepSoGroupRepository::countHallsOrUnknown(null, '', null, true));
     }
 }
