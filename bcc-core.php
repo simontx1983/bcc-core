@@ -564,6 +564,7 @@ add_filter('bcc_system_health', function (array $health): array {
         'null_wallet_signal_write'  => ['activation'],
         'null_onchain_data_read'    => ['activation'],
         'null_trending_data'        => ['activation'],
+        'null_validator_chain_read' => ['activation'],
         // (NullRecalcQueueRead intentionally not instrumented — its
         // null-return is already detected by the inline health endpoint
         // as `recalcSource: 'unavailable'`.)
