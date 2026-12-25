@@ -6,11 +6,12 @@
  *
  *   $GLOBALS['__ge']  busy        list<string>    lock keys somebody else holds
  *                     locks       list<string>    "+key" / "-key", in order
+ *                     waited      ?\Closure       what somebody else did before the lock was free
  *                     dir         string          the community's picture folder, with a separator
  *                     cache       array<int, WP_Post>
  *                     filter      ?\Closure       what the save filters do to a (slashed) text
  *                     lose        list<string>    'privacy' / 'file': that write does not happen
- *                     throw       bool            a listener on the saved post throws
+ *                     throw       bool            a listener on the saved post, or on the removed cover file, throws
  *                     sent        list<array>     what reached PeepSoGroup::update()
  *                     request     list<array>     $_POST as the listeners on the saved post saw it
  *                     saved       list<array>     [hook, id, name the listener sees], in order
@@ -26,6 +27,9 @@ namespace BCC\Core\DB {
         {
             if (in_array($key, $GLOBALS['__ge']['busy'], true)) {
                 return false;
+            }
+            if ($GLOBALS['__ge']['waited'] !== null) {
+                $GLOBALS['__ge']['waited']();
             }
             $GLOBALS['__ge']['locks'][] = '+' . $key;
 
@@ -107,6 +111,9 @@ namespace {
             $had  = file_exists($file);
             if ($had && !in_array('file', $GLOBALS['__ge']['lose'], true)) {
                 unlink($file);
+            }
+            if ($GLOBALS['__ge']['throw']) {
+                throw new \RuntimeException('a listener failed');
             }
             $wpdb->query("DELETE FROM {$wpdb->postmeta} WHERE post_id = {$this->id} AND meta_key = 'group_cover_photo'");
 
