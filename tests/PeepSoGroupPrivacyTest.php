@@ -51,10 +51,14 @@ final class PeepSoGroupPrivacyTest extends TestCase
                 return $sql;
             }
 
-            /** @return list<string> */
-            public function get_col(string $sql): array
+            public string $last_error = '';
+            /** @var list<object> */
+            public array $last_result = [];
+
+            public function query(string $sql): int
             {
-                return $this->col;
+                $this->last_result = array_map(static fn (string $id): object => (object) ['ID' => $id], $this->col);
+                return count($this->col);
             }
         };
         $GLOBALS['wpdb'] = $this->wpdb;
