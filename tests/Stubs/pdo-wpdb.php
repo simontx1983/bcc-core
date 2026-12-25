@@ -78,12 +78,12 @@ final class PdoWpdb
         );
     }
 
-    /** @return list<object> [] after a failure, as wpdb answers */
-    public function get_results(string $sql): array
+    /** @return ($output is 'ARRAY_A' ? list<array<string, mixed>> : list<object>) [] after a failure, as wpdb answers */
+    public function get_results(string $sql, string $output = 'OBJECT'): array
     {
         $this->query($sql);
 
-        return $this->last_result;
+        return $output === 'ARRAY_A' ? array_map('get_object_vars', $this->last_result) : $this->last_result;
     }
 
     /** @return list<mixed> the first column, of the last query's rows for null; [] after a failure, as wpdb answers */
