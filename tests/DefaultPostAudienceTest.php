@@ -214,6 +214,20 @@ final class DefaultPostAudienceTest extends TestCase
         self::assertSame('40', $this->setting());
     }
 
+    /** And the lock does not touch another plugin's answer for anything but this member's setting. */
+    public function testAnotherFiltersAnswerIsPassedOn(): void
+    {
+        \__bcc_apg_add('update_user_metadata', static fn (): bool => false, 10, 1);
+
+        $answers = PeepSoAddPostGuard::around([], [], static fn (): array => [
+            'another key'    => update_user_meta(self::AUTHOR, 'another_key', 'written'),
+            'another member' => update_user_meta(self::OTHER, DefaultPostAudience::META_KEY, 10),
+        ], self::AUTHOR);
+
+        self::assertSame(['another key' => false, 'another member' => false], $answers);
+        self::assertSame([], $GLOBALS['__bcc_apg']['user_meta'], 'the other filter refused both writes');
+    }
+
     public function testNoFilterIsLeftBehindAlsoWhenTheWriteThrows(): void
     {
         $this->write('text');
