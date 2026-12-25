@@ -337,7 +337,7 @@ final class SystemHealthPage
                 echo '<br><span class="bcc-muted">' . esc_html($description) . '</span>';
             }
             $failedLine = $lastRunFailed
-                ? '<br>' . esc_html('The last run failed, ' . human_time_diff(1, 1 + $failedAge) . ' ago.')
+                ? '<br>' . esc_html('The last run failed, ' . AdminUi::interval($failedAge) . ' ago.')
                 : '';
             echo '</th><td>' . $badge . '</td><td>' . esc_html($lastRun) . $failedLine . '</td><td>' . esc_html($interval) . '</td></tr>';
         }
