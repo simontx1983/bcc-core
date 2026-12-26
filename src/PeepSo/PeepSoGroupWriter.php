@@ -1054,8 +1054,8 @@ final class PeepSoGroupWriter
 
     /**
      * Switch the owner pointer (post_author) and answer who it names
-     * afterwards (0 = nobody), read from a fresh PeepSoGroup. transferOwnership(),
-     * appointOwner() and releaseOwner() share it.
+     * afterwards (0 = nobody), read from a fresh PeepSoGroup. transferOwnership()
+     * and appointOwner() share it.
      */
     private static function moveOwnerPointer(int $groupId, int $toUserId): int
     {
@@ -1273,7 +1273,7 @@ final class PeepSoGroupWriter
     /**
      * $userId stops being the owner of a group, and nobody owns it until
      * appointOwner() gives it to somebody. They stay in it as an ordinary
-     * member, without a helper's powers. The group itself, its members, its
+     * member: a helper's row of theirs goes too. The group itself, its members, its
      * privacy and its posts are not touched.
      *
      * This is the SANCTIONED WRITE PATH ONLY, like transferOwnership():
@@ -1289,8 +1289,9 @@ final class PeepSoGroupWriter
      *                  changed at that moment; nothing was written
      *   - REFUSED      no such group; nothing was written
      *   - UNAVAILABLE  PeepSo missing, a busy lock, a read or write that
-     *                  failed, or both books did not say "nobody" at the end.
-     *                  Part of it may be written; calling again is safe
+     *                  failed, or somebody else became the owner at that
+     *                  moment (they stay it). Part of it may be written;
+     *                  calling again is safe
      *
      * @return self::OUTCOME_*
      */
@@ -1335,20 +1336,25 @@ final class PeepSoGroupWriter
             return self::OUTCOME_DONE;
         }
 
-        if ($living !== []) {
-            $released = \BCC\Core\Repositories\PeepSoGroupMembershipWriteRepository::releaseOwner($userId, $groupId);
-            if ($released === false) {
-                self::logWriteFailure('owner release', $userId, $groupId);
+        $released = \BCC\Core\Repositories\PeepSoGroupMembershipWriteRepository::releaseOwner($userId, $groupId);
+        if ($released === false) {
+            self::logWriteFailure('owner release', $userId, $groupId);
+            return self::OUTCOME_UNAVAILABLE;
+        }
+        // No row to change is fine when only the owner field was left.
+        if ($released !== 1 && $living !== []) {
+            return self::OUTCOME_CONFLICT;
+        }
+        self::refreshMemberCount($groupId);
+        if ($pointer !== null) {
+            // Not moveOwnerPointer(): that would also clear the field for an
+            // owner whom PeepSo or wp-admin named since the read above.
+            $cleared = \BCC\Core\Repositories\PeepSoGroupMembershipWriteRepository::clearOwnerField($userId, $groupId);
+            clean_post_cache($groupId);
+            if ($cleared !== 1) {
+                self::logWriteFailure('owner release', $userId, $groupId, 'the owner field was not cleared');
                 return self::OUTCOME_UNAVAILABLE;
             }
-            if ($released !== 1) {
-                return self::OUTCOME_CONFLICT;
-            }
-            self::refreshMemberCount($groupId);
-        }
-        if ($pointer !== null && self::moveOwnerPointer($groupId, 0) !== 0) {
-            self::logWriteFailure('owner release', $userId, $groupId, 'the owner pointer did not move');
-            return self::OUTCOME_UNAVAILABLE;
         }
 
         // PeepSo's own screens take none of these locks, see appointOwnerLocked().

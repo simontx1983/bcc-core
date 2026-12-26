@@ -167,13 +167,42 @@ final class PeepSoGroupWriterReleaseOwnerTest extends TestCase
         self::assertSame(0, $this->pointerOf(self::GROUP));
     }
 
-    /** PeepSo has no unique index: a second owner row would keep the powers. */
-    public function testEveryOwnerRowOfTheMemberGoes(): void
+    /** @return array<string, array{int, list<string>, list<string>}> owner field, the member's rows before and after */
+    public static function rowsOfTheMember(): array
     {
-        $this->member(self::GROUP, self::OWNER, 'member_owner');
+        return [
+            'two owner rows'                       => [self::OWNER, ['member_owner', 'member_owner'], ['member', 'member']],
+            'a manager row beside the owner row'   => [self::OWNER, ['member_manager', 'member_owner'], ['member', 'member']],
+            'a moderator row, and no owner field'  => [0, ['member_moderator', 'member_owner'], ['member', 'member']],
+            'the owner field names a manager'      => [self::OWNER, ['member_manager'], ['member']],
+            'the owner field names a moderator'    => [self::OWNER, ['member_moderator'], ['member']],
+            'a ban, read-only and a request stay'  => [self::OWNER, ['banned', 'member_owner', 'member_readonly', 'pending_admin'], ['banned', 'member', 'member_readonly', 'pending_admin']],
+            'no row at all'                        => [self::OWNER, [], []],
+        ];
+    }
+
+    /**
+     * PeepSo has no unique index: any row left with powers would keep them.
+     *
+     * @param list<string> $before
+     * @param list<string> $after
+     */
+    #[DataProvider('rowsOfTheMember')]
+    public function testNoRowOfTheMemberKeepsPowers(int $pointer, array $before, array $after): void
+    {
+        $this->pointer(self::GROUP, $pointer);
+        $this->sql('DELETE FROM {members} WHERE gm_user_id = 7 AND gm_group_id = 40');
+        foreach ($before as $role) {
+            $this->member(self::GROUP, self::OWNER, $role);
+        }
 
         self::assertSame('done', Writer::releaseOwner(self::GROUP, self::OWNER));
-        self::assertNotContains([self::OWNER, 'member_owner'], $this->rows(self::GROUP));
+
+        $own = array_values(array_filter($this->rows(self::GROUP), static fn (array $row): bool => $row[0] === self::OWNER));
+        self::assertSame($after, array_column($own, 1));
+        self::assertSame(0, $this->pointerOf(self::GROUP));
+        self::assertContains([self::HELPER, 'member_manager'], $this->rows(self::GROUP), 'somebody else\'s helper row stays');
+        self::assertSame([self::GROUP], $GLOBALS['__go']['counted']);
     }
 
     /** @return array<string, array{string}> */
@@ -229,32 +258,73 @@ final class PeepSoGroupWriterReleaseOwnerTest extends TestCase
         self::assertCount(1, $GLOBALS['__go']['actions']);
     }
 
-    public function testAnOwnerFieldThatDidNotChangeIsNotDone(): void
+    /** @return array<string, array{string, string, string}> the statement the transfer comes just before, the member's role at the start, the answer */
+    public static function transfers(): array
     {
-        $GLOBALS['__go']['pointer_ok'] = false;
-        self::assertSame('unavailable', Writer::releaseOwner(self::GROUP, self::OWNER));
-        self::assertSame([], $GLOBALS['__go']['actions']);
+        return [
+            'before the owner row write'        => ['/^UPDATE \\S*group_members/', 'member_owner', 'conflict'],
+            'between the two writes'            => ['/^UPDATE \\S*posts/', 'member_owner', 'unavailable'],
+            'when only the owner field is left' => ['/^UPDATE \\S*posts/', 'member', 'unavailable'],
+        ];
+    }
 
-        $GLOBALS['__go']['pointer_ok'] = true;
-        self::assertSame('done', Writer::releaseOwner(self::GROUP, self::OWNER));
+    /** PeepSo's own "make owner" and wp-admin take no lock: whom they name at that moment stays the owner. */
+    #[DataProvider('transfers')]
+    public function testANewOwnerNamedAtThatMomentKeepsTheGroup(string $before, string $role, string $outcome): void
+    {
+        $this->role(self::OWNER, $role);
+        $moved = false;
+        $this->during($before, function () use (&$moved): void {
+            $moved = true;
+            $this->role(self::OWNER, 'member_manager'); // what PeepSo makes of the owner before
+            $this->role(self::RIVAL, 'member_owner');
+            $this->pointer(self::GROUP, self::RIVAL);
+        });
+
+        self::assertSame($outcome, Writer::releaseOwner(self::GROUP, self::OWNER));
+
+        self::assertTrue($moved);
+        self::assertSame(self::RIVAL, $this->pointerOf(self::GROUP));
+        self::assertSame([[self::OWNER, 'member_manager'], [self::RIVAL, 'member_owner'], [self::HELPER, 'member_manager']], $this->rows(self::GROUP));
+        self::assertSame([], $GLOBALS['__go']['actions']);
+        self::assertSame('conflict', Writer::releaseOwner(self::GROUP, self::OWNER), 'and it stays theirs');
+    }
+
+    /** What was loaded before would still name the owner. */
+    public function testThePostIsForgottenAfterTheFieldWrite(): void
+    {
+        $early = null;
+        $this->during('/^UPDATE \S*posts/', static function () use (&$early): void {
+            $early = count($GLOBALS['__go']['cleaned']);
+        });
+        Writer::releaseOwner(self::GROUP, self::OWNER);
+
+        self::assertSame([self::GROUP], array_slice($GLOBALS['__go']['cleaned'], (int) $early));
+    }
+
+    /** @return array<string, array{bool, bool}> whether the owner row, and the owner field, name somebody new */
+    public static function setMeanwhile(): array
+    {
+        return ['in both places' => [true, true], 'only the owner row' => [true, false], 'only the owner field' => [false, true]];
     }
 
     /** PeepSo's own screens take no lock: "done" is only said when both books name nobody after the last write. */
-    public function testAnOwnerSomebodySetMeanwhileIsNotDone(): void
+    #[DataProvider('setMeanwhile')]
+    public function testAnOwnerSomebodySetMeanwhileIsNotDone(bool $row, bool $field): void
     {
         $moved = false;
-        $this->db->beforeQuery = function (string $sql) use (&$moved): void {
+        $this->db->beforeQuery = function (string $sql) use (&$moved, $row, $field): void {
             $moved = $moved || preg_match('/^UPDATE \S*posts/', $sql) === 1;
             // The confirming read: every write of the call is behind us.
             if ($moved && preg_match('/^SELECT p\.ID AS id, u\.ID AS owner_id/', $sql) === 1) {
                 $this->db->beforeQuery = null;
-                $this->role(self::RIVAL, 'member_owner');
-                $this->pointer(self::GROUP, self::RIVAL);
+                $this->role(self::RIVAL, $row ? 'member_owner' : 'member');
+                $this->pointer(self::GROUP, $field ? self::RIVAL : 0);
             }
         };
 
         self::assertSame('unavailable', Writer::releaseOwner(self::GROUP, self::OWNER));
-        self::assertSame(self::RIVAL, $this->pointerOf(self::GROUP), 'what the others did stands');
+        self::assertSame($field ? self::RIVAL : 0, $this->pointerOf(self::GROUP), 'what the others did stands');
         self::assertSame([], $GLOBALS['__go']['actions']);
         self::assertSame('conflict', Writer::releaseOwner(self::GROUP, self::OWNER));
     }
@@ -298,14 +368,22 @@ final class PeepSoGroupWriterReleaseOwnerTest extends TestCase
         self::assertSame([], $this->writes());
     }
 
-    public function testTheWriteOnlyChangesAnOwnerRow(): void
+    public function testTheWritesOnlyChangeWhatTheMemberOwns(): void
     {
-        self::assertSame(0, MembershipWrites::releaseOwner(self::HELPER, self::GROUP));
+        self::assertSame(0, MembershipWrites::releaseOwner(self::HELPER, self::GROUP), 'the group is somebody else\'s');
         self::assertSame(0, MembershipWrites::releaseOwner(self::GONE, self::GROUP));
         self::assertFalse(MembershipWrites::releaseOwner(0, self::GROUP));
         self::assertFalse(MembershipWrites::releaseOwner(self::OWNER, 0));
         self::assertSame(self::OWNER, $this->pointerOf(self::GROUP));
         self::assertContains([self::OWNER, 'member_owner'], $this->rows(self::GROUP));
+
+        // The owner field: only while it names this member, and only a group's.
+        $this->group(50, self::OWNER, 'publish', 'peepso-page');
+        self::assertSame(0, MembershipWrites::clearOwnerField(self::RIVAL, self::GROUP));
+        self::assertSame(0, MembershipWrites::clearOwnerField(self::OWNER, 50));
+        self::assertFalse(MembershipWrites::clearOwnerField(0, self::GROUP));
+        self::assertFalse(MembershipWrites::clearOwnerField(self::OWNER, 0));
+        self::assertSame([self::OWNER, self::OWNER, self::OWNER], array_map($this->pointerOf(...), [self::GROUP, self::OTHER, 50]));
     }
 
     // ── Helpers ──────────────────────────────────────────────────────────
