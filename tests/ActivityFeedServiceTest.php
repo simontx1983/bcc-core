@@ -100,7 +100,6 @@ namespace BCC\Core\Feed\Tests {
         private static function isVisibleGloballyRow(object $row, bool $defer = false): bool
         {
             $ref = new ReflectionMethod(ActivityFeedService::class, 'isVisibleGlobally');
-            $ref->setAccessible(true);
             $out = $ref->invoke(null, $row, $defer);
             self::assertIsBool($out);
             return $out;
@@ -406,7 +405,6 @@ namespace BCC\Core\Feed\Tests {
         private static function isStatusModule(string $module): bool
         {
             $ref = new ReflectionMethod(ActivityFeedService::class, 'isStatusModule');
-            $ref->setAccessible(true);
             $out = $ref->invoke(null, $module);
             self::assertIsBool($out);
             return $out;
@@ -419,7 +417,6 @@ namespace BCC\Core\Feed\Tests {
         private static function collectPrimablePostIds(array $rows): array
         {
             $ref = new ReflectionMethod(ActivityFeedService::class, 'collectPrimablePostIds');
-            $ref->setAccessible(true);
             $out = $ref->invoke(null, $rows);
             self::assertIsArray($out);
             return $out;
@@ -428,7 +425,6 @@ namespace BCC\Core\Feed\Tests {
         private static function isBlogModule(string $module): bool
         {
             $ref = new ReflectionMethod(ActivityFeedService::class, 'isBlogModule');
-            $ref->setAccessible(true);
             $out = $ref->invoke(null, $module);
             self::assertIsBool($out);
             return $out;

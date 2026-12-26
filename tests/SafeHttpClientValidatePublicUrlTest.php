@@ -198,7 +198,6 @@ final class SafeHttpClientValidatePublicUrlTest extends TestCase
         string $wrapped
     ): void {
         $ref = new ReflectionMethod(SafeHttpClient::class, 'isPublicIp');
-        $ref->setAccessible(true);
 
         $flags = FILTER_FLAG_NO_PRIV_RANGE | FILTER_FLAG_NO_RES_RANGE;
         if (defined('FILTER_FLAG_GLOBAL_RANGE')) {
@@ -387,7 +386,6 @@ final class SafeHttpClientValidatePublicUrlTest extends TestCase
     public function testIsPublicIpVerdict(string $ip, bool $expected): void
     {
         $ref = new ReflectionMethod(SafeHttpClient::class, 'isPublicIp');
-        $ref->setAccessible(true);
 
         self::assertSame(
             $expected,
@@ -436,7 +434,6 @@ final class SafeHttpClientValidatePublicUrlTest extends TestCase
     public function testCidrFallbackDeniesIndependentlyOfGlobalRange(string $ip, bool $denied): void
     {
         $ref = new ReflectionMethod(SafeHttpClient::class, 'matchesDeniedIpv4Range');
-        $ref->setAccessible(true);
 
         self::assertSame(
             $denied,
@@ -514,7 +511,6 @@ final class SafeHttpClientValidatePublicUrlTest extends TestCase
         bool $denied
     ): void {
         $ref = new ReflectionMethod(SafeHttpClient::class, 'matchesDeniedPrefix');
-        $ref->setAccessible(true);
 
         self::assertSame(
             $denied,
