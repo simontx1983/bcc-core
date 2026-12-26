@@ -1054,8 +1054,8 @@ final class PeepSoGroupWriter
 
     /**
      * Switch the owner pointer (post_author) and answer who it names
-     * afterwards (0 = nobody), read from a fresh PeepSoGroup. transferOwnership() and
-     * appointOwner() share it.
+     * afterwards (0 = nobody), read from a fresh PeepSoGroup. transferOwnership(),
+     * appointOwner() and releaseOwner() share it.
      */
     private static function moveOwnerPointer(int $groupId, int $toUserId): int
     {
@@ -1108,7 +1108,7 @@ final class PeepSoGroupWriter
 
     /**
      * One change at a time to the community itself: who owns it
-     * (transferOwnership(), appointOwner()), its name, description, privacy
+     * (transferOwnership(), appointOwner(), releaseOwner()), its name, description, privacy
      * and cover (the staff doors). So what such a door read is still true
      * when it writes.
      *
@@ -1268,6 +1268,98 @@ final class PeepSoGroupWriter
         do_action('peepso_action_group_user_role_change_owner', $groupId, $userId);
 
         return self::appointed(self::OUTCOME_DONE, $removed);
+    }
+
+    /**
+     * $userId stops being the owner of a group, and nobody owns it until
+     * appointOwner() gives it to somebody. They stay in it as an ordinary
+     * member, without a helper's powers. The group itself, its members, its
+     * privacy and its posts are not touched.
+     *
+     * This is the SANCTIONED WRITE PATH ONLY, like transferOwnership():
+     * callers MUST have decided first that this member no longer owns it.
+     *
+     * Order: the owner row first, the pointer (post_author) last. If it stops
+     * in between, the member has already lost the owner's rights, and calling
+     * again finishes it.
+     *
+     * Outcomes:
+     *   - DONE         nobody owns the group, also when that was already so
+     *   - CONFLICT     somebody else owns it, on either book, or the owner row
+     *                  changed at that moment; nothing was written
+     *   - REFUSED      no such group; nothing was written
+     *   - UNAVAILABLE  PeepSo missing, a busy lock, a read or write that
+     *                  failed, or both books did not say "nobody" at the end.
+     *                  Part of it may be written; calling again is safe
+     *
+     * @return self::OUTCOME_*
+     */
+    public static function releaseOwner(int $groupId, int $userId): string
+    {
+        if ($groupId <= 0 || $userId <= 0) {
+            return self::OUTCOME_REFUSED;
+        }
+
+        return self::withOwnerLock($groupId, static fn (): string => self::withMemberLock(
+            $groupId,
+            $userId,
+            static fn (): string => self::releaseOwnerLocked($groupId, $userId),
+            self::OUTCOME_UNAVAILABLE
+        ), self::OUTCOME_UNAVAILABLE);
+    }
+
+    /**
+     * releaseOwner() under both locks.
+     *
+     * @return self::OUTCOME_*
+     */
+    private static function releaseOwnerLocked(int $groupId, int $userId): string
+    {
+        if (!class_exists('PeepSoGroup') || !class_exists('PeepSoGroupUsers')) {
+            \BCC\Core\Log\Logger::warning('[bcc-core] PeepSo not loaded — degraded path in ' . __METHOD__);
+            return self::OUTCOME_UNAVAILABLE;
+        }
+        $owners = \BCC\Core\Repositories\PeepSoGroupRepository::ownersOrUnknown([$groupId]);
+        if ($owners === null) {
+            return self::OUTCOME_UNAVAILABLE;
+        }
+        if (!isset($owners[$groupId]) || (int) (new \PeepSoGroup($groupId))->get('id') !== $groupId) {
+            return self::OUTCOME_REFUSED;
+        }
+
+        ['owner_id' => $pointer, 'living_rows' => $living] = $owners[$groupId];
+        if (!in_array($pointer, [null, $userId], true) || array_diff($living, [$userId]) !== []) {
+            return self::OUTCOME_CONFLICT;
+        }
+        if ($pointer === null && $living === []) {
+            return self::OUTCOME_DONE;
+        }
+
+        if ($living !== []) {
+            $released = \BCC\Core\Repositories\PeepSoGroupMembershipWriteRepository::releaseOwner($userId, $groupId);
+            if ($released === false) {
+                self::logWriteFailure('owner release', $userId, $groupId);
+                return self::OUTCOME_UNAVAILABLE;
+            }
+            if ($released !== 1) {
+                return self::OUTCOME_CONFLICT;
+            }
+            self::refreshMemberCount($groupId);
+        }
+        if ($pointer !== null && self::moveOwnerPointer($groupId, 0) !== 0) {
+            self::logWriteFailure('owner release', $userId, $groupId, 'the owner pointer did not move');
+            return self::OUTCOME_UNAVAILABLE;
+        }
+
+        // PeepSo's own screens take none of these locks, see appointOwnerLocked().
+        $after = \BCC\Core\Repositories\PeepSoGroupRepository::ownersOrUnknown([$groupId])[$groupId] ?? null;
+        if ($after === null || $after['owner_id'] !== null || $after['living_rows'] !== []) {
+            self::logWriteFailure('owner release', $userId, $groupId, 'the release could not be confirmed after the writes');
+            return self::OUTCOME_UNAVAILABLE;
+        }
+        do_action('peepso_action_group_user_role_change_member', $groupId, $userId);
+
+        return self::OUTCOME_DONE;
     }
 
     // ── Staff doors: edit a community, change a role, ban, lift a ban ───

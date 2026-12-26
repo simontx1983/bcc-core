@@ -185,6 +185,12 @@ final class PeepSoGroupMembershipWriteRepository
         return self::changeStatus($userId, $groupId, [self::OWNER], self::EX_OWNER);
     }
 
+    /** Owner → ordinary member, when the group is to have no owner for now. Only an owner row changes. */
+    public static function releaseOwner(int $userId, int $groupId): int|false
+    {
+        return self::changeStatus($userId, $groupId, [self::OWNER], self::MEMBER);
+    }
+
     /**
      * Delete an owner row whose account does not exist, checked by the
      * statement itself. Number 0 is such a row too: it never is an account.
