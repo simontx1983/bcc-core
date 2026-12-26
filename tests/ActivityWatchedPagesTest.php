@@ -76,9 +76,9 @@ namespace BCC\Core\Feed\Tests\WatchedPages {
     #[CoversMethod(PeepSoActivityRepository::class, 'getActivities')]
     final class ActivityWatchedPagesTest extends TestCase
     {
-        private const OF_PAGES_31_32 = "((a.act_module_id = 205 AND p.post_type = 'bcc_announcement' AND p.post_parent IN (31,32))"
-            . " OR EXISTS (SELECT 1 FROM wp_postmeta wp_pm WHERE wp_pm.post_id = p.ID AND wp_pm.meta_key = '_bcc_page_id'"
-            . " AND wp_pm.meta_value IN ('31','32')))";
+        /** The end of the condition: the pages' own posts, and nothing after them. */
+        private const OF_PAGES_31_32 = "SELECT ID FROM wp_posts WHERE post_type = 'bcc_announcement' AND post_parent IN (31,32)"
+            . " UNION ALL SELECT post_id FROM wp_postmeta WHERE meta_key = '_bcc_page_id' AND meta_value IN ('31','32')) src)";
 
         private const GROUP_GATE = "vis_pm.meta_key = '_bcc_post_visibility'";
 
@@ -119,7 +119,7 @@ namespace BCC\Core\Feed\Tests\WatchedPages {
             PeepSoActivityRepository::getActivities([11, 12], null, null, null, 10, orWatchedPageIds: [31, 32, 31, 0, -4]);
 
             self::assertStringContainsString(
-                ' AND (p.post_author IN (11,12) OR ' . self::OF_PAGES_31_32 . ') AND ',
+                ' AND p.ID IN (SELECT src.ID FROM (SELECT ID FROM wp_posts WHERE post_author IN (11,12) UNION ALL ' . self::OF_PAGES_31_32 . ' AND ',
                 $this->onlyRead()
             );
         }
@@ -129,8 +129,8 @@ namespace BCC\Core\Feed\Tests\WatchedPages {
             PeepSoActivityRepository::getActivities([], null, null, null, 10, orWatchedPageIds: [31, 32]);
 
             $sql = $this->onlyRead();
-            self::assertStringContainsString(' AND ' . self::OF_PAGES_31_32 . ' AND ', $sql);
-            self::assertStringNotContainsString('p.post_author IN', $sql);
+            self::assertStringContainsString(' AND p.ID IN (SELECT src.ID FROM (' . self::OF_PAGES_31_32 . ' AND ', $sql);
+            self::assertStringNotContainsString('post_author IN', $sql);
         }
 
         public function testNobodyFollowedAndNoPageWatchedReadsNothing(): void
@@ -149,7 +149,7 @@ namespace BCC\Core\Feed\Tests\WatchedPages {
             [$before, $after] = $this->wpdb->activityReads;
             self::assertSame($before, $after);
             self::assertStringContainsString(' AND p.post_author IN (11,12) AND ', $before);
-            self::assertStringNotContainsString('wp_pm.', $before);
+            self::assertStringNotContainsString('UNION', $before);
         }
 
         /** The public feed has no author filter, so pages must not become one. */
@@ -177,7 +177,7 @@ namespace BCC\Core\Feed\Tests\WatchedPages {
             );
 
             $sql  = $this->onlyRead();
-            $rest = explode(self::OF_PAGES_31_32 . ')', $sql, 2)[1] ?? '';
+            $rest = explode(self::OF_PAGES_31_32, $sql, 2)[1] ?? '';
             foreach ([
                 ' AND p.post_author NOT IN (77)',
                 ' AND a.act_id NOT IN (88)',
@@ -219,7 +219,7 @@ namespace BCC\Core\Feed\Tests\WatchedPages {
             $this->wpdb->following = ['11', '12'];
             (new ActivityFeedService(new PeepSoGraphService()))->getFeed(5, 'following', watchedPageIds: [31, 32]);
 
-            self::assertStringContainsString('(p.post_author IN (11,12) OR ' . self::OF_PAGES_31_32 . ')', $this->onlyRead());
+            self::assertStringContainsString('WHERE post_author IN (11,12) UNION ALL ' . self::OF_PAGES_31_32, $this->onlyRead());
         }
 
         public function testFollowingWithPagesOnly(): void

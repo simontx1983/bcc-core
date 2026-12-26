@@ -301,27 +301,34 @@ final class PeepSoActivityRepository
     }
 
     /**
-     * The posts that are a page's own: its announcements, whose page is the
+     * The posts of these authors and these pages' own posts, as a condition
+     * on the post. A page's own posts are its announcements, whose page is the
      * post's parent, and the posts written for it, which carry
      * {@see self::PAGE_TARGET_META}. Whoever wrote them; what the same member
      * writes elsewhere is not the page's.
      *
-     * Binds the page ids TWICE: as integers for the parent, then as strings
-     * for the marker (`meta_value` is text). A per-post EXISTS, so a duplicate
-     * marker row cannot multiply rows.
+     * One list of post ids, and not three conditions joined by OR: each part
+     * then has its own index, while an OR over two tables reads every post
+     * there is. An id that is in the list twice still gives one row.
      *
-     * @param positive-int $pages how many page ids are bound
+     * Binds the authors, the pages as integers for the parent, and the pages
+     * once more as strings for the marker (`meta_value` is text).
+     *
+     * @param int<0, max>  $authors how many author ids are bound
+     * @param positive-int $pages   how many page ids are bound, twice
      */
-    private static function ofPagesSql(int $pages): string
+    private static function ofAuthorsOrPagesSql(int $authors, int $pages): string
     {
         global $wpdb;
-        $ids    = implode(',', array_fill(0, $pages, '%d'));
-        $marked = implode(',', array_fill(0, $pages, '%s'));
+        $ids      = implode(',', array_fill(0, $pages, '%d'));
+        $marked   = implode(',', array_fill(0, $pages, '%s'));
+        $byAuthor = $authors === 0 ? '' : "SELECT ID FROM {$wpdb->posts} WHERE post_author IN ("
+            . implode(',', array_fill(0, $authors, '%d')) . ') UNION ALL ';
 
-        return "((a.act_module_id = 205 AND p.post_type = 'bcc_announcement' AND p.post_parent IN ({$ids}))"
-            . " OR EXISTS (SELECT 1 FROM {$wpdb->postmeta} wp_pm"
-            . " WHERE wp_pm.post_id = p.ID AND wp_pm.meta_key = '" . self::PAGE_TARGET_META . "'"
-            . " AND wp_pm.meta_value IN ({$marked})))";
+        return "p.ID IN (SELECT src.ID FROM ({$byAuthor}"
+            . "SELECT ID FROM {$wpdb->posts} WHERE post_type = 'bcc_announcement' AND post_parent IN ({$ids})"
+            . " UNION ALL SELECT post_id FROM {$wpdb->postmeta}"
+            . " WHERE meta_key = '" . self::PAGE_TARGET_META . "' AND meta_value IN ({$marked})) src)";
     }
 
     /** One fact template shared by list, permalink and pre-limit refusal. */
@@ -364,7 +371,7 @@ final class PeepSoActivityRepository
      * @param list<int>|null $onlyForGroupIds F-416 "My Groups": the groups the viewer is an ACTIVE member of. null (the default, and every pre-existing caller) = no such filter, byte-identical SQL. Non-null = a MEMBER read across those groups: a post qualifies when it is in at least one of them (a per-post EXISTS, so a duplicate `peepso_group_id` row cannot multiply rows) - the same admission as a group's own feed, which admits any post carrying the group, so the union of the viewer's rooms shows exactly what each room shows. The global `public_all` gate and the F-23 syndication gate are SKIPPED, as on the `$onlyForGroupId` path, because members see every post in their own groups, members_only included. ⚠ bcc-core does not check membership here: the caller passes the list (bcc-trust reads it through {@see PeepSoGroupRepository::getActiveMemberGroupIdsOrFail()}). `[]` = a member of nothing → no rows; over {@see self::RESTRICTED_GROUP_IDS_MAX} → no rows (refused, never truncated). Ignored when `$onlyForGroupId` is set. ⚠ Appended LAST: the parameters before it are passed positionally by existing callers.
      * @param list<int>|null $softExcludedAuthorIds Authors dropped EXCEPT on a post inside one of `$softExclusionExemptGroupIds` (F-416: bcc-trust's reputation shadow-limit on "My Groups", which a group's own feed lifts inside NFT holder rooms). null/[] = no such filter. Hard exclusions (blocks) belong in `$excludedAuthorIds`, which no group exempts. A channel only: bcc-core does not know why an author is listed.
      * @param list<int>|null $softExclusionExemptGroupIds Groups whose posts are exempt from `$softExcludedAuthorIds`. Per-post EXISTS. null/[] or over {@see self::RESTRICTED_GROUP_IDS_MAX} = no exemption, so the soft exclusion applies everywhere (restrictive, never leaky). Read only when `$softExcludedAuthorIds` is non-empty.
-     * @param list<int>|null $orWatchedPageIds Pages whose own posts are read ALONGSIDE `$authorIds`: a post qualifies when its author is listed OR it belongs to one of these pages ({@see ofPagesSql()}). Read only on the author path (`$authorIds` non-null); ignored on every other. null/[] (the default, and every pre-existing caller) = byte-identical SQL. `$authorIds === []` with pages here reads the pages alone. It widens only WHO may appear: every exclusion and visibility gate still applies to a page's post as to any other. ⚠ bcc-core does not check who may see a page: the caller passes only pages the viewer may open.
+     * @param list<int>|null $orWatchedPageIds Pages whose own posts are read ALONGSIDE `$authorIds`: a post qualifies when its author is listed OR it belongs to one of these pages ({@see ofAuthorsOrPagesSql()}). Read only on the author path (`$authorIds` non-null); ignored on every other. null/[] (the default, and every pre-existing caller) = byte-identical SQL. `$authorIds === []` with pages here reads the pages alone. It widens only WHO may appear: every exclusion and visibility gate still applies to a page's post as to any other. ⚠ bcc-core does not check who may see a page: the caller passes only pages the viewer may open.
      * @return list<ActivityRow>
      * @phpstan-return list<ActivityRow>
      * @throws ActivityReadFailedException only when `$throwOnReadFailure` is true
@@ -482,19 +489,14 @@ final class PeepSoActivityRepository
         $params     = [];
 
         if ($authorIds !== null) {
-            $sources = [];
-            if ($authorIds !== []) {
-                $placeholders = implode(',', array_fill(0, count($authorIds), '%d'));
-                $sources[]    = "p.post_author IN ({$placeholders})";
-                foreach ($authorIds as $id) {
-                    $params[] = (int) $id;
-                }
+            $placeholders = implode(',', array_fill(0, count($authorIds), '%d'));
+            $where[]      = $watchedPageIds === []
+                ? "p.post_author IN ({$placeholders})"
+                : self::ofAuthorsOrPagesSql(count($authorIds), count($watchedPageIds));
+            foreach ($authorIds as $id) {
+                $params[] = (int) $id;
             }
-            if ($watchedPageIds !== []) {
-                $sources[] = self::ofPagesSql(count($watchedPageIds));
-                array_push($params, ...$watchedPageIds, ...array_map('strval', $watchedPageIds));
-            }
-            $where[] = count($sources) === 1 ? $sources[0] : '(' . implode(' OR ', $sources) . ')';
+            array_push($params, ...$watchedPageIds, ...array_map('strval', $watchedPageIds));
         }
 
         if ($excludedAuthorIds !== null && $excludedAuthorIds !== []) {
