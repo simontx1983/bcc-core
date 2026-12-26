@@ -51,7 +51,6 @@ namespace BCC\Core\Tests\BlogRow {
         private static function body(string|int $module, int|string $externalId): array
         {
             $m = new ReflectionMethod(ActivityFeedService::class, 'resolveBody');
-            $m->setAccessible(true);
             /** @var array<string, mixed> */
             return $m->invoke(null, (object) ['act_module_id' => $module, 'act_external_id' => $externalId]);
         }

@@ -375,7 +375,6 @@ final class SafeHttpClientDnsPinScopeTest extends TestCase
     private static function format(string $host, int $port, string $ip): string
     {
         $m = (new ReflectionClass(SafeHttpClient::class))->getMethod('formatResolveEntry');
-        $m->setAccessible(true);
 
         /** @var string $out */
         $out = $m->invoke(null, $host, $port, $ip);
@@ -395,7 +394,6 @@ final class SafeHttpClientDnsPinScopeTest extends TestCase
     private static function clearDnsCache(): void
     {
         $p = (new ReflectionClass(SafeHttpClient::class))->getProperty('dnsCache');
-        $p->setAccessible(true);
         $p->setValue(null, []);
     }
 }

@@ -107,7 +107,6 @@ final class CosmosVerifySignatureTest extends TestCase
     private static function callPrivate(string $method, array $args): mixed
     {
         $ref = new ReflectionMethod(CosmosSignatureVerifier::class, $method);
-        $ref->setAccessible(true);
         return $ref->invokeArgs(null, $args);
     }
 

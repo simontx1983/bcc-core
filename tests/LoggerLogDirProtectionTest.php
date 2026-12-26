@@ -93,7 +93,6 @@ final class LoggerLogDirProtectionTest extends TestCase
     {
         foreach (['initialised' => false, 'protectionReported' => false, 'log_file' => null] as $name => $value) {
             $p = new ReflectionProperty(Logger::class, $name);
-            $p->setAccessible(true);
             $p->setValue(null, $value);
         }
     }
@@ -114,7 +113,6 @@ final class LoggerLogDirProtectionTest extends TestCase
 
         try {
             $m = new \ReflectionMethod(Logger::class, 'ensureInit');
-            $m->setAccessible(true);
             $m->invoke(null);
         } finally {
             restore_error_handler();
@@ -124,7 +122,6 @@ final class LoggerLogDirProtectionTest extends TestCase
     private static function logFile(): ?string
     {
         $p = new ReflectionProperty(Logger::class, 'log_file');
-        $p->setAccessible(true);
 
         /** @var string|null $v */
         $v = $p->getValue();

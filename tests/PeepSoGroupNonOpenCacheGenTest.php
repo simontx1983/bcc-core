@@ -66,7 +66,6 @@ final class PeepSoGroupNonOpenCacheGenTest extends TestCase
     private static function nonOpenCacheKey(int $limit): string
     {
         $ref = new ReflectionMethod(PeepSoGroupRepository::class, 'nonOpenCacheKey');
-        $ref->setAccessible(true);
         $out = $ref->invoke(null, $limit);
         self::assertIsString($out);
         return $out;

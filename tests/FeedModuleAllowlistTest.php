@@ -725,7 +725,6 @@ namespace BCC\Core\Feed\Tests\ModuleAllowlist {
         private static function isPublicFeedModule(string $module): bool
         {
             $ref = new ReflectionMethod(ActivityFeedService::class, 'isPublicFeedModule');
-            $ref->setAccessible(true);
             $out = $ref->invoke(null, $module);
             self::assertIsBool($out);
             return $out;

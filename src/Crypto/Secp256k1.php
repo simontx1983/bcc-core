@@ -293,10 +293,10 @@ final class Secp256k1
             $s = "\x00" . $s;
         }
 
-        $rDer = "\x02" . chr(strlen($r)) . $r;
-        $sDer = "\x02" . chr(strlen($s)) . $s;
+        $rDer = "\x02" . chr(strlen($r) & 0xFF) . $r;
+        $sDer = "\x02" . chr(strlen($s) & 0xFF) . $s;
 
-        return "\x30" . chr(strlen($rDer) + strlen($sDer)) . $rDer . $sDer;
+        return "\x30" . chr((strlen($rDer) + strlen($sDer)) & 0xFF) . $rDer . $sDer;
     }
 
     /**
@@ -322,7 +322,7 @@ final class Secp256k1
 
         $bitString = "\x03" . chr(1 + strlen($compressed)) . "\x00" . $compressed;
 
-        $spki = "\x30" . chr(strlen($algSeq) + strlen($bitString)) . $algSeq . $bitString;
+        $spki = "\x30" . chr((strlen($algSeq) + strlen($bitString)) & 0xFF) . $algSeq . $bitString;
 
         $pem = "-----BEGIN PUBLIC KEY-----\n"
              . chunk_split(base64_encode($spki), 64, "\n")

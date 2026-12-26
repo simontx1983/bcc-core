@@ -575,7 +575,6 @@ final class PublicTrendingHashtagsTest extends TestCase
         $log = (string) tempnam(sys_get_temp_dir(), 'bcctrend');
         foreach (['initialised' => true, 'log_file' => $log] as $name => $value) {
             $p = new \ReflectionProperty(\BCC\Core\Log\Logger::class, $name);
-            $p->setAccessible(true);
             $p->setValue(null, $value);
         }
         return $log;
@@ -949,7 +948,6 @@ final class PublicTrendingHashtagsTest extends TestCase
         $log = (string) tempnam(sys_get_temp_dir(), 'bcctrend');
         foreach (['initialised' => true, 'log_file' => $log] as $name => $value) {
             $p = new \ReflectionProperty(\BCC\Core\Log\Logger::class, $name);
-            $p->setAccessible(true);
             $p->setValue(null, $value);
         }
         self::storeCopy([['a', 1]], 1);
