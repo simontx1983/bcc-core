@@ -3,6 +3,12 @@ includes:
 
 parameters:
     level: 8
+    # Analyse for every PHP the code runs on, whatever the runner is: from 8.1,
+    # which it needs (readonly properties, `never`), up to production's minor
+    # version, 8.5. bcc-search and bcc-trust set their range the same way.
+    phpVersion:
+        min: 80100
+        max: 80599
     paths:
         - src/
     bootstrapFiles:
