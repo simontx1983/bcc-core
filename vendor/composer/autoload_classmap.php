@@ -103,6 +103,7 @@ return array(
     'BCC\\Core\\PeepSo\\PeepSoPhotoWriter' => $baseDir . '/src/PeepSo/PeepSoPhotoWriter.php',
     'BCC\\Core\\PeepSo\\PeepSoReactionWriter' => $baseDir . '/src/PeepSo/PeepSoReactionWriter.php',
     'BCC\\Core\\PeepSo\\PeepSoStatusWriter' => $baseDir . '/src/PeepSo/PeepSoStatusWriter.php',
+    'BCC\\Core\\PeepSo\\PeepSoStoredAddress' => $baseDir . '/src/PeepSo/PeepSoStoredAddress.php',
     'BCC\\Core\\PeepSo\\PeepSoVersionLock' => $baseDir . '/src/PeepSo/PeepSoVersionLock.php',
     'BCC\\Core\\Permissions\\Permissions' => $baseDir . '/src/Permissions/Permissions.php',
     'BCC\\Core\\Repositories\\DbMetricsRepository' => $baseDir . '/src/Repositories/DbMetricsRepository.php',

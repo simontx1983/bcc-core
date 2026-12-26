@@ -521,6 +521,10 @@ add_filter(
     3
 );
 
+// Posts, comments and private messages are stored without the sender's
+// network address. PeepSo's limit on failed sign-ins still gets it.
+add_filter('peepso_get_ip_address', [\BCC\Core\PeepSo\PeepSoStoredAddress::class, 'keepForSignInOnly']);
+
 // ── System health filter contributors ──────────────────────────
 // Phase 3 of the post-stabilization observability initiative
 // (2026-05-09). Each plugin contributes a top-level block via

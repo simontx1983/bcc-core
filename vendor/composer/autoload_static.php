@@ -118,6 +118,7 @@ class ComposerStaticInitea7b703606a2e0006d221abf64e2ef6e
         'BCC\\Core\\PeepSo\\PeepSoPhotoWriter' => __DIR__ . '/../..' . '/src/PeepSo/PeepSoPhotoWriter.php',
         'BCC\\Core\\PeepSo\\PeepSoReactionWriter' => __DIR__ . '/../..' . '/src/PeepSo/PeepSoReactionWriter.php',
         'BCC\\Core\\PeepSo\\PeepSoStatusWriter' => __DIR__ . '/../..' . '/src/PeepSo/PeepSoStatusWriter.php',
+        'BCC\\Core\\PeepSo\\PeepSoStoredAddress' => __DIR__ . '/../..' . '/src/PeepSo/PeepSoStoredAddress.php',
         'BCC\\Core\\PeepSo\\PeepSoVersionLock' => __DIR__ . '/../..' . '/src/PeepSo/PeepSoVersionLock.php',
         'BCC\\Core\\Permissions\\Permissions' => __DIR__ . '/../..' . '/src/Permissions/Permissions.php',
         'BCC\\Core\\Repositories\\DbMetricsRepository' => __DIR__ . '/../..' . '/src/Repositories/DbMetricsRepository.php',
