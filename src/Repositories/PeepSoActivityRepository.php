@@ -300,6 +300,30 @@ final class PeepSoActivityRepository
             . " OR CAST(pc_pm.meta_value AS BINARY) <> '{$module}'))";
     }
 
+    /**
+     * The posts that are a page's own: its announcements, whose page is the
+     * post's parent, and the posts written for it, which carry
+     * {@see self::PAGE_TARGET_META}. Whoever wrote them; what the same member
+     * writes elsewhere is not the page's.
+     *
+     * Binds the page ids TWICE: as integers for the parent, then as strings
+     * for the marker (`meta_value` is text). A per-post EXISTS, so a duplicate
+     * marker row cannot multiply rows.
+     *
+     * @param positive-int $pages how many page ids are bound
+     */
+    private static function ofPagesSql(int $pages): string
+    {
+        global $wpdb;
+        $ids    = implode(',', array_fill(0, $pages, '%d'));
+        $marked = implode(',', array_fill(0, $pages, '%s'));
+
+        return "((a.act_module_id = 205 AND p.post_type = 'bcc_announcement' AND p.post_parent IN ({$ids}))"
+            . " OR EXISTS (SELECT 1 FROM {$wpdb->postmeta} wp_pm"
+            . " WHERE wp_pm.post_id = p.ID AND wp_pm.meta_key = '" . self::PAGE_TARGET_META . "'"
+            . " AND wp_pm.meta_value IN ({$marked})))";
+    }
+
     /** One fact template shared by list, permalink and pre-limit refusal. */
     private static function pageClassSql(): string
     {
@@ -340,6 +364,7 @@ final class PeepSoActivityRepository
      * @param list<int>|null $onlyForGroupIds F-416 "My Groups": the groups the viewer is an ACTIVE member of. null (the default, and every pre-existing caller) = no such filter, byte-identical SQL. Non-null = a MEMBER read across those groups: a post qualifies when it is in at least one of them (a per-post EXISTS, so a duplicate `peepso_group_id` row cannot multiply rows) - the same admission as a group's own feed, which admits any post carrying the group, so the union of the viewer's rooms shows exactly what each room shows. The global `public_all` gate and the F-23 syndication gate are SKIPPED, as on the `$onlyForGroupId` path, because members see every post in their own groups, members_only included. ⚠ bcc-core does not check membership here: the caller passes the list (bcc-trust reads it through {@see PeepSoGroupRepository::getActiveMemberGroupIdsOrFail()}). `[]` = a member of nothing → no rows; over {@see self::RESTRICTED_GROUP_IDS_MAX} → no rows (refused, never truncated). Ignored when `$onlyForGroupId` is set. ⚠ Appended LAST: the parameters before it are passed positionally by existing callers.
      * @param list<int>|null $softExcludedAuthorIds Authors dropped EXCEPT on a post inside one of `$softExclusionExemptGroupIds` (F-416: bcc-trust's reputation shadow-limit on "My Groups", which a group's own feed lifts inside NFT holder rooms). null/[] = no such filter. Hard exclusions (blocks) belong in `$excludedAuthorIds`, which no group exempts. A channel only: bcc-core does not know why an author is listed.
      * @param list<int>|null $softExclusionExemptGroupIds Groups whose posts are exempt from `$softExcludedAuthorIds`. Per-post EXISTS. null/[] or over {@see self::RESTRICTED_GROUP_IDS_MAX} = no exemption, so the soft exclusion applies everywhere (restrictive, never leaky). Read only when `$softExcludedAuthorIds` is non-empty.
+     * @param list<int>|null $orWatchedPageIds Pages whose own posts are read ALONGSIDE `$authorIds`: a post qualifies when its author is listed OR it belongs to one of these pages ({@see ofPagesSql()}). Read only on the author path (`$authorIds` non-null); ignored on every other. null/[] (the default, and every pre-existing caller) = byte-identical SQL. `$authorIds === []` with pages here reads the pages alone. It widens only WHO may appear: every exclusion and visibility gate still applies to a page's post as to any other. ⚠ bcc-core does not check who may see a page: the caller passes only pages the viewer may open.
      * @return list<ActivityRow>
      * @phpstan-return list<ActivityRow>
      * @throws ActivityReadFailedException only when `$throwOnReadFailure` is true
@@ -367,7 +392,8 @@ final class PeepSoActivityRepository
         bool $throwOnReadFailure = false,
         ?array $onlyForGroupIds = null,
         ?array $softExcludedAuthorIds = null,
-        ?array $softExclusionExemptGroupIds = null
+        ?array $softExclusionExemptGroupIds = null,
+        ?array $orWatchedPageIds = null
     ): array {
         global $wpdb;
 
@@ -390,9 +416,15 @@ final class PeepSoActivityRepository
             );
         }
 
+        // The watched pages widen the author filter and nothing else.
+        $watchedPageIds = $authorIds === null ? [] : array_values(array_unique(array_filter(
+            array_map('intval', $orWatchedPageIds ?? []),
+            static fn (int $id): bool => $id > 0
+        )));
+
         // Empty filter set means "no possible matches" — short-circuit before
         // building a SQL IN () clause that would otherwise be invalid.
-        if ($authorIds === [] || $moduleIds === []) {
+        if (($authorIds === [] && $watchedPageIds === []) || $moduleIds === []) {
             return [];
         }
         if ($onlyForGroupId !== null && $onlyForGroupId <= 0) {
@@ -450,11 +482,19 @@ final class PeepSoActivityRepository
         $params     = [];
 
         if ($authorIds !== null) {
-            $placeholders = implode(',', array_fill(0, count($authorIds), '%d'));
-            $where[]      = "p.post_author IN ({$placeholders})";
-            foreach ($authorIds as $id) {
-                $params[] = (int) $id;
+            $sources = [];
+            if ($authorIds !== []) {
+                $placeholders = implode(',', array_fill(0, count($authorIds), '%d'));
+                $sources[]    = "p.post_author IN ({$placeholders})";
+                foreach ($authorIds as $id) {
+                    $params[] = (int) $id;
+                }
             }
+            if ($watchedPageIds !== []) {
+                $sources[] = self::ofPagesSql(count($watchedPageIds));
+                array_push($params, ...$watchedPageIds, ...array_map('strval', $watchedPageIds));
+            }
+            $where[] = count($sources) === 1 ? $sources[0] : '(' . implode(' OR ', $sources) . ')';
         }
 
         if ($excludedAuthorIds !== null && $excludedAuthorIds !== []) {
@@ -748,12 +788,13 @@ final class PeepSoActivityRepository
         // drop the gate on a site-wide read with no deny list and no parity
         // clause — the widest possible hole, opened by one argument. The
         // claim is only honoured when the query really is confined to the
-        // viewer's own rows: exactly one author id, and that id is the
-        // viewer. A mismatched, absent or multi-author read relaxes
-        // nothing, so the repository verifies the premise instead of
-        // trusting the label.
+        // viewer's own rows: exactly one author id, that id is the viewer,
+        // and no watched page brings other authors in. A mismatched, absent
+        // or multi-author read relaxes nothing, so the repository verifies
+        // the premise instead of trusting the label.
         $authorScopedProven = $groupGateMode === self::GROUP_GATE_AUTHOR_SCOPED
             && $viewerId > 0
+            && $watchedPageIds === []
             && is_array($authorIds)
             && count($authorIds) === 1
             && (int) reset($authorIds) === $viewerId;

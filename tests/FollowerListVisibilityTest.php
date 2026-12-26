@@ -56,6 +56,35 @@ namespace BCC\Core\Feed\Tests\FollowerVisibility {
             return $wpdb;
         }
 
+        // ── the rule, for a list kept somewhere else ───────────────────
+
+        /**
+         * bcc-trust lists a page's watchers from its own table with this
+         * clause, so it must be the one the follower list uses, friends
+         * cleaned and capped included.
+         */
+        public function testTheClauseOnItsOwnIsTheOneTheFollowerListUses(): void
+        {
+            $wpdb = $this->installWpdb();
+            $tooMany = range(1, PeepSoFollowerRepository::VIEWER_FRIEND_IDS_MAX + 1);
+
+            foreach ([null, [], [9, 8, 9, 0, -2], $tooMany] as $friends) {
+                [$join, $where, $params] = PeepSoFollowerRepository::visibilityClause('uf_active_user_id', 5, $friends);
+
+                $list = (new \ReflectionMethod(PeepSoFollowerRepository::class, 'cleanFriendIds'))->invoke(null, $friends);
+                self::assertSame([5, 5, 5, ...$list], $params);
+                self::assertSame(substr_count($join . $where, '%d'), count($params));
+
+                $clause = $wpdb->prepare($where, ...$params);
+                self::assertStringContainsString('pu.usr_id = uf_active_user_id', $join);
+                PeepSoFollowerRepository::getFollowers(77, 10, 0, 5, $friends, true);
+                self::assertStringContainsString(
+                    trim((string) preg_replace('/\s+/', ' ', $clause)),
+                    (string) preg_replace('/\s+/', ' ', $wpdb->lastSql)
+                );
+            }
+        }
+
         // ── OFF by default ─────────────────────────────────────────────
 
         public function testFollowersIsUnchangedWhenTheSwitchIsOff(): void
