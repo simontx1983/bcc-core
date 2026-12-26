@@ -69,15 +69,23 @@ final class PeepSoFollowerRepository
      * table belongs to an add-on which may not be installed, and a
      * missing table would turn these reads into SQL errors.
      *
-     * @param list<int> $friendIds already cleaned and capped by the caller
+     * Public because bcc-trust lists the members who watch a page from a table
+     * of its own, and who may be named is one rule.
+     *
+     * ⚠ `$listedCol` goes into the SQL as it is: a column name written in
+     * code, never a value from a request.
+     *
+     * @param list<int>|null $friendIds the viewer's friends; cleaned and capped here
      * @return array{0: string, 1: string, 2: list<int>} [join, where, params]
      */
-    private static function visibilityClause(
+    public static function visibilityClause(
         string $listedCol,
         int $viewerId,
-        array $friendIds
+        ?array $friendIds
     ): array {
         global $wpdb;
+
+        $friendIds = self::cleanFriendIds($friendIds);
 
         $join = ' LEFT JOIN ' . $wpdb->prefix . 'peepso_users pu ON pu.usr_id = ' . $listedCol;
 
@@ -162,7 +170,7 @@ final class PeepSoFollowerRepository
             [$visJoin, $visWhere, $visParams] = self::visibilityClause(
                 'uf_passive_user_id',
                 $viewerId,
-                self::cleanFriendIds($viewerFriendIds)
+                $viewerFriendIds
             );
         }
 
@@ -211,7 +219,7 @@ final class PeepSoFollowerRepository
             [$visJoin, $visWhere, $visParams] = self::visibilityClause(
                 'uf_active_user_id',
                 $viewerId,
-                self::cleanFriendIds($viewerFriendIds)
+                $viewerFriendIds
             );
         }
 
@@ -542,7 +550,6 @@ final class PeepSoFollowerRepository
         // count computed by a different rule than its list is how a
         // filtered follower list ends up advertising rows it will never
         // show.
-        $friends      = $enforceProfileVisibility ? self::cleanFriendIds($viewerFriendIds) : [];
         $ingJoin      = '';
         $ingWhere     = '';
         $ingParams    = [];
@@ -550,8 +557,8 @@ final class PeepSoFollowerRepository
         $ersWhere     = '';
         $ersParams    = [];
         if ($enforceProfileVisibility) {
-            [$ingJoin, $ingWhere, $ingParams] = self::visibilityClause('uf_passive_user_id', $viewerId, $friends);
-            [$ersJoin, $ersWhere, $ersParams] = self::visibilityClause('uf_active_user_id', $viewerId, $friends);
+            [$ingJoin, $ingWhere, $ingParams] = self::visibilityClause('uf_passive_user_id', $viewerId, $viewerFriendIds);
+            [$ersJoin, $ersWhere, $ersParams] = self::visibilityClause('uf_active_user_id', $viewerId, $viewerFriendIds);
         }
 
         $following = (int) $wpdb->get_var($wpdb->prepare(
