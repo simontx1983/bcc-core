@@ -499,7 +499,7 @@ final class ImageNormaliser
             if (in_array($type, $keepTypes, true)) {
                 if ($type === 'VP8X' && $len >= 10) {
                     $animated   = (ord($payload[0]) & 0x02) !== 0;
-                    $payload[0] = chr(ord($payload[0]) & ~0x0C); // no EXIF (0x08), no XMP (0x04)
+                    $payload[0] = chr(ord($payload[0]) & ~0x0C & 0xFF); // no EXIF (0x08), no XMP (0x04)
                 }
                 if ($type === 'VP8 ' || $type === 'VP8L' || $type === 'ANMF') {
                     $sawPicture = true;
