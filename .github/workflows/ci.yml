@@ -24,7 +24,7 @@ jobs:
           # Matches production and staging (8.3.30). Was '8.2' with nothing
           # depending on it — see docs/environment.md: a green check from the
           # one environment that does not match production is false confidence.
-          php-version: '8.3'
+          php-version: '8.5'
           # gmp is required by EthSignatureVerifier (secp256k1 ecrecover).
           # pdo_sqlite runs the §F-02 visibility clause for real in
           # PostVisibilityLevelSqlAgreementTest, which FAILS rather than
@@ -44,11 +44,23 @@ jobs:
       - name: Composer classmap parity (committed vendor, pre-install)
         run: php scripts/composer-classmap-guard.php
 
+      # Trial only: every notice PHP 8.5 gives while it reads a file, shipped
+      # packages included. Never fails; the list is what is wanted.
+      - name: Trial - what PHP 8.5 says about our files and the shipped packages
+        if: ${{ !cancelled() }}
+        run: |
+          php -v
+          git ls-files '*.php' | tr '\n' '\0' | xargs -0 -n1 -P4 php -d error_reporting=-1 -d display_errors=1 -d log_errors=0 -l 2>&1 | grep -vE '^(No syntax errors detected|\s*$)' | sort | uniq > /tmp/lint.txt || true
+          wc -l /tmp/lint.txt
+          head -400 /tmp/lint.txt
+
       - name: Install dependencies
         run: composer install --no-interaction --no-progress --prefer-dist
 
       - name: PHPStan (level 8)
+        if: ${{ !cancelled() }}
         run: vendor/bin/phpstan analyse --memory-limit=4G
 
       - name: Unit tests
-        run: composer test
+        if: ${{ !cancelled() }}
+        run: composer test -- --display-deprecations --display-warnings --display-notices
