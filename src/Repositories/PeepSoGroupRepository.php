@@ -346,7 +346,8 @@ final class PeepSoGroupRepository
      * Bulk-fetch group post info (id, slug, title, content, member_count)
      * for a set of group_ids. Used by the User view-model's `halls`
      * field and by the cross-kind discovery endpoint to enrich each
-     * group with display info — single query, no N+1.
+     * group with display info — one query per
+     * {@see GROUP_INFO_PER_QUERY} groups, no N+1.
      *
      * `post_content` is the group description as PeepSo stores it.
      * Callers are responsible for stripping tags + truncating before
@@ -363,11 +364,16 @@ final class PeepSoGroupRepository
         return self::findManyByIdsOrUnknown($groupIds) ?? [];
     }
 
+    /** Groups per query in {@see findManyByIdsOrUnknown()}. */
+    private const GROUP_INFO_PER_QUERY = 200;
+
     /**
      * {@see findManyByIds()}, with null when the read did not run. A group
-     * that is missing from the answer is then one that does not exist.
+     * that is missing from the answer is then one that does not exist: a
+     * long list is read in portions, and one portion that can't be read
+     * makes the whole answer null, never a shorter one.
      *
-     * @param int[] $groupIds At most 200 are answered.
+     * @param int[] $groupIds
      * @return array<int, object{id: numeric-string, post_name: string, post_title: string, post_content: string, member_count: numeric-string}>|null
      */
     public static function findManyByIdsOrUnknown(array $groupIds): ?array
@@ -376,20 +382,21 @@ final class PeepSoGroupRepository
             return [];
         }
 
-        $sql = self::groupInfoSql($groupIds, false);
-        if ($sql === null) {
-            return null;
-        }
-
-        /** @var list<object{id: numeric-string, post_name: string, post_title: string, post_content: string, member_count: numeric-string}>|null $rows */
-        $rows = self::trustedRows($sql);
-        if ($rows === null) {
-            return null;
-        }
-
         $map = [];
-        foreach ($rows as $row) {
-            $map[(int) $row->id] = $row;
+        foreach (array_chunk($groupIds, self::GROUP_INFO_PER_QUERY) as $portion) {
+            $sql = self::groupInfoSql($portion, false);
+            if ($sql === null) {
+                return null;
+            }
+
+            /** @var list<object{id: numeric-string, post_name: string, post_title: string, post_content: string, member_count: numeric-string}>|null $rows */
+            $rows = self::trustedRows($sql);
+            if ($rows === null) {
+                return null;
+            }
+            foreach ($rows as $row) {
+                $map[(int) $row->id] = $row;
+            }
         }
         return $map;
     }
@@ -525,7 +532,7 @@ final class PeepSoGroupRepository
         $join = $publishedIdentity ? '' : " LEFT JOIN {$members} gm ON gm.gm_group_id = p.ID AND gm.gm_user_status LIKE %s";
         $status = $publishedIdentity ? ' AND p.post_status = %s' : '';
         $group = $publishedIdentity ? '' : ' GROUP BY p.ID';
-        $limit = $publishedIdentity ? count($groupIds) + 1 : 200;
+        $limit = $publishedIdentity ? count($groupIds) + 1 : self::GROUP_INFO_PER_QUERY;
         $args = $publishedIdentity ? array_merge([self::POST_TYPE, self::POST_STATUS], $groupIds)
             : array_merge([self::ACTIVE_MEMBER_STATUS, self::POST_TYPE], $groupIds);
         return $wpdb->prepare(
