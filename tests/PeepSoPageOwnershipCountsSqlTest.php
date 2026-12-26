@@ -22,12 +22,16 @@ if (!\defined('ARRAY_A')) {
  * `peepso-page` that is not secret (the shared PeepSoPagePrivacy rule).
  * Rationale: F-427 (private tracker).
  *
+ * The kind of a page is its stored `_bcc_page_type`, as on its card, never
+ * a PeepSo page category.
+ *
  * This pins the condition and that every reader carries it. bcc-trust's
  * integration suite runs the statements against MySQL 8 and MariaDB.
  */
 #[CoversMethod(PeepSoPageRepository::class, 'listablePageSql')]
 #[CoversMethod(PeepSoPageRepository::class, 'getOwnedPageTypeCountsForUsers')]
 #[CoversMethod(PeepSoPageRepository::class, 'getUserIdsOwningPagesOfType')]
+#[CoversMethod(PeepSoPageRepository::class, 'isValidType')]
 final class PeepSoPageOwnershipCountsSqlTest extends TestCase
 {
     private const LISTABLE =
@@ -39,6 +43,13 @@ final class PeepSoPageOwnershipCountsSqlTest extends TestCase
         . " WHERE bcc_page_priv.post_id = pm.pm_page_id"
         . " AND bcc_page_priv.meta_key = 'peepso_page_privacy'"
         . " AND CAST(bcc_page_priv.meta_value AS UNSIGNED) = 2)";
+
+    /** The page's first stored kind; none or an empty one is a project page. */
+    private const KIND =
+        "COALESCE(NULLIF((SELECT CAST(bcc_kind.meta_value AS BINARY) FROM wp_postmeta bcc_kind"
+        . " WHERE bcc_kind.post_id = pm.pm_page_id"
+        . " AND bcc_kind.meta_key = '_bcc_page_type'"
+        . " ORDER BY bcc_kind.meta_id ASC LIMIT 1), ''), 'builder')";
 
     /** @var mixed */
     private $priorWpdb;
@@ -137,26 +148,57 @@ final class PeepSoPageOwnershipCountsSqlTest extends TestCase
         $sql = $this->wpdb->queries[0];
         self::assertStringContainsString("pm.pm_user_status = 'member_owner'", $sql);
         self::assertStringContainsString('AND ' . self::LISTABLE . ' GROUP BY pm.pm_user_id', $sql);
+        self::assertStringContainsString(self::KIND, $sql, 'the kind is the one the page card shows');
+        self::assertStringNotContainsString('peepso_page_categories', $sql);
     }
 
-    public function testTheTypeFilterStillBindsItsCategorySlugs(): void
+    /** @return iterable<string, array{0: string, 1: string}> */
+    public static function storedKinds(): iterable
     {
-        PeepSoPageRepository::getUserIdsOwningPagesOfType('validator');
-
-        self::assertStringContainsString("cat.post_name IN ('vaildators','validators')", $this->wpdb->queries[0]);
+        yield 'validators'      => ['validator', 'validator'];
+        yield 'projects'        => ['project', 'builder'];
+        yield 'NFT collections' => ['nft', 'nft'];
     }
 
-    public function testCountsStillMapCategorySlugsToTypes(): void
+    #[DataProvider('storedKinds')]
+    public function testTheTypeFilterAsksForTheStoredKind(string $type, string $stored): void
+    {
+        $this->wpdb->rows = [['user_id' => '5'], ['user_id' => '9'], ['user_id' => '0']];
+
+        self::assertSame([5, 9], PeepSoPageRepository::getUserIdsOwningPagesOfType($type));
+        self::assertStringContainsString('AND ' . self::KIND . " = '{$stored}' AND ", $this->wpdb->queries[0]);
+    }
+
+    /** @return iterable<string, array{0: string, 1: bool}> */
+    public static function typesWithoutAStoredKind(): iterable
+    {
+        yield 'dao, a chip without pages'   => ['dao', true];
+        yield 'not a type'                  => ['other', false];
+        yield 'a stored kind, not a type'   => ['builder', false];
+    }
+
+    #[DataProvider('typesWithoutAStoredKind')]
+    public function testATypeWithoutAStoredKindListsNobodyAndReadsNothing(string $type, bool $accepted): void
+    {
+        $this->wpdb->rows = [['user_id' => '5']];
+
+        self::assertSame($accepted, PeepSoPageRepository::isValidType($type));
+        self::assertSame([], PeepSoPageRepository::getUserIdsOwningPagesOfType($type));
+        self::assertSame([], $this->wpdb->queries);
+    }
+
+    public function testCountsMapTheStoredKindToTheType(): void
     {
         $this->wpdb->rows = [
-            ['user_id' => '5', 'type_slug' => 'vaildators', 'c' => '1'],
-            ['user_id' => '5', 'type_slug' => 'builders', 'c' => '2'],
-            ['user_id' => '9', 'type_slug' => 'unknown-slug', 'c' => '4'],
+            ['user_id' => '5', 'stored_kind' => 'validator', 'c' => '1'],
+            ['user_id' => '5', 'stored_kind' => 'builder', 'c' => '2'],
+            ['user_id' => '5', 'stored_kind' => 'nft', 'c' => '3'],
+            ['user_id' => '9', 'stored_kind' => 'unknown-kind', 'c' => '4'],
         ];
 
         self::assertSame(
             [
-                5 => ['validator' => 1, 'project' => 2, 'nft' => 0, 'dao' => 0],
+                5 => ['validator' => 1, 'project' => 2, 'nft' => 3, 'dao' => 0],
                 9 => ['validator' => 0, 'project' => 0, 'nft' => 0, 'dao' => 0],
             ],
             PeepSoPageRepository::getOwnedPageTypeCountsForUsers([5, 9])

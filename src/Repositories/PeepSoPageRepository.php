@@ -7,24 +7,22 @@ if (!defined('ABSPATH')) {
 }
 
 /**
- * Read-only access to PeepSo page ownership + categorization.
+ * Read-only access to PeepSo page ownership, per kind of page.
  *
  * Backing tables:
  *   - {prefix}peepso_page_members  (pm_user_id, pm_page_id, pm_user_status)
- *   - {prefix}peepso_page_categories (pm_page_id, pm_cat_id)
- *   - {prefix}posts                (post_type='peepso-page-cat': category posts)
+ *   - {prefix}posts                (post_type='peepso-page')
+ *   - {prefix}postmeta             (`_bcc_page_type`: the page's stored kind)
  *
  * The ownership predicate is `pm_user_status = 'member_owner'` — the
  * canonical "this user is the page's owner" flag PeepSo uses internally.
- * The category labels live as a sibling CPT (`peepso-page-cat`); the
- * join table associates pages with one or more categories.
  *
- * Categorization caveat: PeepSo pages are *tagged*, not *typed* — a
- * single page can carry multiple categories. Typed counts here treat
- * each tag independently, so the sum across types may exceed
- * `owned_pages_count` for a user whose pages are multi-categorized.
- * This matches the directory card semantics where each badge counts
- * the user's "presence" in that type.
+ * The kind of a page is OUR stored `_bcc_page_type`, the mark its card,
+ * its score, the page lists and search read too. PeepSo's page categories
+ * are not read: nothing in our code sets one, so an owned page without one
+ * had no badge and its owner was missing from the type filter. A page has
+ * exactly one kind, so the per-type counts never add up to more than
+ * `owned_pages_count`.
  *
  * No SELECT *. Queries bounded by user_id IN (...) on caller-paginated
  * sets. No writes — PeepSo owns the write path.
@@ -38,26 +36,31 @@ if (!defined('ABSPATH')) {
  */
 final class PeepSoPageRepository
 {
+    /** The post meta holding a page's stored kind. */
+    private const KIND_META = '_bcc_page_type';
+
     /**
-     * Map of `peepso-page-cat` post_name → canonical type slug emitted
-     * on the wire. Both the existing typo'd slug (`vaildators`) and the
-     * corrected slug (`validators`) are accepted so a future admin
-     * cleanup of the category slug doesn't break the mapping.
+     * What a page without a stored kind (or with an empty one) stands for:
+     * pages written before the meta existed are project pages. The same
+     * default as bcc-trust's `PageTypeMap::effectivePageType()` and
+     * bcc-search's `SearchRepository::UNTYPED_PAGE_TYPE`.
+     */
+    private const UNTYPED_KIND = 'builder';
+
+    /**
+     * Type slug on the wire → the stored kind that counts as it. 'dao' has
+     * no stored kind, so it stays 0 and lists nobody; the key stays because
+     * the contract's `owned_pages_by_type` has it.
      *
-     * Adding a new canonical type requires (a) a new entry here, (b)
-     * a corresponding key in the `getOwnedPageTypeCountsForUsers`
-     * default-zero record, (c) a contract amendment to MemberSummary
+     * Adding a type requires (a) a new entry here, (b) a key in
+     * ZERO_TYPE_COUNTS, (c) a contract amendment to MemberSummary
      * `owned_pages_by_type`.
      */
-    private const CATEGORY_SLUG_TO_TYPE = [
-        'vaildators'   => 'validator',  // existing PeepSo slug — note typo, preserved
-        'validators'   => 'validator',
-        'nft-creators' => 'nft',
-        'nft-creator'  => 'nft',
-        'builders'     => 'project',
-        'builder'      => 'project',
-        'daos'         => 'dao',
-        'dao'          => 'dao',
+    private const TYPE_TO_STORED_KIND = [
+        'validator' => 'validator',
+        'project'   => 'builder',
+        'nft'       => 'nft',
+        'dao'       => null,
     ];
 
     /**
@@ -73,25 +76,12 @@ final class PeepSoPageRepository
     ];
 
     /**
-     * Reverse of CATEGORY_SLUG_TO_TYPE — for a canonical type slug,
-     * the set of PeepSo category slugs that count as that type. Used
-     * by the directory filter (`/members?type=...`) to translate a
-     * single user-facing filter value into the SQL IN clause.
-     */
-    private const TYPE_TO_CATEGORY_SLUGS = [
-        'validator' => ['vaildators', 'validators'],
-        'project'   => ['builders', 'builder'],
-        'nft'       => ['nft-creators', 'nft-creator'],
-        'dao'       => ['daos', 'dao'],
-    ];
-
-    /**
      * Whether `$type` is a canonical type slug accepted by the
      * directory filter. Endpoint validators short-circuit on false.
      */
     public static function isValidType(string $type): bool
     {
-        return isset(self::TYPE_TO_CATEGORY_SLUGS[$type]);
+        return array_key_exists($type, self::TYPE_TO_STORED_KIND);
     }
 
     /**
@@ -129,10 +119,30 @@ final class PeepSoPageRepository
     }
 
     /**
+     * The kind of the page `pm.pm_page_id`, as a SQL expression: the first
+     * `_bcc_page_type` by meta_id, which is what
+     * get_post_meta($id, '_bcc_page_type', true) returns, with the default
+     * for a page that has none. A scalar subquery rather than a join, so a
+     * page with two rows is still counted once. Compared byte for byte
+     * (CAST … AS BINARY), as PHP compares the kind on the page's card.
+     *
+     * No `%` and no placeholders: it goes into prepared statements.
+     */
+    private static function kindSql(): string
+    {
+        global $wpdb;
+
+        return "COALESCE(NULLIF((SELECT CAST(bcc_kind.meta_value AS BINARY) FROM {$wpdb->postmeta} bcc_kind"
+            . " WHERE bcc_kind.post_id = pm.pm_page_id"
+            . " AND bcc_kind.meta_key = '" . self::KIND_META . "'"
+            . " ORDER BY bcc_kind.meta_id ASC LIMIT 1), ''), '" . self::UNTYPED_KIND . "')";
+    }
+
+    /**
      * Batched typed-count lookup: for a set of user_ids, returns the
-     * count of `member_owner` pages per canonical type. Pages without
-     * a recognized category slug don't contribute to any bucket (they
-     * still count toward `getOwnedPageCountsForUsers` though).
+     * count of `member_owner` pages per canonical type. A page whose
+     * stored kind we don't know doesn't contribute to any bucket (it
+     * still counts toward `getOwnedPageCountsForUsers` though).
      *
      * Empty `$userIds` short-circuits — no SQL.
      *
@@ -164,30 +174,22 @@ final class PeepSoPageRepository
         global $wpdb;
         $placeholders = implode(',', array_fill(0, count($idList), '%d'));
 
-        // Single GROUP BY scan: ownership rows joined to category-tag
-        // rows joined to the category post (for slug → type mapping).
-        // Rows where a page has no category fall out via the inner
-        // join — that's the documented "untagged pages don't count
-        // per-type" semantics. Only published, non-secret pages count
-        // (listablePageSql, F-427).
+        // Single GROUP BY scan over the ownership rows of these users, one
+        // indexed postmeta look-up per page for its kind. Only published,
+        // non-secret pages count (listablePageSql, F-427).
+        $kind     = self::kindSql();
         $listable = self::listablePageSql('pm.pm_page_id');
-        /** @var list<array{user_id: string, type_slug: string, c: string}> $rows */
+        /** @var list<array{user_id: string, stored_kind: string, c: string}> $rows */
         $rows = $wpdb->get_results(
             $wpdb->prepare(
                 "SELECT pm.pm_user_id AS user_id,
-                        cat.post_name AS type_slug,
+                        {$kind} AS stored_kind,
                         COUNT(*) AS c
                    FROM {$wpdb->prefix}peepso_page_members pm
-                   INNER JOIN {$wpdb->prefix}peepso_page_categories pc
-                           ON pc.pm_page_id = pm.pm_page_id
-                   INNER JOIN {$wpdb->posts} cat
-                           ON cat.ID = pc.pm_cat_id
-                          AND cat.post_type = 'peepso-page-cat'
-                          AND cat.post_status = 'publish'
                   WHERE pm.pm_user_id IN ({$placeholders})
                     AND pm.pm_user_status = 'member_owner'
                     AND {$listable}
-                  GROUP BY pm.pm_user_id, cat.post_name",
+                  GROUP BY pm.pm_user_id, stored_kind",
                 ...$idList
             ),
             ARRAY_A
@@ -202,19 +204,13 @@ final class PeepSoPageRepository
 
         foreach (($rows ?: []) as $row) {
             $userId   = (int) $row['user_id'];
-            $slug     = (string) $row['type_slug'];
             $count    = (int) $row['c'];
-            $typeKey  = self::CATEGORY_SLUG_TO_TYPE[$slug] ?? null;
-            if ($typeKey === null) {
-                // Category slug we don't recognize — skip silently.
-                // Real-world admin curation may introduce new
-                // categories; surfacing them requires a contract bump,
-                // not a runtime fallback bucket.
+            $typeKey  = array_search((string) $row['stored_kind'], self::TYPE_TO_STORED_KIND, true);
+            if ($typeKey === false) {
+                // A stored kind we don't know: skipped. A new kind needs a
+                // contract bump, not a runtime fallback bucket.
                 continue;
             }
-            // Same canonical type can be hit twice if PeepSo has both
-            // the typo'd slug AND the corrected slug active (e.g.,
-            // mid-rename). Sum into the bucket either way.
             $out[$userId][$typeKey] += $count;
         }
 
@@ -238,8 +234,8 @@ final class PeepSoPageRepository
     }
 
     /**
-     * IDs of users who own at least one `member_owner` page tagged
-     * with the canonical type. Drives the `/members?type=...` filter
+     * IDs of users who own at least one `member_owner` page of the
+     * canonical type. Drives the `/members?type=...` filter
      * — the endpoint pre-resolves the matching user_id list and
      * passes it to `WP_User_Query` via `include`.
      *
@@ -247,10 +243,10 @@ final class PeepSoPageRepository
      * fallback behavior (return no rows) is the safer of two failure
      * modes when a future client passes a yet-to-be-released type.
      *
-     * Single SQL: `peepso_page_members` JOIN `peepso_page_categories`
-     * JOIN `posts(peepso-page-cat)`, GROUP BY user. The `DISTINCT` on
-     * the user_id is implicit because of the GROUP BY; the result is
-     * the set of users with ≥1 owned page of the requested type.
+     * One read over the ownership rows, GROUP BY user: the set of users
+     * with at least one owned page of the requested type, decided by the
+     * same kindSql() the counts use. A type without a stored kind ('dao')
+     * lists nobody and reads nothing.
      *
      * Only published, non-secret pages count (listablePageSql, F-427).
      *
@@ -259,31 +255,25 @@ final class PeepSoPageRepository
      */
     public static function getUserIdsOwningPagesOfType(string $type): array
     {
-        $catSlugs = self::TYPE_TO_CATEGORY_SLUGS[$type] ?? null;
-        if ($catSlugs === null) {
+        $storedKind = self::TYPE_TO_STORED_KIND[$type] ?? null;
+        if ($storedKind === null) {
             return [];
         }
 
         global $wpdb;
-        $catPlaceholders = implode(',', array_fill(0, count($catSlugs), '%s'));
-        $listable        = self::listablePageSql('pm.pm_page_id');
+        $kind     = self::kindSql();
+        $listable = self::listablePageSql('pm.pm_page_id');
 
         /** @var list<array{user_id: string}> $rows */
         $rows = $wpdb->get_results(
             $wpdb->prepare(
                 "SELECT pm.pm_user_id AS user_id
                    FROM {$wpdb->prefix}peepso_page_members pm
-                   INNER JOIN {$wpdb->prefix}peepso_page_categories pc
-                           ON pc.pm_page_id = pm.pm_page_id
-                   INNER JOIN {$wpdb->posts} cat
-                           ON cat.ID = pc.pm_cat_id
-                          AND cat.post_type = 'peepso-page-cat'
-                          AND cat.post_status = 'publish'
                   WHERE pm.pm_user_status = 'member_owner'
-                    AND cat.post_name IN ({$catPlaceholders})
+                    AND {$kind} = %s
                     AND {$listable}
                   GROUP BY pm.pm_user_id",
-                ...$catSlugs
+                $storedKind
             ),
             ARRAY_A
         );
