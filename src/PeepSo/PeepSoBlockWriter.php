@@ -118,11 +118,14 @@ final class PeepSoBlockWriter
     }
 
     /**
-     * Remove a block. Returns true if a row was deleted; false otherwise
-     * (including when no block existed — caller can treat that as a
-     * success too, but the truth signal is here for callers who care).
+     * Remove a block.
+     *
+     * Return values:
+     *   - true   a row was deleted
+     *   - false  nothing to do: no such block, or a non-positive id
+     *   - null   the delete failed, so the block may still stand
      */
-    public static function unblock(int $blockerId, int $blockedId): bool
+    public static function unblock(int $blockerId, int $blockedId): ?bool
     {
         if ($blockerId <= 0 || $blockedId <= 0) {
             return false;
@@ -139,7 +142,10 @@ final class PeepSoBlockWriter
             ],
             ['%d', '%d']
         );
-        if ($deleted === false || $deleted === 0) {
+        if ($deleted === false) {
+            return null;
+        }
+        if ($deleted === 0) {
             return false;
         }
 
