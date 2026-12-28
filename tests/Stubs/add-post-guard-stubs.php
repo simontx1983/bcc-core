@@ -554,7 +554,8 @@ namespace {
              */
             public function create_new_conversation($author_id, $content, $title = '', $participants = [])
             {
-                unset($content, $title, $participants);
+                unset($title, $participants);
+                $GLOBALS['__bcc_apg']['message_texts'][] = (string) $content;
                 $GLOBALS['__bcc_apg']['messages'][] = (int) $author_id;
 
                 $messageId = 6161;
@@ -566,7 +567,8 @@ namespace {
             /** @return int|false */
             public function add_to_conversation($author_id, $root_msg_id, $content)
             {
-                unset($author_id, $root_msg_id, $content);
+                unset($author_id, $root_msg_id);
+                $GLOBALS['__bcc_apg']['message_texts'][] = (string) $content;
 
                 $messageId = 6262;
                 __bcc_apg_fire('peepso_activity_after_add_post', $messageId, 998);

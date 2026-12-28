@@ -150,7 +150,7 @@ final class PeepSoMessageWriter
             [],
             static fn () => $model->create_new_conversation(
                 $authorId,
-                $body,
+                PeepSoAddPostGuard::keepBackslashes($body),
                 '', // post_title — empty by convention (PeepSo uses post_content)
                 [$recipientId] // participants; create_new_conversation adds the creator
             ),
@@ -214,7 +214,11 @@ final class PeepSoMessageWriter
         $result = PeepSoAddPostGuard::around(
             [],
             [],
-            static fn () => $model->add_to_conversation($authorId, $rootMsgId, $body),
+            static fn () => $model->add_to_conversation(
+                $authorId,
+                $rootMsgId,
+                PeepSoAddPostGuard::keepBackslashes($body)
+            ),
             $authorId
         );
 

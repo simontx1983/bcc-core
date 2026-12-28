@@ -267,7 +267,9 @@ final class PeepSoPhotoWriter
                     // PeepSo accepts that and the rendered card filters
                     // whitespace back out via trim() at display time.
                     $captionTrimmed   = trim($caption);
-                    $contentForPeepSo = $captionTrimmed === '' ? ' ' : $captionTrimmed;
+                    $contentForPeepSo = $captionTrimmed === ''
+                        ? ' '
+                        : PeepSoAddPostGuard::keepBackslashes($captionTrimmed);
 
                     return \PeepSoActivity::get_instance()->add_post(
                         $authorId,
