@@ -6,8 +6,8 @@
  * BCC must NOT INSERT directly into peepso_activities for comments
  * (single-graph rule, mirrors PeepSoReactionWriter / PeepSoFollowWriter).
  * PeepSo's add_comment owns:
- *   - content sanitization (htmlspecialchars + strip_content + the
- *     site_status_limit char cap)
+ *   - content sanitization (htmlspecialchars + strip_content). Its
+ *     site_status_limit cut is kept away from our text, see wholeText()
  *   - permission check on the parent post owner (PeepSo::check_permissions
  *     with PERM_COMMENT)
  *   - the `peepso_disable_comments` post-meta gate on the parent
@@ -161,12 +161,12 @@ final class PeepSoCommentWriter
                 PeepSoAddPostGuard::KEEP_COMMENT_ANON_OP,
             ],
             [], // a comment drives nothing through the request
-            static fn () => \PeepSoActivity::get_instance()->add_comment(
+            static fn () => self::wholeText($writeContent, static fn () => \PeepSoActivity::get_instance()->add_comment(
                 $parentPostId,
                 $authorId,
                 $writeContent,
                 ['module_id' => $parentModuleId]
-            )
+            ))
         );
 
         if ($result === false || !is_int($result)) {
@@ -184,6 +184,33 @@ final class PeepSoCommentWriter
         PeepSoAddPostGuard::stripForgedStamps($result);
 
         return $result;
+    }
+
+    /**
+     * Runs one comment write with PeepSo's `site_status_limit` high enough
+     * for this text, so the caller's own limit is the only one.
+     *
+     * add_comment() cuts the escaped text at that many BYTES, not characters.
+     * A character takes up to four bytes and an escaped quotation mark six,
+     * so six times the text's bytes always fits it whole. The site's own
+     * setting is only ever raised, only for this one write, and it is back
+     * when the write returns or throws. add_post() and the message writers
+     * don't cut.
+     *
+     * @template TResult
+     * @param callable(): TResult $write
+     * @return TResult
+     */
+    private static function wholeText(string $text, callable $write)
+    {
+        $raise = static fn (mixed $limit): int => max(is_numeric($limit) ? (int) $limit : 0, 6 * strlen($text));
+
+        add_filter('peepso_filter_get_option_site_status_limit', $raise, PHP_INT_MAX);
+        try {
+            return $write();
+        } finally {
+            remove_filter('peepso_filter_get_option_site_status_limit', $raise, PHP_INT_MAX);
+        }
     }
 
     /**

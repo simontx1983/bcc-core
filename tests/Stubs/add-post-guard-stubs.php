@@ -32,6 +32,8 @@
  *   profile[<uid>]   => int                    the member's profile level (default 10)
  *   user_meta[<uid>] => array<string, string>  stored user-meta
  *   user_meta_fails  => bool                   the user-meta read fails
+ *   comment_write    => callable(string): mixed  runs inside add_comment();
+ *                                              false = PeepSo refused
  */
 
 declare(strict_types=1);
@@ -419,6 +421,12 @@ namespace {
                     'get'     => $_GET,
                     'post'    => $_POST,
                 ];
+
+                // Optional: a test's own write, with the content PeepSo got.
+                $write = $GLOBALS['__bcc_apg']['comment_write'] ?? null;
+                if (is_callable($write) && $write((string) $content) === false) {
+                    return false;
+                }
 
                 $commentId = 5151;
                 __bcc_apg_fire('peepso_after_add_comment', $commentId, 888, false, false);
