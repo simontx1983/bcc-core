@@ -78,12 +78,12 @@ final class PdoWpdb
         );
     }
 
-    /** @return list<object> [] after a failure, as wpdb answers */
-    public function get_results(string $sql): array
+    /** @return ($output is 'ARRAY_A' ? list<array<string, mixed>> : list<object>) [] after a failure, as wpdb answers */
+    public function get_results(string $sql, string $output = 'OBJECT'): array
     {
         $this->query($sql);
 
-        return $this->last_result;
+        return $output === 'ARRAY_A' ? array_map('get_object_vars', $this->last_result) : $this->last_result;
     }
 
     /** @return list<mixed> the first column, of the last query's rows for null; [] after a failure, as wpdb answers */
@@ -126,6 +126,8 @@ final class PdoWpdb
         // Nor CONVERT(... USING ...); its texts are utf-8 already.
         if ($this->pdo->getAttribute(PDO::ATTR_DRIVER_NAME) === 'sqlite') {
             $sql = (string) preg_replace('/\bCONVERT\((\w+) USING utf8mb4\)/', '$1', $sql);
+            // A BINARY cast would make a number of a text; SQLite compares texts byte for byte already.
+            $sql = (string) preg_replace('/\bCAST\(([\w.]+) AS BINARY\)/', '$1', $sql);
         }
 
         try {
