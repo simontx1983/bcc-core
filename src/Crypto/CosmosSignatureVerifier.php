@@ -4,11 +4,12 @@
  *
  * Verifies a Cosmos wallet signature produced by Keplr's signAmino().
  * Keplr signs the canonical Amino JSON of a StdSignDoc using secp256k1 ECDSA.
- * The message digest is SHA-256 of the JSON bytes.
- * Uses OpenSSL for secp256k1 ECDSA verification (Secp256k1::verifySha256());
- * the address rule is CosmosAddress's and the encoding Bech32's.
+ * The message digest is SHA-256 of the JSON bytes; on the Ethermint chains in
+ * CosmosAddress::ETHERMINT_HRPS (Injective) it is Keccak-256.
+ * The secp256k1 checks are Secp256k1's, the address rule is CosmosAddress's
+ * and the encoding Bech32's.
  *
- * Requires: OpenSSL extension (standard on PHP).
+ * Requires: the OpenSSL and GMP extensions.
  *
  * @package BCC\Core\Crypto
  */
@@ -79,13 +80,22 @@ final class CosmosSignatureVerifier {
             return false;
         }
 
-        // 4. ECDSA over SHA-256 of the sign-doc (OpenSSL hashes it), with the
-        //    low-S malleability check: for every valid (r, s) there is a twin
-        //    (r, n - s) that verifies for the same message, so accepting
-        //    high-S would let an attacker mint a second distinct-on-disk
-        //    signature. Cosmos SDK/Tendermint require canonical low-S and
-        //    Keplr emits normalized signatures, so no legitimate client is
-        //    rejected. Degenerate r/s == 0 is also rejected.
+        // 4. ECDSA over the sign-doc's hash. The address prefix, which step 3b
+        //    has just tied to the key, picks the ONE hash the chain's wallets
+        //    sign with: Keccak-256 for the Ethermint chains, by the same list
+        //    as the address rule, SHA-256 for every other chain. Never both.
+        //
+        //    Either way with the low-S malleability check: for every valid
+        //    (r, s) there is a twin (r, n - s) that verifies for the same
+        //    message, so accepting high-S would let an attacker mint a second
+        //    distinct-on-disk signature. Cosmos SDK/Tendermint require
+        //    canonical low-S and Keplr emits normalized signatures, so no
+        //    legitimate client is rejected. Degenerate r/s == 0 is also
+        //    rejected.
+        if (CosmosAddress::isEthermintHrp(self::hrp($address))) {
+            return Secp256k1::verifyDigest(Keccak256::hash($signDoc, true), $sigRaw, $pubKeyRaw);
+        }
+
         return Secp256k1::verifySha256($signDoc, $sigRaw, $pubKeyRaw);
     }
 
@@ -113,11 +123,12 @@ final class CosmosSignatureVerifier {
      * The `data` field is base64-encoded — Keplr's signArbitrary
      * encodes the input string this way before stuffing it into the
      * envelope. The canonical JSON is alphabetically sorted with no
-     * whitespace, then SHA-256'd, then secp256k1 ECDSA-signed.
+     * whitespace, then hashed (see step 4 of verify()), then secp256k1
+     * ECDSA-signed.
      *
-     * Reconstructing the SAME bytes here is what makes openssl_verify
+     * Reconstructing the SAME bytes here is what makes the check
      * succeed; any divergence (extra/missing field, different order,
-     * different `data` encoding) produces a different SHA-256 and the
+     * different `data` encoding) produces a different hash and the
      * signature is rejected.
      */
     private static function buildAdr036SignDoc(string $message, string $address): string
@@ -148,8 +159,8 @@ final class CosmosSignatureVerifier {
      * Produce canonical (sorted-keys, no-spaces) JSON recursively.
      *
      * MUST byte-match what Keplr's JavaScript JSON.stringify produces
-     * over the same envelope, because both sides feed the bytes into
-     * SHA-256 before ECDSA. PHP's `json_encode()` defaults differ from
+     * over the same envelope, because both sides hash the bytes before
+     * ECDSA. PHP's `json_encode()` defaults differ from
      * JS in two load-bearing ways:
      *
      *   - PHP escapes `/` → `\/` (JS doesn't). The ADR-036 envelope
@@ -202,13 +213,10 @@ final class CosmosSignatureVerifier {
      */
     private static function deriveCosmosAddress(string $pubKeyRaw, string $address): string
     {
-        // Extract the human-readable part (HRP) from the claimed address.
-        // Bech32 format: <hrp>1<data>. The last '1' is the separator.
-        $separatorPos = strrpos($address, '1');
-        if ($separatorPos === false || $separatorPos === 0) {
+        $hrp = self::hrp($address);
+        if ($hrp === '') {
             return ''; // Invalid bech32 — will fail hash_equals comparison.
         }
-        $hrp = substr($address, 0, $separatorPos);
 
         $hash20 = CosmosAddress::bytesFromPubKey($pubKeyRaw, CosmosAddress::isEthermintHrp($hrp));
         if ($hash20 === null) {
@@ -216,5 +224,14 @@ final class CosmosSignatureVerifier {
         }
 
         return Bech32::encode($hrp, $hash20);
+    }
+
+    /**
+     * The human-readable part of a bech32 address, '' when there is none.
+     * Bech32 format: <hrp>1<data>; the last '1' is the separator.
+     */
+    private static function hrp(string $address): string
+    {
+        return substr($address, 0, (int) strrpos($address, '1'));
     }
 }
