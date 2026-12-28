@@ -9,10 +9,10 @@
 #
 #   Tested with: bcc-trust #1233 @ 8965735e544c298b3f02f461ce7621f3012f8932
 #
-# Then the plugin is tested as main with that commit merged in. A line that
-# starts like this but isn't complete, or that names anything but an open pull
-# request into main of that plugin at exactly that commit, fails the run: it
-# must never quietly fall back to main.
+# Then the plugin is tested as main with that commit merged in. Any line with
+# "Tested with:" and a plugin or a number must have exactly this form and name an
+# open pull request into main of that plugin at exactly that commit. Otherwise the
+# run fails: it must never quietly fall back to main.
 #
 # In:  PR_BODY (may be empty), GITHUB_OUTPUT, GH_TOKEN
 # Out: trust, trust_partner, search, search_partner (partner: SHA or empty)
@@ -43,7 +43,7 @@ declare -A NUMBER=([bcc-trust]='' [bcc-search]='')
 while IFS= read -r line; do
   line="${line%$'\r'}"
   shopt -s nocasematch
-  if [[ ! "$line" =~ ^[[:space:]*_-]*Tested[[:space:]]+with.*(bcc-|\#[0-9]) ]]; then
+  if [[ ! "$line" =~ Tested[[:space:]]+with[*_]*:.*(bcc-|\#[0-9]) ]]; then
     shopt -u nocasematch
     continue
   fi

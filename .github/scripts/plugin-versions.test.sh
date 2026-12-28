@@ -49,9 +49,11 @@ check 'text without the line'        ok  "$NONE" $'Repairs a read.\n\nTested wit
 check 'a partner'                    ok  "trust=$A trust_partner=$P search=$B search_partner=" $'One.\r\nTested with: bcc-trust #12 @ '"$P"$'\r\nTwo.'
 check 'the short commit'             bad 'must read exactly' "Tested with: bcc-trust #12 @ ${P:0:8}"
 check 'only the number'              bad 'must read exactly' 'Tested with: bcc-trust #12'
-check 'no plugin named'              bad 'must read exactly' 'Tested with #12'
+check 'no plugin named'              bad 'must read exactly' 'Tested with: #12'
 check 'another repository'           bad 'must read exactly' "Tested with: bcc-frontend #12 @ $P"
 check 'written as a list'            bad 'must read exactly' "- tested with: bcc-trust #12 @ $P"
+check 'as a quote'                   bad 'must read exactly' "> Tested with: bcc-trust #12 @ $P"
+check 'in a numbered list'           bad 'must read exactly' "1. **Tested with:** bcc-trust #12 @ $P"
 check 'something after it'           bad 'must read exactly' "Tested with: bcc-trust #12 @ $P; id"
 check 'named twice'                  bad 'named twice' "Tested with: bcc-trust #12 @ $P"$'\n'"Tested with: bcc-trust #12 @ $P"
 PULL="closed main simontx1983/bcc-trust $P"     check 'closed'            bad 'must be open' "Tested with: bcc-trust #12 @ $P"
