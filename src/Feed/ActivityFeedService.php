@@ -74,6 +74,9 @@ final class ActivityFeedService
      */
     public const WATCHED_PAGES_MAX = 5000;
 
+    /** Rounds of decoding {@see comparableText()} takes; text typed by people settles in three or four. */
+    private const COMPARE_ROUNDS = 5;
+
     /** The two user-meta values an author's public name depends on. */
     private const HANDLE_META           = 'bcc_handle';
     private const REAL_NAME_HIDDEN_META = 'bcc_privacy_real_name_hidden';
@@ -930,14 +933,14 @@ final class ActivityFeedService
     {
         $module = (string) $row->act_module_id;
 
-        // Status posts: body lives in wp_posts.post_content.
+        // Status posts: the text of the backing wp_posts row.
         if (self::isStatusModule($module)) {
             $postId = (int) $row->act_external_id;
             $text   = '';
             if ($postId > 0) {
                 $post = get_post($postId);
                 if ($post instanceof \WP_Post) {
-                    $text = self::plainTextFromStoredContent((string) $post->post_content);
+                    $text = self::plainTextOfPost($post);
                 }
             }
             return [
@@ -997,6 +1000,66 @@ final class ActivityFeedService
         $text = strip_tags($text);
 
         return html_entity_decode($text, ENT_QUOTES, 'UTF-8');
+    }
+
+    /**
+     * The text of a PeepSo post (or caption) as its author typed it.
+     *
+     * PeepSo saves a post twice: `post_content` with its filter applied, where
+     * something typed between "<" and ">" is taken for a tag and lost, and
+     * `post_excerpt` with every "<" kept as an entity. So the excerpt is read
+     * when somebody typed a "<", and `post_content` in every other case.
+     *
+     * `post_content` decides. The excerpt counts only while both say the same
+     * apart from tag-shaped words ({@see comparableText()}). A post whose
+     * content was emptied, shortened or changed shows its content, whatever
+     * its excerpt still holds.
+     *
+     * Like {@see plainTextFromStoredContent()} the result is text and may hold
+     * a literal "<": never print it as markup.
+     */
+    public static function plainTextOfPost(\WP_Post $post): string
+    {
+        $content = (string) $post->post_content;
+        $shown   = self::plainTextFromStoredContent($content);
+        $excerpt = (string) $post->post_excerpt;
+
+        // "&lt;", or "&amp;lt;" when the entity itself was typed.
+        if (!str_contains($excerpt, 'lt;')) {
+            return $shown;
+        }
+
+        $words = self::comparableText($content);
+        if ($words === null || $words === '' || $words !== self::comparableText($excerpt)) {
+            return $shown;
+        }
+
+        return self::plainTextFromStoredContent($excerpt);
+    }
+
+    /**
+     * A stored text without entities, tags and white space, to tell whether
+     * two columns hold the same words. Never shown to anybody.
+     *
+     * A tag is what PeepSo takes for one: "<", an optional "/", a letter, up
+     * to the next ">". Null when the text can't be read, or is still changing
+     * after a few rounds; then nothing can be said about it.
+     */
+    private static function comparableText(string $stored): ?string
+    {
+        $text = $stored;
+        for ($round = 0; $round < self::COMPARE_ROUNDS; $round++) {
+            $next = preg_replace('@</?[a-zA-Z][^<>]*>@', '', html_entity_decode($text, ENT_QUOTES | ENT_HTML5, 'UTF-8'));
+            if ($next === null) {
+                return null;
+            }
+            if ($next === $text) {
+                return preg_replace('/\s+/u', '', $text);
+            }
+            $text = $next;
+        }
+
+        return null;
     }
 
     /**
