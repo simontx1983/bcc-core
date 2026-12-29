@@ -97,6 +97,7 @@ namespace BCC\Core\Tests\PostText {
                 'one word was taken out'                 => ['my number is  today', $excerpt, 'my number is  today'],
                 'one digit was changed'                  => ['my number is 12346  today', $excerpt, 'my number is 12346  today'],
                 'a capital letter was changed'           => ['My number is 12345  today', $excerpt, 'My number is 12345  today'],
+                'a number between two signs was changed' => ['5 &lt; 1 and 7 &gt; 3', '5 &lt; 6 and 7 &gt; 3', '5 < 1 and 7 > 3'],
                 'the end was cut'                        => ['my number is 12345', $excerpt, 'my number is 12345'],
                 'something was added'                    => ['my number is 12345  today, edited', $excerpt, 'my number is 12345  today, edited'],
                 'another text altogether'                => ['Removed by staff', $excerpt, 'Removed by staff'],
