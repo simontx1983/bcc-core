@@ -2,14 +2,6 @@
 
 declare(strict_types=1);
 
-namespace BCC\Core\Feed {
-    /** Test double for WordPress's get_post(): resolved from this namespace before the global function. */
-    function get_post(int $id)
-    {
-        return $GLOBALS['__post_text'][$id] ?? null;
-    }
-}
-
 namespace BCC\Core\Tests\PostText {
 
     use BCC\Core\Feed\ActivityFeedService;
@@ -39,6 +31,8 @@ namespace BCC\Core\Tests\PostText {
         {
             parent::setUp();
             eval('final class WP_Post { public int $ID = 0; public string $post_content = ""; public string $post_excerpt = ""; }');
+            // Declared in this test's own process only: other test files have a get_post() of their own there.
+            eval('namespace BCC\Core\Feed; function get_post(int $id) { return $GLOBALS["__post_text"][$id] ?? null; }');
             $GLOBALS['__post_text'] = [];
         }
 
