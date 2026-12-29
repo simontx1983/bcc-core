@@ -93,11 +93,13 @@ final class PeepSoTextBackslashTest extends TestCase
         self::assertSame(self::TEXT, self::stored($this->write($kind, self::TEXT)));
     }
 
-    /** Nothing else in the text is touched on the way to PeepSo. */
+    /** Nothing else in the text is touched on the way to PeepSo. A message codes three signs: PeepSoMessageTextTest. */
     #[DataProvider('kinds')]
     public function testATextWithoutBackslashesReachesPeepSoUnchanged(string $kind): void
     {
-        $text = "It's \"fine\" & <b>plain</b> \u{1F680}";
+        $text = in_array($kind, ['new message', 'message'], true)
+            ? "It's \"fine\" and plain \u{1F680}"
+            : "It's \"fine\" & <b>plain</b> \u{1F680}";
 
         self::assertSame($text, $this->write($kind, $text));
     }
