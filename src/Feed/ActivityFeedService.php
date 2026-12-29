@@ -22,7 +22,8 @@ if (!defined('ABSPATH')) {
  *
  * Scopes:
  *   for_you   — every non-system post (chronological in V1; ranked in V2).
- *   following — strict-time-ordered posts authored by users the viewer follows.
+ *   following — strict-time-ordered posts authored by users the viewer follows,
+ *               and the own posts of the pages the viewer watches.
  *   signals   — signal post-kinds only, chronological.
  *
  * Hydration: the service does the N+1-avoidant work — batch the rows, batch
@@ -66,6 +67,12 @@ final class ActivityFeedService
      * downstream `WHERE act_user_id IN (...)`. [audit M-B1]
      */
     private const FOLLOWING_AUTHOR_CAP = 5000;
+
+    /**
+     * How many watched pages one `following` read takes. Public, so that a
+     * caller can tell whether this bcc-core reads watched pages at all.
+     */
+    public const WATCHED_PAGES_MAX = 5000;
 
     /** The two user-meta values an author's public name depends on. */
     private const HANDLE_META           = 'bcc_handle';
@@ -134,10 +141,11 @@ final class ActivityFeedService
      * @param list<int>|null $softExcludedAuthorIds Authors dropped except inside `$softExclusionExemptGroupIds` (the shadow-limit channel for "My Groups"; see the repository). Hard exclusions stay in `$excludedAuthorIds`.
      * @param list<int>|null $softExclusionExemptGroupIds Groups whose posts are exempt from `$softExcludedAuthorIds`.
      * @param list<int>|null $onlyModuleIds Module ALLOWLIST, for a feed of one kind (the Articles list passes the blog module). null (the default, and every pre-existing caller) = unchanged. `[]` = no rows, no query. It can only NARROW: it is intersected with the scope's own module filter, and the repository cuts every list down to the public feed's modules. Applied in the WHERE, so pages stay full and the cursor stays honest. bcc-core decides nothing about which kinds a surface shows. ⚠ Appended LAST: a caller must probe for it before passing it by name, because an older bcc-core would fatal on an unknown named parameter.
+     * @param list<int>|null $watchedPageIds The pages the viewer watches, newest watch first; read ONLY on {@see self::SCOPE_FOLLOWING}, for a signed-in viewer. Their announcements and the posts written for them join the posts of the people the viewer follows. null/[] (the default) = people only. At most {@see self::WATCHED_PAGES_MAX} are read. ⚠ The caller passes only pages the viewer may open: bcc-core does not check it. ⚠ Appended LAST, like `$onlyModuleIds`: probe for {@see self::WATCHED_PAGES_MAX} before passing it by name.
      * @return array{items: list<array<string, mixed>>, pagination: array{next_cursor: ?string, has_more: bool}}
      * @throws ActivityReadFailedException only when built with `$throwOnReadFailure`
      */
-    public function getFeed(int $viewerId, string $scope, ?string $cursor = null, int $limit = 20, ?array $excludedAuthorIds = null, ?array $excludedActIds = null, ?int $onlyForGroupId = null, ?array $excludedGroupIds = null, ?array $groupVisibilityIn = null, ?string $hashtag = null, ?string $hallFeed = null, ?array $viewerFriendIds = null, bool $enforcePostVisibility = false, ?array $onlyForGroupIds = null, ?array $softExcludedAuthorIds = null, ?array $softExclusionExemptGroupIds = null, ?array $onlyModuleIds = null): array
+    public function getFeed(int $viewerId, string $scope, ?string $cursor = null, int $limit = 20, ?array $excludedAuthorIds = null, ?array $excludedActIds = null, ?int $onlyForGroupId = null, ?array $excludedGroupIds = null, ?array $groupVisibilityIn = null, ?string $hashtag = null, ?string $hallFeed = null, ?array $viewerFriendIds = null, bool $enforcePostVisibility = false, ?array $onlyForGroupIds = null, ?array $softExcludedAuthorIds = null, ?array $softExclusionExemptGroupIds = null, ?array $onlyModuleIds = null, ?array $watchedPageIds = null): array
     {
         if (!in_array($scope, self::VALID_SCOPES, true)) {
             $scope = self::SCOPE_FOR_YOU;
@@ -192,7 +200,10 @@ final class ActivityFeedService
             throwOnReadFailure: $this->throwOnReadFailure,
             onlyForGroupIds: $onlyForGroupIds,
             softExcludedAuthorIds: $softExcludedAuthorIds,
-            softExclusionExemptGroupIds: $softExclusionExemptGroupIds
+            softExclusionExemptGroupIds: $softExclusionExemptGroupIds,
+            orWatchedPageIds: $scope === self::SCOPE_FOLLOWING && $viewerId > 0 && $watchedPageIds !== null
+                ? array_slice($watchedPageIds, 0, self::WATCHED_PAGES_MAX)
+                : null
         );
 
         $hasMore = count($rows) > $limit;
