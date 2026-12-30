@@ -94,7 +94,8 @@ final class OptionCleanupRepository
         // generated per chain and per user, which no literal keep-list can
         // enumerate. See the removal tombstone in `bcc-core.php` and the
         // rule in `OptionSweepGuardTest`: anything under `bcc_` must be
-        // swept by EXACT KEY, never by prefix.
+        // swept by EXACT KEY, never by prefix. (The one exception goes through
+        // deleteExpiredByPrefix() with $countersOnly, which checks the value.)
         //
         // This method is correct and is not what went wrong; the prefix list
         // was.

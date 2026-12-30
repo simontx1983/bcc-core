@@ -43,7 +43,6 @@ final class RateLimitRowCleanup
         '_transient_bcc_rl_',
         // Their WP-transient timeout companions: bare expiry.
         '_transient_timeout_bcc_rl_',
-        ...self::COUNTER_PREFIXES,
     ];
 
     /**
@@ -53,6 +52,8 @@ final class RateLimitRowCleanup
      * `bcc_trust_coord_stress_expires` starts the same way and holds a bare
      * time: WordPress caches options, so a row deleted here would leave the
      * cached value behind and the next update_option() would write nothing.
+     * Not in PREFIXES: these aren't rate-limit rows, and the health view
+     * counts PREFIXES.
      */
     private const COUNTER_PREFIXES = [
         'bcc_trust_coord_',
@@ -83,7 +84,7 @@ final class RateLimitRowCleanup
         $failed  = [];
         $backlog = false;
 
-        foreach (self::PREFIXES as $prefix) {
+        foreach ([...self::PREFIXES, ...self::COUNTER_PREFIXES] as $prefix) {
             $drained = false;
             for ($i = 0; $i < self::MAX_BATCHES_PER_PREFIX; $i++) {
                 if ($clock() >= $deadline) {

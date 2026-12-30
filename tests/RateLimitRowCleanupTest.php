@@ -128,6 +128,12 @@ final class RateLimitRowCleanupTest extends TestCase
         }
     }
 
+    /** The health view counts PREFIXES as "Rate-limit rows". */
+    public function testOnlyTheRateLimitFamiliesAreInTheHealthCount(): void
+    {
+        self::assertSame(['_bcc_rl_', '_transient_bcc_rl_', '_transient_timeout_bcc_rl_'], RateLimitRowCleanup::PREFIXES);
+    }
+
     public function testAFullBatchKeepsDrainingAndAShortOneMovesOn(): void
     {
         $this->wpdb->results = [1000, 1000, 3, 0, 1000, 5];
