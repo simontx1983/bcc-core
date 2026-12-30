@@ -1,0 +1,252 @@
+name: Plugins that use bcc-core
+
+# bcc-trust and bcc-search load this plugin's code in their own tests. When it
+# changes, nothing of theirs ran until their next pull request, which was then
+# red without having done anything wrong. So a bcc-core pull request runs their
+# tests before it is merged: this pull request's bcc-core beside each plugin's
+# main.
+#
+# A file of its own, not jobs in ci.yml: deploy.yml starts from the workflow
+# "CI" and must not wait for, or depend on, another plugin's tests.
+#
+# The commands and settings are those of the plugins' own ci.yml. A change there
+# belongs here too. Left out, because they don't judge this plugin's code:
+# bcc-trust's architecture and endpoint guards, its classmap check, the separate
+# cover-image step and the mutation controls (tests of the tests), and
+# bcc-search's syntax check.
+#
+# A change that can't be green without its partner in a plugin names it in the
+# pull request's text; .github/scripts/plugin-versions.sh says how. The text is
+# read when a run starts, so a changed line needs a new run (close and reopen).
+
+on:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: dependents-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  # Read once, so that all jobs of a run test the same commits.
+  versions:
+    name: Which plugin versions
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      trust: ${{ steps.v.outputs.trust }}
+      trust_partner: ${{ steps.v.outputs.trust_partner }}
+      search: ${{ steps.v.outputs.search }}
+      search_partner: ${{ steps.v.outputs.search_partner }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: The script's own tests
+        run: bash .github/scripts/plugin-versions.test.sh
+      # The text goes in through `env`, never into the command itself.
+      - name: Main of each plugin, or main with the named partner
+        id: v
+        env:
+          PR_BODY: ${{ github.event.pull_request.body }}
+          GH_TOKEN: ${{ github.token }}
+        run: bash .github/scripts/plugin-versions.sh
+
+  trust-static:
+    name: bcc-trust PHPStan
+    needs: versions
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults: &in_trust
+      run:
+        working-directory: app/public/wp-content/plugins/bcc-trust
+    steps:
+      - &core
+        uses: actions/checkout@v7
+        with:
+          path: app/public/wp-content/plugins/bcc-core
+      # With a partner the whole history is needed to merge it. (`&& 1 || 0` in
+      # this order: 0 counts as false in an expression.)
+      - &trust
+        uses: actions/checkout@v7
+        with:
+          repository: simontx1983/bcc-trust
+          ref: ${{ needs.versions.outputs.trust }}
+          path: app/public/wp-content/plugins/bcc-trust
+          fetch-depth: ${{ needs.versions.outputs.trust_partner == '' && 1 || 0 }}
+      - &trust_partner
+        name: Merge the named partner into bcc-trust
+        if: needs.versions.outputs.trust_partner != ''
+        env:
+          PARTNER: ${{ needs.versions.outputs.trust_partner }}
+        run: |
+          git fetch --quiet origin "$PARTNER"
+          git -c user.name=ci -c user.email=ci@localhost merge --no-edit "$PARTNER"
+          git log -1 --format='tested tree: %T'
+      - uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # 2.40.0
+        with:
+          php-version: '8.5'
+          extensions: gmp, mbstring, intl, imagick
+          tools: composer:v2
+          coverage: none
+      - &install
+        name: Install dependencies
+        run: composer install --no-interaction --no-progress --prefer-dist
+      - name: PHPStan (level 8)
+        run: composer phpstan
+      # Looks for every field of the stored example answers in the plugins' PHP
+      # code. Some of the names stand only in bcc-core.
+      - name: Golden-fixture staleness guard
+        run: php scripts/golden-staleness-guard.php
+
+  trust-unit:
+    name: bcc-trust unit tests
+    needs: versions
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    defaults: *in_trust
+    steps:
+      - *core
+      - *trust
+      - *trust_partner
+      - uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # 2.40.0
+        with:
+          php-version: '8.5'
+          extensions: gmp, mbstring, intl, imagick
+          tools: composer:v2
+          coverage: none
+      - *install
+      - name: Unit tests
+        run: composer test
+
+  trust-mysql:
+    name: bcc-trust integration (MySQL)
+    needs: versions
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    services:
+      mysql:
+        image: mysql:8.0
+        env:
+          MYSQL_ROOT_PASSWORD: root
+        ports:
+          - 3306:3306
+        options: >-
+          --health-cmd="mysqladmin ping -h 127.0.0.1 -uroot -proot"
+          --health-interval=5s --health-timeout=5s --health-retries=15
+          --tmpfs /var/lib/mysql
+    defaults: *in_trust
+    env: &trust_db
+      BCC_TEST_DB_HOST: 127.0.0.1
+      BCC_TEST_DB_PORT: '3306'
+      BCC_TEST_DB_USER: root
+      BCC_TEST_DB_PASS: root
+      BCC_TEST_DB_NAME: bcc_test
+    steps:
+      - *core
+      - *trust
+      - *trust_partner
+      - &php_db
+        uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # 2.40.0
+        with:
+          php-version: '8.5'
+          extensions: gmp, mbstring, mysqli
+          tools: composer:v2
+          coverage: none
+      - *install
+      - name: Integration tests (real $wpdb vs MySQL)
+        run: composer test:integration -- --fail-on-skipped
+
+  trust-mariadb:
+    name: bcc-trust integration (MariaDB 11.8 — production engine)
+    needs: versions
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    defaults: *in_trust
+    env: *trust_db
+    steps:
+      - *core
+      - *trust
+      - *trust_partner
+      # `docker run`, not a service: a service can't be given server settings.
+      - name: Start MariaDB 11.8.9 with production settings
+        working-directory: .
+        run: |
+          docker run -d --name mariadb -p 3306:3306 -e MARIADB_ROOT_PASSWORD=root \
+            mariadb:11.8.9 \
+            --sql-mode=NO_AUTO_CREATE_USER,NO_ENGINE_SUBSTITUTION \
+            --transaction-isolation=READ-COMMITTED \
+            --innodb-lock-wait-timeout=50 \
+            --character-set-server=utf8mb4 \
+            --collation-server=utf8mb4_unicode_ci
+          for i in $(seq 1 90); do
+            if docker exec mariadb healthcheck.sh --connect --innodb_initialized >/dev/null 2>&1; then
+              echo "MariaDB ready after ${i}s"
+              break
+            fi
+            sleep 1
+          done
+          docker exec mariadb mariadb -uroot -proot -e \
+            "SELECT VERSION(), @@GLOBAL.sql_mode, @@GLOBAL.transaction_isolation, @@GLOBAL.innodb_lock_wait_timeout"
+      - *php_db
+      - *install
+      - name: Integration tests — MariaDB compatibility group
+        run: |
+          vendor/bin/phpunit -c phpunit-integration.xml.dist --group mariadb \
+            --fail-on-empty-test-suite --log-junit "$RUNNER_TEMP/mariadb-junit.xml"
+          # A group filter that matches nothing must not pass as a green run.
+          php -r '$n = count(simplexml_load_file($argv[1])->xpath("//testcase")); echo "MariaDB compatibility tests executed: {$n}\n"; exit($n >= 18 ? 0 : 1);' "$RUNNER_TEMP/mariadb-junit.xml"
+
+  search:
+    name: bcc-search PHPStan and unit tests
+    needs: versions
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: app/public/wp-content/plugins/bcc-search
+    steps:
+      - *core
+      - uses: actions/checkout@v7
+        with:
+          repository: simontx1983/bcc-search
+          ref: ${{ needs.versions.outputs.search }}
+          path: app/public/wp-content/plugins/bcc-search
+          fetch-depth: ${{ needs.versions.outputs.search_partner == '' && 1 || 0 }}
+      - name: Merge the named partner into bcc-search
+        if: needs.versions.outputs.search_partner != ''
+        env:
+          PARTNER: ${{ needs.versions.outputs.search_partner }}
+        run: |
+          git fetch --quiet origin "$PARTNER"
+          git -c user.name=ci -c user.email=ci@localhost merge --no-edit "$PARTNER"
+          git log -1 --format='tested tree: %T'
+      - uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # 2.40.0
+        with:
+          php-version: '8.3'
+          extensions: mbstring
+          tools: composer:v2
+          coverage: none
+      - *install
+      - name: PHPStan (level 8)
+        run: vendor/bin/phpstan analyse --no-progress --memory-limit=4G
+      - name: Unit tests
+        run: composer test
+
+  # `if: always()` and the comparison with `success` belong together: without
+  # them a failed job would leave this one skipped, and skipped looks like passed.
+  result:
+    name: Plugins that use bcc-core
+    needs: [versions, trust-static, trust-unit, trust-mysql, trust-mariadb, search]
+    if: ${{ always() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Every job passed
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: |
+          jq -r 'to_entries[] | "\(.key): \(.value.result)"' <<< "$NEEDS"
+          jq -e 'length == 6 and all(.[]; .result == "success")' <<< "$NEEDS" > /dev/null \
+            || { echo "::error::Every job must end in success. See the job that did not."; exit 1; }
