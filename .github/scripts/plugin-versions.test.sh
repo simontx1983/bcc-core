@@ -20,7 +20,13 @@ STUB
 cat > "$TMP/gh" <<'STUB'
 #!/usr/bin/env bash
 case "$2" in
-  */pulls/*) [ -n "${NO_PULL:-}" ] && exit 1; echo "$PULL" ;;
+  */pulls/*)
+    [ -n "${NO_PULL:-}" ] && exit 1
+    # GitHub's answer, read with the script's own --jq expression.
+    read -r state base repo sha <<< "$PULL"
+    printf '{"state":"%s","base":{"ref":"%s","sha":"-","repo":{"full_name":"-"}},"head":{"ref":"-","sha":"%s","repo":{"full_name":"%s"}}}' \
+      "$state" "$base" "$sha" "$repo" | jq -r "$4"
+    ;;
   *) echo "success (link)" ;;
 esac
 STUB

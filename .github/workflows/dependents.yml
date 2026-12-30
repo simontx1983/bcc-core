@@ -10,7 +10,10 @@ name: Plugins that use bcc-core
 # "CI" and must not wait for, or depend on, another plugin's tests.
 #
 # The commands and settings are those of the plugins' own ci.yml. A change there
-# belongs here too. Their mutation controls (tests of the tests) are left out.
+# belongs here too. Left out, because they don't judge this plugin's code:
+# bcc-trust's architecture and endpoint guards, its classmap check, the separate
+# cover-image step and the mutation controls (tests of the tests), and
+# bcc-search's syntax check.
 #
 # A change that can't be green without its partner in a plugin names it in the
 # pull request's text; .github/scripts/plugin-versions.sh says how. The text is
@@ -92,6 +95,10 @@ jobs:
         run: composer install --no-interaction --no-progress --prefer-dist
       - name: PHPStan (level 8)
         run: composer phpstan
+      # Looks for every field of the stored example answers in the plugins' PHP
+      # code. Some of the names stand only in bcc-core.
+      - name: Golden-fixture staleness guard
+        run: php scripts/golden-staleness-guard.php
 
   trust-unit:
     name: bcc-trust unit tests
