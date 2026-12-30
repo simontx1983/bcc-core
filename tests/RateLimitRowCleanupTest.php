@@ -19,7 +19,9 @@ use PHPUnit\Framework\TestCase;
  * never covered the `_transient_timeout_bcc_rl_*` companions, and stopped at
  * a fixed 10,000 rows per range per tick. Pinned here with a recording $wpdb:
  *   - every statement selects by an ESCAPED prefix LIKE, never a '~' range,
- *     for all three row families, and keeps the expiry test;
+ *     for every row family, and keeps the expiry test;
+ *   - bcc-trust's named counters go only when the value is a counter: a row
+ *     under the same name with another value stays;
  *   - the drain runs until a short batch, then moves to the next prefix;
  *   - a failed DELETE stops that prefix only and is reported;
  *   - it stops on the wall-clock budget, and on the per-prefix batch
@@ -28,6 +30,9 @@ use PHPUnit\Framework\TestCase;
  */
 final class RateLimitRowCleanupTest extends TestCase
 {
+    /** The named counters, after the three rate-limit families. */
+    private const COUNTER_LIKES = ['bcc\\_trust\\_coord\\_%', '\\_transient\\_bcc\\_flag\\_daily\\_%'];
+
     /** @var object{options: string, statements: list<array{sql: string, args: list<mixed>}>, results: list<int|false>} */
     private object $wpdb;
 
@@ -92,7 +97,7 @@ final class RateLimitRowCleanupTest extends TestCase
         $result = RateLimitRowCleanup::run(self::frozenClock());
 
         self::assertSame(
-            ['\\_bcc\\_rl\\_%', '\\_transient\\_bcc\\_rl\\_%', '\\_transient\\_timeout\\_bcc\\_rl\\_%'],
+            ['\\_bcc\\_rl\\_%', '\\_transient\\_bcc\\_rl\\_%', '\\_transient\\_timeout\\_bcc\\_rl\\_%', ...self::COUNTER_LIKES],
             $this->likeArgs(),
             'one DELETE per family, the timeout companions included'
         );
@@ -108,6 +113,21 @@ final class RateLimitRowCleanupTest extends TestCase
         self::assertSame(['deleted' => 0, 'failed' => [], 'backlog' => false], $result);
     }
 
+    /**
+     * `bcc_trust_coord_stress_expires` is an option, read and written through
+     * WordPress: it shares the counters' name and holds a bare time.
+     */
+    public function testANamedCounterGoesOnlyWhenTheValueIsACounter(): void
+    {
+        RateLimitRowCleanup::run(self::frozenClock());
+
+        $counter = "AND option_value REGEXP '^[0-9]+[|][0-9]{10}$'";
+        self::assertCount(5, $this->wpdb->statements);
+        foreach ($this->wpdb->statements as $i => $s) {
+            self::assertSame($i >= 3, str_contains($s['sql'], $counter), (string) $s['args'][0]);
+        }
+    }
+
     public function testAFullBatchKeepsDrainingAndAShortOneMovesOn(): void
     {
         $this->wpdb->results = [1000, 1000, 3, 0, 1000, 5];
@@ -115,7 +135,7 @@ final class RateLimitRowCleanupTest extends TestCase
         $result = RateLimitRowCleanup::run(self::frozenClock());
 
         self::assertSame(
-            ['\\_bcc\\_rl\\_%', '\\_bcc\\_rl\\_%', '\\_bcc\\_rl\\_%', '\\_transient\\_bcc\\_rl\\_%', '\\_transient\\_timeout\\_bcc\\_rl\\_%', '\\_transient\\_timeout\\_bcc\\_rl\\_%'],
+            ['\\_bcc\\_rl\\_%', '\\_bcc\\_rl\\_%', '\\_bcc\\_rl\\_%', '\\_transient\\_bcc\\_rl\\_%', '\\_transient\\_timeout\\_bcc\\_rl\\_%', '\\_transient\\_timeout\\_bcc\\_rl\\_%', ...self::COUNTER_LIKES],
             $this->likeArgs()
         );
         self::assertSame(['deleted' => 3008, 'failed' => [], 'backlog' => false], $result);
@@ -127,7 +147,7 @@ final class RateLimitRowCleanupTest extends TestCase
 
         $result = RateLimitRowCleanup::run(self::frozenClock());
 
-        self::assertSame(['\\_bcc\\_rl\\_%', '\\_transient\\_bcc\\_rl\\_%', '\\_transient\\_timeout\\_bcc\\_rl\\_%'], $this->likeArgs());
+        self::assertSame(['\\_bcc\\_rl\\_%', '\\_transient\\_bcc\\_rl\\_%', '\\_transient\\_timeout\\_bcc\\_rl\\_%', ...self::COUNTER_LIKES], $this->likeArgs());
         self::assertSame(['deleted' => 3, 'failed' => ['_bcc_rl_'], 'backlog' => false], $result);
     }
 
@@ -151,12 +171,12 @@ final class RateLimitRowCleanupTest extends TestCase
 
     public function testThePerPrefixCeilingBoundsATickEvenWithAStoppedClock(): void
     {
-        $this->wpdb->results = array_fill(0, 3 * RateLimitRowCleanup::MAX_BATCHES_PER_PREFIX + 10, 1000);
+        $this->wpdb->results = array_fill(0, 5 * RateLimitRowCleanup::MAX_BATCHES_PER_PREFIX + 10, 1000);
 
         $result = RateLimitRowCleanup::run(self::frozenClock());
 
-        self::assertCount(3 * RateLimitRowCleanup::MAX_BATCHES_PER_PREFIX, $this->wpdb->statements, 'termination does not depend on the clock');
-        self::assertSame(3 * RateLimitRowCleanup::MAX_BATCHES_PER_PREFIX * 1000, $result['deleted']);
+        self::assertCount(5 * RateLimitRowCleanup::MAX_BATCHES_PER_PREFIX, $this->wpdb->statements, 'termination does not depend on the clock');
+        self::assertSame(5 * RateLimitRowCleanup::MAX_BATCHES_PER_PREFIX * 1000, $result['deleted']);
         self::assertTrue($result['backlog']);
     }
 

@@ -43,6 +43,20 @@ final class RateLimitRowCleanup
         '_transient_bcc_rl_',
         // Their WP-transient timeout companions: bare expiry.
         '_transient_timeout_bcc_rl_',
+        ...self::COUNTER_PREFIXES,
+    ];
+
+    /**
+     * bcc-trust's named counters, "count|expiry", one new row per window:
+     * votes per page and slow counts per window, and reports per member and
+     * day. Only a row whose VALUE is a counter goes. The option
+     * `bcc_trust_coord_stress_expires` starts the same way and holds a bare
+     * time: WordPress caches options, so a row deleted here would leave the
+     * cached value behind and the next update_option() would write nothing.
+     */
+    private const COUNTER_PREFIXES = [
+        'bcc_trust_coord_',
+        '_transient_bcc_flag_daily_',
     ];
 
     public const BATCH_SIZE = 1000;
@@ -76,7 +90,7 @@ final class RateLimitRowCleanup
                     return ['deleted' => $deleted, 'failed' => $failed, 'backlog' => true];
                 }
 
-                $n = OptionCleanupRepository::deleteExpiredByPrefix($prefix, self::BATCH_SIZE);
+                $n = OptionCleanupRepository::deleteExpiredByPrefix($prefix, self::BATCH_SIZE, in_array($prefix, self::COUNTER_PREFIXES, true));
                 if ($n === null) {
                     $failed[] = $prefix;
                     $drained  = true; // stop this prefix; not a backlog signal

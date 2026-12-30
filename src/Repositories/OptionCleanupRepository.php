@@ -33,9 +33,13 @@ final class OptionCleanupRepository
      * deleteExpiredRange() deleted nothing. A literal-prefix LIKE is still
      * an index range scan on option_name.
      *
+     * $countersOnly keeps every row whose value isn't "<count>|<unix_expiry>".
+     * Without it a value that holds no time counts as expired long ago, so
+     * pass it for a prefix that other rows may share.
+     *
      * Returns the number of rows deleted, or null on DB error.
      */
-    public static function deleteExpiredByPrefix(string $prefix, int $batchSize = 1000): ?int
+    public static function deleteExpiredByPrefix(string $prefix, int $batchSize = 1000, bool $countersOnly = false): ?int
     {
         global $wpdb;
 
@@ -45,9 +49,11 @@ final class OptionCleanupRepository
 
         $batchSize = $batchSize > 0 ? $batchSize : 1000;
 
+        $counter = $countersOnly ? "AND option_value REGEXP '^[0-9]+[|][0-9]{10}$'" : '';
+
         $result = $wpdb->query($wpdb->prepare(
             "DELETE FROM {$wpdb->options}
-             WHERE option_name LIKE %s
+             WHERE option_name LIKE %s {$counter}
                AND CAST(SUBSTRING_INDEX(option_value, '|', -1) AS UNSIGNED) < UNIX_TIMESTAMP()
              LIMIT %d",
             $wpdb->esc_like($prefix) . '%',
