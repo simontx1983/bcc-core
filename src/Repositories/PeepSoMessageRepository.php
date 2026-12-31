@@ -633,10 +633,12 @@ final class PeepSoMessageRepository
      * offset=$limit returns the next-older window. Caller paginates
      * by incrementing offset.
      *
-     * Implementation: we compute the slice via a sub-query that
-     * selects msg ids by mrec_msg_id DESC + LIMIT/OFFSET (the same
-     * shape PeepSoMessagesModel::get_messages_in_conversation uses),
-     * then fetch the matching wp_posts rows in ASC order.
+     * Implementation: the first read selects the page's msg ids, newest
+     * first, by LIMIT/OFFSET, the second fetches their
+     * wp_posts rows in ASC order. Only messages that can be shown count
+     * for the page, each once: fewer than `$limit` rows means that there
+     * is nothing older. PeepSo keeps recipient rows of messages that are
+     * gone, and nothing in its table stops a second row for the same one.
      *
      * @return list<array{
      *     id: int,
@@ -682,22 +684,50 @@ final class PeepSoMessageRepository
 
         global $wpdb;
 
-        // Step 1: page of mrec_msg_ids from this user's recipient rows
-        // (only this user's rows so a delete-from-inbox respects per-
-        // user state). Newest-first selection means OFFSET walks
+        // Step 1: page of msg ids this user received (only this user's rows
+        // so a delete-from-inbox respects per-user state), of messages
+        // step 2 will find. Newest-first selection means OFFSET walks
         // backwards in history.
+        //
+        // The replies come from the posts index on post_parent, which holds
+        // them newest first: the read costs what this conversation's rows
+        // cost, not what the site's do. PeepSo writes the same root to
+        // post_parent and mrec_parent_id. The root has no parent, so it is
+        // read by its own id. ⚠ GROUP BY, not DISTINCT: for DISTINCT,
+        // MariaDB reads the whole conversation before the LIMIT.
+        $shown      = "p.post_type IN ('peepso-message', 'peepso-message-notic') AND p.post_status = 'publish'";
+        $recipients = $wpdb->prefix . 'peepso_message_recipients';
+        $offset     = max(0, $offset);
         $idSql = $wpdb->prepare(
-            "SELECT mrec_msg_id
-             FROM {$wpdb->prefix}peepso_message_recipients
-             WHERE (mrec_parent_id = %d OR mrec_msg_id = %d)
-               AND mrec_user_id = %d
-             ORDER BY mrec_msg_id DESC
+            "SELECT page.mrec_msg_id
+             FROM (
+                 SELECT replies.mrec_msg_id
+                 FROM (
+                     SELECT p.ID AS mrec_msg_id
+                     FROM {$wpdb->posts} p
+                     INNER JOIN {$recipients} mrec
+                             ON mrec.mrec_msg_id = p.ID AND mrec.mrec_parent_id = %d AND mrec.mrec_user_id = %d
+                     WHERE p.post_parent = %d AND {$shown}
+                     GROUP BY p.ID
+                     ORDER BY p.ID DESC
+                     LIMIT %d
+                 ) replies
+                 UNION
+                 SELECT p.ID
+                 FROM {$wpdb->posts} p
+                 INNER JOIN {$recipients} mrec ON mrec.mrec_msg_id = p.ID AND mrec.mrec_user_id = %d
+                 WHERE p.ID = %d AND {$shown}
+             ) page
+             ORDER BY page.mrec_msg_id DESC
              LIMIT %d OFFSET %d",
             $rootMsgId,
-            $rootMsgId,
             $userId,
+            $rootMsgId,
+            $offset + $limit,
+            $userId,
+            $rootMsgId,
             $limit,
-            max(0, $offset)
+            $offset
         );
         if (!self::runProbe((string) $idSql)) {
             return null;
@@ -715,16 +745,15 @@ final class PeepSoMessageRepository
         $placeholders = implode(',', array_fill(0, count($ids), '%d'));
         $postSql = $wpdb->prepare(
             "SELECT
-                ID                              AS id,
-                post_author                     AS author_id,
-                post_content                    AS body,
-                post_date_gmt                   AS posted_at,
-                post_type                       AS post_type
-             FROM {$wpdb->posts}
-             WHERE ID IN ({$placeholders})
-               AND post_type IN ('peepso-message', 'peepso-message-notic')
-               AND post_status = 'publish'
-             ORDER BY post_date_gmt ASC, ID ASC",
+                p.ID                            AS id,
+                p.post_author                   AS author_id,
+                p.post_content                  AS body,
+                p.post_date_gmt                 AS posted_at,
+                p.post_type                     AS post_type
+             FROM {$wpdb->posts} p
+             WHERE p.ID IN ({$placeholders})
+               AND {$shown}
+             ORDER BY p.post_date_gmt ASC, p.ID ASC",
             ...$ids
         );
 
