@@ -45,7 +45,6 @@ final class LoggerWalletRedactionTest extends TestCase
     private static function redact(array $context): array
     {
         $ref = new ReflectionMethod(Logger::class, 'redactSensitive');
-        $ref->setAccessible(true);
         /** @var array<string, mixed> $out */
         $out = $ref->invoke(null, $context);
         return $out;

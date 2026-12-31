@@ -61,7 +61,6 @@ namespace BCC\Core\Tests\BccMailerInvalidRecipient {
             $this->logFile = (string) tempnam(sys_get_temp_dir(), 'bccmailer');
             foreach (['initialised', 'log_file'] as $name) {
                 $p = new ReflectionProperty(Logger::class, $name);
-                $p->setAccessible(true);
                 $this->saved[$name] = $p->getValue();
             }
             $this->setLogger(true, $this->logFile);
@@ -80,10 +79,8 @@ namespace BCC\Core\Tests\BccMailerInvalidRecipient {
         private function setLogger(bool $initialised, $file): void
         {
             $a = new ReflectionProperty(Logger::class, 'initialised');
-            $a->setAccessible(true);
             $a->setValue(null, $initialised);
             $b = new ReflectionProperty(Logger::class, 'log_file');
-            $b->setAccessible(true);
             $b->setValue(null, $file);
         }
 

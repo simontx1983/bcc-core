@@ -144,7 +144,7 @@ final class Keccak256 {
         $inputLen = strlen($input);
         $padLen   = $rate - ($inputLen % $rate);
         $input   .= "\x01" . str_repeat("\x00", $padLen - 1);
-        $input[$inputLen + $padLen - 1] = chr(ord($input[$inputLen + $padLen - 1]) | 0x80);
+        $input[$inputLen + $padLen - 1] = chr((ord($input[$inputLen + $padLen - 1]) | 0x80) & 0xFF);
 
         // Initialise 5×5 state of 64-bit lanes to zero
         $A = array_fill(0, 5, array_fill(0, 5, gmp_init(0)));
@@ -173,7 +173,7 @@ final class Keccak256 {
             $y    = intdiv($laneIdx, 5);
             $lane = $A[$x][$y];
             for ($b = 0; $b < 8 && $needed > 0; $b++) {
-                $output .= chr(gmp_intval(gmp_and($lane, gmp_init(0xff))));
+                $output .= chr(gmp_intval(gmp_and($lane, gmp_init(0xff))) & 0xFF);
                 $lane    = gmp_div_q($lane, gmp_init(256));
                 $needed--;
             }

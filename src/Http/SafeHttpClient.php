@@ -562,11 +562,11 @@ final class SafeHttpClient
                 $results[$i] = ['code' => $code, 'body' => $bodies[$i]];
             }
         } finally {
-            // Clean up every handle + the multi handle so no socket or state
-            // leaks across requests on a long-lived PHP-FPM worker.
+            // Detach every handle and close the multi handle, so no socket or
+            // state leaks across requests on a long-lived PHP-FPM worker. PHP
+            // frees the detached handles itself when this method returns.
             foreach ($handles as $ch) {
                 curl_multi_remove_handle($multi, $ch);
-                curl_close($ch);
             }
             curl_multi_close($multi);
         }
