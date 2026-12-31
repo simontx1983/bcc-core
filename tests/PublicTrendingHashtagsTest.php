@@ -273,6 +273,42 @@ final class PublicTrendingHashtagsTest extends TestCase
     }
 
     /**
+     * A post of a group that is not published is never counted, whether no
+     * group is non-open, some are, or that can't be read. The text is written
+     * out here, not taken from the helper that builds it. What it decides for
+     * each group status is executed in GroupFactsAllRowSqlTest.
+     */
+    public function testEveryCountAsksWhetherThePostsGroupsArePublished(): void
+    {
+        require_once __DIR__ . '/Stubs/throttle-logger-stub.php';
+        $asks = "SELECT 1 FROM wp_postmeta gsg_s LEFT JOIN wp_posts gsg_p ON gsg_p.ID = CAST(gsg_s.meta_value AS UNSIGNED)"
+            . " AND gsg_p.post_type = 'peepso-group' AND gsg_p.post_status = 'publish'"
+            . " WHERE gsg_s.post_id = p.ID AND gsg_s.meta_key = 'peepso_group_id' AND ";
+        $fails = 'CAST(gsg_s.meta_value AS SIGNED) > 0 AND gsg_p.ID IS NULL';
+        $next  = ' AND EXISTS (SELECT 1 FROM wp_peepso_activities a_pub';
+
+        // [non-open groups (null = can't be read), the gate's start, its end]
+        foreach ([
+            'none'       => [[], 'AND NOT EXISTS (' . $asks . $fails . ')', $fails . ')' . $next],
+            'one'        => [[7], 'AND (NOT EXISTS (' . $asks . "(gsg_s.meta_value IN ('7') OR (" . $fails . '))) OR (', ' AND NOT EXISTS (' . $asks . $fails . ')))' . $next],
+            'unreadable' => [null, "AND (NOT EXISTS (SELECT 1 FROM wp_postmeta gsg_g WHERE gsg_g.post_id = p.ID AND gsg_g.meta_key = 'peepso_group_id') OR (", ' AND NOT EXISTS (' . $asks . $fails . ')))' . $next],
+        ] as $case => [$groups, $start, $end]) {
+            self::newRequest();
+            $GLOBALS['__pt']['transients']   = [];
+            $GLOBALS['__pt']['sql']          = [];
+            $GLOBALS['__pt']['nonopen_fail'] = $groups === null;
+            self::nonOpenGroups($groups ?? []);
+            $GLOBALS['__pt']['results'] = [self::candidates(['a']), self::totals([1])];
+
+            PeepSoHashtagRepository::getTrendingPubliclyVisible(5);
+
+            $sql = $GLOBALS['__pt']['sql'][1] ?? '';
+            self::assertStringContainsString($start, $sql, $case);
+            self::assertStringContainsString($end, $sql, $case);
+        }
+    }
+
+    /**
      * F-23 / Gate 12: the shared GroupSyndicationGate predicate, its params
      * bound after the LIKE ones. The list comes from the database (newest
      * group first, as its ORDER BY asks), not the cache.
