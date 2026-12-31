@@ -24,10 +24,10 @@ use WP_Error;
  *     and rejects URLs whose scheme, host or effective port differs, and
  *     host-less URLs, at their own index without poisoning the neighbours.
  *
- * The live curl_multi fetch loop itself is not covered here (it needs a real
- * upstream); see the class docblock / PR notes for that gap. The security-
- * relevant logic — validation, pinning inputs, same-host enforcement, index
- * alignment — is all reachable without the network and is covered below.
+ * The requests themselves are covered by SafeHttpClientBatchResultTest, with a
+ * small server on this machine. The security-relevant logic — validation,
+ * pinning inputs, same-host enforcement, index alignment — is all reachable
+ * without the network and is covered below.
  */
 #[CoversClass(SafeHttpClient::class)]
 final class SafeHttpClientBatchTest extends TestCase

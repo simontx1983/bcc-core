@@ -538,8 +538,20 @@ final class SafeHttpClient
                 }
             } while ($running > 0 && $status === CURLM_OK);
 
+            // How each transfer ended. In a group, cURL says it only here:
+            // curl_errno() stays 0 for a handle until this has been read.
+            /** @var array<int, int> $ended object id of the handle → cURL error, 0 for none */
+            $ended = [];
+            while (($done = curl_multi_info_read($multi)) !== false) {
+                $ended[spl_object_id($done['handle'])] = $done['result'];
+            }
+
             foreach ($handles as $i => $ch) {
-                $errno = curl_errno($ch);
+                $errno = $ended[spl_object_id($ch)] ?? null;
+                if ($errno === null) {
+                    $results[$i] = new \WP_Error('http_request_failed', 'The transfer did not finish');
+                    continue;
+                }
                 if ($errno !== 0) {
                     // Distinguish the size-cap abort (WRITEFUNCTION short
                     // return surfaces as CURLE_WRITE_ERROR) from other
@@ -552,7 +564,8 @@ final class SafeHttpClient
                     } else {
                         $results[$i] = new \WP_Error(
                             'http_request_failed',
-                            curl_error($ch) !== '' ? curl_error($ch) : "cURL error {$errno}"
+                            // As WordPress words it for a single request.
+                            "cURL error {$errno}: " . (curl_error($ch) !== '' ? curl_error($ch) : curl_strerror($errno))
                         );
                     }
                     continue;
