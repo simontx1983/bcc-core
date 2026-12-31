@@ -296,6 +296,20 @@ final class PeepSoAddPostGuard
     ];
 
     /**
+     * A member's text as PeepSo's writers have to be given it, so that its
+     * backslashes are still there afterwards.
+     *
+     * add_post(), add_comment() and the message writers hand the text to
+     * wp_insert_post() and then to wp_update_post(), and both take one level
+     * of backslashes away. Not wp_slash(): PeepSo escapes quotes itself, and
+     * its own filters see this text first.
+     */
+    public static function keepBackslashes(string $text): string
+    {
+        return str_replace('\\', '\\\\', $text);
+    }
+
+    /**
      * Run $write with PeepSo's request-driven listeners detached and the
      * hijackable request keys cleared, restoring both in a `finally`.
      *

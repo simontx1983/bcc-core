@@ -142,7 +142,7 @@ final class PeepSoGifWriter
             static fn () => \PeepSoActivity::get_instance()->add_post(
                 $authorId,
                 $authorId,
-                trim($caption),
+                PeepSoAddPostGuard::keepBackslashes(trim($caption)),
                 $extra
             ),
             $authorId
