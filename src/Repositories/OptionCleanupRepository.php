@@ -33,9 +33,13 @@ final class OptionCleanupRepository
      * deleteExpiredRange() deleted nothing. A literal-prefix LIKE is still
      * an index range scan on option_name.
      *
+     * $countersOnly keeps every row whose value isn't "<count>|<unix_expiry>".
+     * Without it a value that holds no time counts as expired long ago, so
+     * pass it for a prefix that other rows may share.
+     *
      * Returns the number of rows deleted, or null on DB error.
      */
-    public static function deleteExpiredByPrefix(string $prefix, int $batchSize = 1000): ?int
+    public static function deleteExpiredByPrefix(string $prefix, int $batchSize = 1000, bool $countersOnly = false): ?int
     {
         global $wpdb;
 
@@ -45,9 +49,11 @@ final class OptionCleanupRepository
 
         $batchSize = $batchSize > 0 ? $batchSize : 1000;
 
+        $counter = $countersOnly ? "AND option_value REGEXP '^[0-9]+[|][0-9]{10}$'" : '';
+
         $result = $wpdb->query($wpdb->prepare(
             "DELETE FROM {$wpdb->options}
-             WHERE option_name LIKE %s
+             WHERE option_name LIKE %s {$counter}
                AND CAST(SUBSTRING_INDEX(option_value, '|', -1) AS UNSIGNED) < UNIX_TIMESTAMP()
              LIMIT %d",
             $wpdb->esc_like($prefix) . '%',
@@ -59,6 +65,55 @@ final class OptionCleanupRepository
         }
 
         return (int) $result;
+    }
+
+    /**
+     * Delete up to $batchSize transients whose key starts with $keyPrefix
+     * (without `_transient_`) and that expired more than $graceSeconds ago:
+     * the expiry row and the value row go together, in one statement.
+     *
+     * - The rows are picked first, and the row that is then locked has to be
+     *   expired as well. A key that is stored again in between has a new
+     *   expiry row by then (its writer puts that one first) and is kept.
+     * - Only an expiry that reads as a time (ten digits) counts. A missing,
+     *   empty or unreadable one deletes nothing: never by guess.
+     * - The prefix is LIKE-escaped, as in deleteExpiredByPrefix().
+     *
+     * Returns the number of ROWS deleted (up to two per transient), or null
+     * on DB error.
+     */
+    public static function deleteExpiredTransientPairs(string $keyPrefix, int $graceSeconds, int $batchSize = 1000): ?int
+    {
+        global $wpdb;
+
+        if ($keyPrefix === '') {
+            return 0;
+        }
+
+        $batchSize    = $batchSize > 0 ? $batchSize : 1000;
+        $graceSeconds = max(0, $graceSeconds);
+
+        $result = $wpdb->query($wpdb->prepare(
+            "DELETE t, v
+               FROM {$wpdb->options} t
+              INNER JOIN (
+                    SELECT option_name FROM {$wpdb->options}
+                     WHERE option_name LIKE %s
+                       AND option_value REGEXP '^[1-9][0-9]{9}$'
+                       AND CAST(option_value AS UNSIGNED) < UNIX_TIMESTAMP() - %d
+                     LIMIT %d
+                    ) old ON old.option_name = t.option_name
+               LEFT JOIN {$wpdb->options} v
+                 ON v.option_name = CONCAT('_transient_', SUBSTRING(t.option_name, 20))
+              WHERE t.option_value REGEXP '^[1-9][0-9]{9}$'
+                AND CAST(t.option_value AS UNSIGNED) < UNIX_TIMESTAMP() - %d",
+            $wpdb->esc_like('_transient_timeout_' . $keyPrefix) . '%',
+            $graceSeconds,
+            $batchSize,
+            $graceSeconds
+        ));
+
+        return $result === false ? null : (int) $result;
     }
 
     /**
@@ -88,7 +143,8 @@ final class OptionCleanupRepository
         // generated per chain and per user, which no literal keep-list can
         // enumerate. See the removal tombstone in `bcc-core.php` and the
         // rule in `OptionSweepGuardTest`: anything under `bcc_` must be
-        // swept by EXACT KEY, never by prefix.
+        // swept by EXACT KEY, never by prefix. (The one exception goes through
+        // deleteExpiredByPrefix() with $countersOnly, which checks the value.)
         //
         // This method is correct and is not what went wrong; the prefix list
         // was.

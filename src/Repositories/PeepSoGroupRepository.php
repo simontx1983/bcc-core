@@ -174,7 +174,8 @@ final class PeepSoGroupRepository
      * before passing it — bcc-core does not depend on the chain registry.
      * Optionally filtered by name ({@see nameQueryClause()}) and by Hall
      * kind ({@see hallKindClause()}); countHalls() takes the same filters,
-     * so a page and its total agree.
+     * so a page and its total agree. Only published Halls that are not
+     * secret, as for the home Hall ({@see PeepSoGroupPrivacy::notSecretSql()}).
      *
      * A failed read answers [] here, the same as "no Halls". A caller that
      * tells people there are none uses {@see listHallsOrUnknown()}.
@@ -196,6 +197,8 @@ final class PeepSoGroupRepository
      * {@see listHalls()}, with null when the read did not run.
      *
      * @param self::HALL_KIND_*|null $hallKind
+     * @param bool $includeSecret secret Halls too. For the administrators' list
+     *     only; no public list passes it.
      * @return list<object{
      *   id: numeric-string,
      *   post_name: string,
@@ -203,12 +206,13 @@ final class PeepSoGroupRepository
      *   member_count: numeric-string
      * }>|null
      */
-    public static function listHallsOrUnknown(?int $chainId, int $offset, int $limit, string $nameQuery = '', ?string $hallKind = null): ?array
+    public static function listHallsOrUnknown(?int $chainId, int $offset, int $limit, string $nameQuery = '', ?string $hallKind = null, bool $includeSecret = false): ?array
     {
         global $wpdb;
         $members = self::membersTable();
         [$nameSql, $nameArgs] = self::nameQueryClause($nameQuery, 'p.post_title');
         [$kindSql, $kindArgs] = self::hallKindClause($hallKind, 'p.ID');
+        $visibleSql = $includeSecret ? '' : ' AND ' . PeepSoGroupPrivacy::notSecretSql('p.ID');
 
         // INNER JOIN on the hall-kind meta is the discriminator; a single
         // meta row per post keeps COUNT(gm.gm_id) accurate under GROUP BY.
@@ -227,7 +231,7 @@ final class PeepSoGroupRepository
              . $chainJoin
              . " LEFT JOIN {$members} gm ON gm.gm_group_id = p.ID
                                         AND gm.gm_user_status LIKE %s
-                 WHERE p.post_type = %s
+                 WHERE p.post_type = %s{$visibleSql}
                    AND p.post_status = %s{$nameSql}{$kindSql}
                  GROUP BY p.ID
                  ORDER BY p.post_title ASC
@@ -268,18 +272,40 @@ final class PeepSoGroupRepository
 
     /**
      * {@see findHallBySlug()}, with false when the read did not run: null then
-     * means that no such Hall exists.
+     * means that no such Hall exists, or none for this viewer.
      *
+     * @param int|null $visibleTo null: any published Hall. A user id (0 = signed
+     *     out): only a Hall this person may see ({@see visibleHallClause()}).
      * @return object{id: numeric-string, post_name: string, post_title: string, member_count: numeric-string}|null|false
      */
-    public static function findHallBySlugOrUnknown(string $slug): object|null|false
+    public static function findHallBySlugOrUnknown(string $slug, ?int $visibleTo = null): object|null|false
     {
-        if ($slug === '') {
-            return null;
-        }
+        return $slug === '' ? null : self::oneHallOrUnknown('p.post_name = %s', $slug, $visibleTo);
+    }
 
+    /**
+     * {@see findHallById()}, answering like {@see findHallBySlugOrUnknown()}.
+     *
+     * @param int|null $visibleTo see {@see findHallBySlugOrUnknown()}
+     * @return object{id: numeric-string, post_name: string, post_title: string, member_count: numeric-string}|null|false
+     */
+    public static function findHallByIdOrUnknown(int $groupId, ?int $visibleTo = null): object|null|false
+    {
+        return $groupId <= 0 ? null : self::oneHallOrUnknown('p.ID = %d', $groupId, $visibleTo);
+    }
+
+    /**
+     * Visibility is part of the statement, so one read answers "is there such
+     * a Hall for this person", and it fails alike for every Hall.
+     *
+     * @param 'p.post_name = %s'|'p.ID = %d' $match
+     * @return object{id: numeric-string, post_name: string, post_title: string, member_count: numeric-string}|null|false
+     */
+    private static function oneHallOrUnknown(string $match, int|string $value, ?int $visibleTo): object|null|false
+    {
         global $wpdb;
         $members = self::membersTable();
+        [$visibleSql, $visibleArgs] = self::visibleHallClause($visibleTo);
 
         $sql = $wpdb->prepare(
             "SELECT p.ID AS id, p.post_name, p.post_title,
@@ -292,7 +318,7 @@ final class PeepSoGroupRepository
                                  AND gm.gm_user_status LIKE %s
               WHERE p.post_type = %s
                 AND p.post_status = %s
-                AND p.post_name = %s
+                AND {$match}{$visibleSql}
               GROUP BY p.ID
               LIMIT 1",
             self::META_KIND,
@@ -300,12 +326,48 @@ final class PeepSoGroupRepository
             self::ACTIVE_MEMBER_STATUS,
             self::POST_TYPE,
             self::POST_STATUS,
-            $slug
+            $value,
+            ...$visibleArgs
         );
 
         /** @var list<object{id: numeric-string, post_name: string, post_title: string, member_count: numeric-string}>|null $rows */
         $rows = self::trustedRows((string) $sql);
         return $rows === null ? false : ($rows[0] ?? null);
+    }
+
+    /**
+     * Which Halls a person may see: every Hall that is not secret, and a secret
+     * one for its members and for a person with an open invitation. A banned
+     * row wins over every other row of the pair ({@see statusRank()}). null
+     * adds nothing.
+     *
+     * @return array{0: string, 1: list<int|string>} the fragment (with its leading " AND ") and its arguments
+     */
+    private static function visibleHallClause(?int $visibleTo): array
+    {
+        if ($visibleTo === null) {
+            return ['', []];
+        }
+
+        $notSecret = PeepSoGroupPrivacy::notSecretSql('p.ID');
+        if ($visibleTo <= 0) {
+            return [" AND {$notSecret}", []];
+        }
+
+        $members = self::membersTable();
+
+        return [
+            " AND ({$notSecret}
+                     OR (EXISTS (SELECT 1 FROM {$members} vm
+                                  WHERE vm.gm_group_id = p.ID
+                                    AND vm.gm_user_id = %d
+                                    AND (vm.gm_user_status LIKE %s OR vm.gm_user_status = %s))
+                         AND NOT EXISTS (SELECT 1 FROM {$members} vb
+                                          WHERE vb.gm_group_id = p.ID
+                                            AND vb.gm_user_id = %d
+                                            AND vb.gm_user_status = 'banned')))",
+            [$visibleTo, self::ACTIVE_MEMBER_STATUS, self::PENDING_INVITE, $visibleTo],
+        ];
     }
 
     /**
@@ -319,38 +381,7 @@ final class PeepSoGroupRepository
      */
     public static function findHallById(int $groupId): ?object
     {
-        if ($groupId <= 0) {
-            return null;
-        }
-
-        global $wpdb;
-        $members = self::membersTable();
-
-        $sql = $wpdb->prepare(
-            "SELECT p.ID AS id, p.post_name, p.post_title,
-                    COALESCE(COUNT(gm.gm_id), 0) AS member_count
-               FROM {$wpdb->posts} p
-         INNER JOIN {$wpdb->postmeta} pm_kind ON pm_kind.post_id = p.ID
-                                             AND pm_kind.meta_key = %s
-                                             AND pm_kind.meta_value = %s
-          LEFT JOIN {$members} gm ON gm.gm_group_id = p.ID
-                                 AND gm.gm_user_status LIKE %s
-              WHERE p.post_type = %s
-                AND p.post_status = %s
-                AND p.ID = %d
-              GROUP BY p.ID
-              LIMIT 1",
-            self::META_KIND,
-            self::KIND_HALL,
-            self::ACTIVE_MEMBER_STATUS,
-            self::POST_TYPE,
-            self::POST_STATUS,
-            $groupId
-        );
-
-        /** @var object{id: numeric-string, post_name: string, post_title: string, member_count: numeric-string}|null $row */
-        $row = $wpdb->get_row($sql);
-        return $row;
+        return self::findHallByIdOrUnknown($groupId) ?: null;
     }
 
     /**
@@ -1307,6 +1338,150 @@ final class PeepSoGroupRepository
         }
 
         return $owners;
+    }
+
+    /** {@see listCommunitiesOrUnknown()}: made by a member, no kind stored. */
+    public const COMMUNITY_MEMBER = 'member';
+
+    /** Two different kinds are stored, so the site shows no context for it. */
+    public const COMMUNITY_TWO_KINDS = 'two_kinds';
+
+    /** One kind is stored, and it is none of {@see COMMUNITY_STORED_KINDS}. */
+    public const COMMUNITY_UNKNOWN_KIND = 'unknown_kind';
+
+    /**
+     * Every word a community's kind row can hold. Paired with bcc-trust's
+     * GroupContextResolver::resolveType(), which gives each its meaning.
+     */
+    public const COMMUNITY_STORED_KINDS = [self::KIND_HALL, 'holders', 'delegators', 'system'];
+
+    /** All answers for a community's kind. */
+    public const COMMUNITY_KINDS = [
+        ...self::COMMUNITY_STORED_KINDS,
+        self::COMMUNITY_MEMBER,
+        self::COMMUNITY_TWO_KINDS,
+        self::COMMUNITY_UNKNOWN_KIND,
+    ];
+
+    /** Most communities {@see listCommunitiesOrUnknown()} answers at once. */
+    public const COMMUNITIES_PAGE_MAX = 100;
+
+    /**
+     * The joined kind rows and the kind they add up to, shared by
+     * {@see listCommunitiesOrUnknown()} and {@see communityCountsOrUnknown()}.
+     *
+     * The same rule as bcc-trust's GroupContextResolver: no row, or an empty
+     * one, is a member's community; rows that repeat one kind are that kind;
+     * rows that differ decide nothing. Compared by their bytes (HEX), as PHP
+     * does: the column's own comparison also takes "Hall" for "hall".
+     *
+     * @return array{0: string, 1: string} the JOIN on `p`, and the expression
+     */
+    private static function communityKindSql(): array
+    {
+        global $wpdb;
+
+        $join = (string) $wpdb->prepare(
+            " LEFT JOIN (SELECT pm.post_id,
+                               COUNT(DISTINCT HEX(COALESCE(pm.meta_value, ''))) AS kinds,
+                               MIN(HEX(COALESCE(pm.meta_value, ''))) AS stored
+                          FROM {$wpdb->postmeta} pm
+                         WHERE pm.meta_key = %s
+                         GROUP BY pm.post_id) k ON k.post_id = p.ID",
+            self::META_KIND
+        );
+
+        $case = "CASE WHEN k.post_id IS NULL THEN '" . self::COMMUNITY_MEMBER . "'"
+            . " WHEN k.kinds > 1 THEN '" . self::COMMUNITY_TWO_KINDS . "'"
+            . " WHEN k.stored = '' THEN '" . self::COMMUNITY_MEMBER . "'";
+        foreach (self::COMMUNITY_STORED_KINDS as $kind) {
+            $case .= " WHEN k.stored = '" . strtoupper(bin2hex($kind)) . "' THEN '{$kind}'";
+        }
+
+        return [$join, $case . " ELSE '" . self::COMMUNITY_UNKNOWN_KIND . "' END"];
+    }
+
+    /**
+     * Every community of every kind, for staff only: secret, unpublished and
+     * archived ones too, and those without a member. Left out are a draft
+     * WordPress made by itself and the trash. By title, then id.
+     *
+     * No public answer may use this: it holds what members must not see.
+     *
+     *   post_status   as stored: `publish`, `unpublish` (PeepSo), `private` (an archived Hall), …
+     *   kind          one of {@see COMMUNITY_KINDS}
+     *   member_count  active members
+     *
+     * @param list<string> $kinds only these {@see COMMUNITY_KINDS}; [] = all
+     * @return list<object{
+     *   id: numeric-string,
+     *   post_name: string,
+     *   post_title: string,
+     *   post_status: string,
+     *   kind: string,
+     *   member_count: numeric-string
+     * }>|null null = the read failed, or arguments out of range. Never read it as "none".
+     */
+    public static function listCommunitiesOrUnknown(array $kinds, int $offset, int $limit, string $nameQuery = ''): ?array
+    {
+        if ($offset < 0 || $limit < 1 || $limit > self::COMMUNITIES_PAGE_MAX || array_diff($kinds, self::COMMUNITY_KINDS) !== []) {
+            return null;
+        }
+        global $wpdb;
+        [$kindJoin, $kind]    = self::communityKindSql();
+        [$nameSql, $nameArgs] = self::nameQueryClause($nameQuery, 'p.post_title');
+        $kindFilter = $kinds === [] ? '' : " AND {$kind} IN (" . implode(',', array_fill(0, count($kinds), '%s')) . ')';
+
+        // The page is cut first: members are counted for its rows only.
+        $sql = "SELECT page.id, page.post_name, page.post_title, page.post_status, page.kind,
+                       (SELECT COUNT(*) FROM " . self::membersTable() . " gm
+                         WHERE gm.gm_group_id = page.id
+                           AND gm.gm_user_status LIKE %s) AS member_count
+                  FROM (SELECT p.ID AS id, p.post_name, p.post_title, p.post_status, {$kind} AS kind
+                          FROM {$wpdb->posts} p{$kindJoin}
+                         WHERE p.post_type = %s
+                           AND p.post_status NOT IN ('auto-draft', 'trash'){$nameSql}{$kindFilter}
+                         ORDER BY p.post_title ASC, p.ID ASC
+                         LIMIT %d OFFSET %d) page
+                 ORDER BY page.post_title ASC, page.id ASC";
+
+        /** @var list<object{id: numeric-string, post_name: string, post_title: string, post_status: string, kind: string, member_count: numeric-string}>|null */
+        return self::trustedRows((string) $wpdb->prepare(
+            $sql,
+            ...[self::ACTIVE_MEMBER_STATUS, self::POST_TYPE, ...$nameArgs, ...$kinds, $limit, $offset]
+        ));
+    }
+
+    /**
+     * How many communities {@see listCommunitiesOrUnknown()} holds of each
+     * kind, with the same name filter. One read; their sum is the whole list.
+     *
+     * @return array<string, int>|null every {@see COMMUNITY_KINDS}, 0 included; null = the read failed
+     */
+    public static function communityCountsOrUnknown(string $nameQuery = ''): ?array
+    {
+        global $wpdb;
+        [$kindJoin, $kind]    = self::communityKindSql();
+        [$nameSql, $nameArgs] = self::nameQueryClause($nameQuery, 'p.post_title');
+
+        $rows = self::trustedRowsAssoc((string) $wpdb->prepare(
+            "SELECT {$kind} AS kind, COUNT(*) AS n
+               FROM {$wpdb->posts} p{$kindJoin}
+              WHERE p.post_type = %s
+                AND p.post_status NOT IN ('auto-draft', 'trash'){$nameSql}
+              GROUP BY {$kind}",
+            ...[self::POST_TYPE, ...$nameArgs]
+        ));
+        if ($rows === null) {
+            return null;
+        }
+
+        $counts = array_fill_keys(self::COMMUNITY_KINDS, 0);
+        foreach ($rows as $row) {
+            $counts[(string) $row['kind']] = (int) $row['n'];
+        }
+
+        return $counts;
     }
 
     /**
@@ -2489,12 +2664,14 @@ final class PeepSoGroupRepository
      * {@see countHalls()}, with null when the read did not run.
      *
      * @param self::HALL_KIND_*|null $hallKind
+     * @param bool $includeSecret as in {@see listHallsOrUnknown()}
      */
-    public static function countHallsOrUnknown(?int $chainId, string $nameQuery = '', ?string $hallKind = null): ?int
+    public static function countHallsOrUnknown(?int $chainId, string $nameQuery = '', ?string $hallKind = null, bool $includeSecret = false): ?int
     {
         global $wpdb;
         [$nameSql, $nameArgs] = self::nameQueryClause($nameQuery, 'p.post_title');
         [$kindSql, $kindArgs] = self::hallKindClause($hallKind, 'p.ID');
+        $visibleSql = $includeSecret ? '' : ' AND ' . PeepSoGroupPrivacy::notSecretSql('p.ID');
 
         $chainJoin = $chainId !== null
             ? " INNER JOIN {$wpdb->postmeta} pm_chain ON pm_chain.post_id = p.ID
@@ -2508,7 +2685,7 @@ final class PeepSoGroupRepository
                                                 AND pm_kind.meta_key = %s
                                                 AND pm_kind.meta_value = %s"
              . $chainJoin
-             . " WHERE p.post_type = %s AND p.post_status = %s{$nameSql}{$kindSql}";
+             . " WHERE p.post_type = %s{$visibleSql} AND p.post_status = %s{$nameSql}{$kindSql}";
 
         $params = [self::META_KIND, self::KIND_HALL];
         if ($chainId !== null) {
