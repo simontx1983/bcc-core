@@ -61,6 +61,18 @@ if (!defined('ABSPATH')) {
 final class PeepSoMessageWriter
 {
     /**
+     * How a message's "&", "<" and ">" are handed to PeepSo.
+     *
+     * PeepSo decodes entities once and then takes something between "<" and
+     * ">" for a tag, which WordPress drops for a member. A post still has its
+     * whole text in post_excerpt; a message has post_content only. Coded
+     * twice, one level is left in the database and nothing there looks like a
+     * tag. {@see \BCC\Core\Feed\ActivityFeedService::plainTextFromStoredContent()}
+     * reads it back as typed, and reads older messages as before.
+     */
+    private const SAVED_AS = ['&' => '&amp;amp;', '<' => '&amp;lt;', '>' => '&amp;gt;'];
+
+    /**
      * True only in an execution context that can actually create PeepSo
      * conversations — i.e. one where PeepSo has booted and its Chat
      * module + user classes are loaded.
@@ -150,7 +162,7 @@ final class PeepSoMessageWriter
             [],
             static fn () => $model->create_new_conversation(
                 $authorId,
-                PeepSoAddPostGuard::keepBackslashes($body),
+                self::textToSave($body),
                 '', // post_title — empty by convention (PeepSo uses post_content)
                 [$recipientId] // participants; create_new_conversation adds the creator
             ),
@@ -217,7 +229,7 @@ final class PeepSoMessageWriter
             static fn () => $model->add_to_conversation(
                 $authorId,
                 $rootMsgId,
-                PeepSoAddPostGuard::keepBackslashes($body)
+                self::textToSave($body)
             ),
             $authorId
         );
@@ -226,5 +238,11 @@ final class PeepSoMessageWriter
             return 0;
         }
         return $result > 0 ? $result : 0;
+    }
+
+    /** What the member typed → what PeepSo is given, so that the whole text is saved. */
+    private static function textToSave(string $typed): string
+    {
+        return strtr(PeepSoAddPostGuard::keepBackslashes($typed), self::SAVED_AS);
     }
 }
