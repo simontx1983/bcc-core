@@ -2,8 +2,9 @@
 /**
  * Conditional writes to PeepSo's group membership rows: the F-272 requests
  * and invitations, the appointment of an owner where there is none, and the
- * staff doors (change a role, ban, lift a ban). And one write to the community
- * itself, its name and description ({@see updateGroupText()}).
+ * staff doors (change a role, ban, lift a ban). And two writes to the community
+ * itself: its name and description ({@see updateGroupText()}), and an empty
+ * owner field ({@see clearOwnerField()}).
  *
  * ⚠ A deliberate, narrow exception to §C2 ("PeepSo owns the write path").
  * PeepSo's own API cannot express the F-272 transitions safely:
@@ -26,7 +27,7 @@
  * and the staff doors run under one per-(user, group) advisory lock
  * (PeepSoGroupWriter::memberLockKey). PeepSo's own UI doors do not take it;
  * BCC's headless frontend does not use them. Call these methods only from
- * inside that lock; updateGroupText() from inside the owner lock.
+ * inside that lock; the two writes to the community from inside the owner lock.
  *
  * Every method returns the affected-row count (0 or 1) or false when the
  * statement failed — a failure is never reported as "nothing to change".
@@ -183,6 +184,62 @@ final class PeepSoGroupMembershipWriteRepository
     public static function demoteOwner(int $userId, int $groupId): int|false
     {
         return self::changeStatus($userId, $groupId, [self::OWNER], self::EX_OWNER);
+    }
+
+    /**
+     * Owner → ordinary member, when the group is to have no owner for now.
+     * PeepSo has no unique index, so a helper's row beside it goes the same
+     * way. A ban, a read-only row and a request stay. Nothing changes once
+     * the group's owner field names another account that exists.
+     */
+    public static function releaseOwner(int $userId, int $groupId): int|false
+    {
+        if ($userId <= 0 || $groupId <= 0) {
+            return false;
+        }
+        global $wpdb;
+        $table = self::table();
+
+        return self::affected($wpdb->query($wpdb->prepare(
+            "UPDATE {$table}
+                SET gm_user_status = %s
+              WHERE gm_user_id = %d AND gm_group_id = %d AND gm_user_status IN (%s, %s, %s)
+                AND NOT EXISTS (
+                    SELECT 1 FROM {$wpdb->posts} p
+                      JOIN {$wpdb->users} u ON u.ID = p.post_author
+                     WHERE p.ID = %d AND p.post_author <> %d
+                )",
+            self::MEMBER,
+            $userId,
+            $groupId,
+            self::OWNER,
+            'member_manager',
+            'member_moderator',
+            $groupId,
+            $userId
+        )));
+    }
+
+    /**
+     * The other half of releaseOwner(): empty the group's owner field
+     * (post_author), only while it still names this member. No save hook
+     * runs. The caller cleans the post cache.
+     */
+    public static function clearOwnerField(int $userId, int $groupId): int|false
+    {
+        if ($userId <= 0 || $groupId <= 0) {
+            return false;
+        }
+        global $wpdb;
+
+        return self::affected($wpdb->query($wpdb->prepare(
+            "UPDATE {$wpdb->posts}
+                SET post_author = 0
+              WHERE ID = %d AND post_author = %d AND post_type = %s",
+            $groupId,
+            $userId,
+            self::POST_TYPE
+        )));
     }
 
     /**
