@@ -32,6 +32,11 @@ if (!defined('ABSPATH')) {
  * outrun for good. The drain now runs until a short batch, a wall-clock
  * budget, or a per-prefix batch ceiling (termination does not depend on the
  * clock), and reports whether it stopped with work left.
+ *
+ * The same tick then takes expired wallet challenges (ChallengeRepository
+ * rows nobody consumed), in what is left of the same budget. WordPress's own
+ * clean-up skips the options table when a persistent object cache is in use,
+ * so nothing else would delete them.
  */
 final class RateLimitRowCleanup
 {
@@ -44,6 +49,16 @@ final class RateLimitRowCleanup
         // Their WP-transient timeout companions: bare expiry.
         '_transient_timeout_bcc_rl_',
     ];
+
+    /**
+     * Transient-key prefixes of the wallet challenges: sign-in and wallet
+     * linking, and the validator memo. Not in PREFIXES: these aren't
+     * rate-limit rows, and the health view counts PREFIXES.
+     */
+    public const CHALLENGE_KEY_PREFIXES = ['bcc_wc_', 'bcc_vmc_'];
+
+    /** A challenge is only taken this long after it expired. */
+    public const CHALLENGE_GRACE_SECONDS = 3600;
 
     public const BATCH_SIZE = 1000;
 
@@ -69,14 +84,22 @@ final class RateLimitRowCleanup
         $failed  = [];
         $backlog = false;
 
+        $families = [];
         foreach (self::PREFIXES as $prefix) {
+            $families[$prefix] = static fn (): ?int => OptionCleanupRepository::deleteExpiredByPrefix($prefix, self::BATCH_SIZE);
+        }
+        foreach (self::CHALLENGE_KEY_PREFIXES as $keyPrefix) {
+            $families['_transient_timeout_' . $keyPrefix] = static fn (): ?int => OptionCleanupRepository::deleteExpiredTransientPairs($keyPrefix, self::CHALLENGE_GRACE_SECONDS, self::BATCH_SIZE);
+        }
+
+        foreach ($families as $prefix => $deleteBatch) {
             $drained = false;
             for ($i = 0; $i < self::MAX_BATCHES_PER_PREFIX; $i++) {
                 if ($clock() >= $deadline) {
                     return ['deleted' => $deleted, 'failed' => $failed, 'backlog' => true];
                 }
 
-                $n = OptionCleanupRepository::deleteExpiredByPrefix($prefix, self::BATCH_SIZE);
+                $n = $deleteBatch();
                 if ($n === null) {
                     $failed[] = $prefix;
                     $drained  = true; // stop this prefix; not a backlog signal

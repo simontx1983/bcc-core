@@ -38,11 +38,22 @@ final class ChallengeRepository
      * SELECT … FOR UPDATE. The transient layout is preserved so future
      * GC paths (WP core cleanup, bcc-core janitors) keep working.
      *
+     * The expiry row goes first. A clean-up deletes both rows of a key whose
+     * expiry row says "expired", so a fresh value row must never stand
+     * beside the old expiry row of a key that is used again. And a value row
+     * without an expiry row would never be cleaned up.
+     *
+     * A stop between the two writes leaves the new expiry row beside the old
+     * value row. That revives nothing: every reader (peek, peekByPrefix,
+     * consume, consumeInTransaction, update) goes by the `expires_at` in the
+     * payload itself and never by the expiry row.
+     *
      * @param string $key     Transient key (without the `_transient_` prefix).
      * @param array<string, mixed> $payload Challenge data to store.
      * @param int    $ttl     Time-to-live in seconds.
+     * @return bool False when a write failed: the challenge is not stored.
      */
-    public static function store(string $key, array $payload, int $ttl): void
+    public static function store(string $key, array $payload, int $ttl): bool
     {
         global $wpdb;
 
@@ -54,20 +65,18 @@ final class ChallengeRepository
         // Direct INSERT … ON DUPLICATE KEY UPDATE bypasses set_transient()'s
         // cache routing so the same row can be read with SELECT … FOR UPDATE
         // by consume() under any object-cache configuration.
-        $wpdb->query($wpdb->prepare(
-            "INSERT INTO {$wpdb->options} (option_name, option_value, autoload)
-             VALUES (%s, %s, 'no')
-             ON DUPLICATE KEY UPDATE option_value = VALUES(option_value), autoload = 'no'",
-            $optionName,
-            $serialized
-        ));
-        $wpdb->query($wpdb->prepare(
-            "INSERT INTO {$wpdb->options} (option_name, option_value, autoload)
-             VALUES (%s, %s, 'no')
-             ON DUPLICATE KEY UPDATE option_value = VALUES(option_value), autoload = 'no'",
-            $timeoutKey,
-            (string) $expiresAt
-        ));
+        foreach ([$timeoutKey => (string) $expiresAt, $optionName => $serialized] as $name => $value) {
+            $written = $wpdb->query($wpdb->prepare(
+                "INSERT INTO {$wpdb->options} (option_name, option_value, autoload)
+                 VALUES (%s, %s, 'no')
+                 ON DUPLICATE KEY UPDATE option_value = VALUES(option_value), autoload = 'no'",
+                $name,
+                $value
+            ));
+            if ($written === false) {
+                return false;
+            }
+        }
 
         // Best-effort: evict any cached transient values left from earlier
         // (cache-routed) writes so a stale cache entry cannot shadow the
@@ -77,6 +86,8 @@ final class ChallengeRepository
             wp_cache_delete($optionName, 'options');
             wp_cache_delete($timeoutKey, 'options');
         }
+
+        return true;
     }
 
     /**
@@ -279,7 +290,13 @@ final class ChallengeRepository
                 return null;
             }
 
-            $wpdb->query('COMMIT');
+            // A COMMIT that failed took nothing: the challenge may still be
+            // there for a second request, so this one doesn't get it either.
+            if ($wpdb->query('COMMIT') === false) {
+                $wpdb->query('ROLLBACK');
+                $committed = true;
+                return null;
+            }
             $committed = true;
 
             return $challenge;
@@ -398,7 +415,7 @@ final class ChallengeRepository
      * START TRANSACTION inside an open transaction would commit the
      * caller's work implicitly. Null when the challenge is missing,
      * corrupt or expired, when $change refuses, or when the transaction
-     * cannot be had or the write fails (rolled back).
+     * cannot be had, or the write or the COMMIT fails (rolled back).
      *
      * @param string $key Transient key (without the `_transient_` prefix).
      * @param callable(array<string, mixed>): (array<string, mixed>|null) $change
@@ -440,7 +457,11 @@ final class ChallengeRepository
                 }
             }
         } finally {
-            $wpdb->query($result === null ? 'ROLLBACK' : 'COMMIT');
+            $ended = $wpdb->query($result === null ? 'ROLLBACK' : 'COMMIT');
+        }
+        if ($result !== null && $ended === false) {
+            $wpdb->query('ROLLBACK');
+            return null; // nobody can say the change was kept
         }
         if ($result !== null && function_exists('wp_cache_delete')) {
             wp_cache_delete($key, 'transient');

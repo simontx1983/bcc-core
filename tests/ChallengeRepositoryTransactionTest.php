@@ -34,7 +34,7 @@ final class ChallengeRepositoryTransactionTest extends TestCase
         $this->db                    = new \BccTxOptionsWpdb();
         $GLOBALS['wpdb']             = $this->db;
         $GLOBALS['__bcc_transients'] = [];
-        unset($GLOBALS['__bcc_errno']);
+        unset($GLOBALS['__bcc_errno'], $GLOBALS['__bcc_clock']);
     }
 
     private function seed(string $key, int $expiresIn = 600): void
@@ -63,6 +63,111 @@ final class ChallengeRepositoryTransactionTest extends TestCase
         $this->db->query('ROLLBACK');
         $this->db->faults = ['savepoint_fails' => true];
         self::assertSame(ChallengeRepository::TX_UNKNOWN, ChallengeRepository::transactionState());
+    }
+
+    // ── store(): the expiry row first, and a truthful answer ────────────
+
+    public function testStoreWritesTheExpiryRowBeforeTheValueRow(): void
+    {
+        $order                 = [];
+        $this->db->afterInsert = static function (string $name) use (&$order): void {
+            $order[] = $name;
+        };
+
+        self::assertTrue(ChallengeRepository::store('k', ['nonce' => 'n', 'expires_at' => time() + 300], 300));
+        self::assertSame(['_transient_timeout_k', '_transient_k'], $order);
+        self::assertSame('n', ChallengeRepository::peek('k')['nonce'] ?? null);
+    }
+
+    public function testStoreSaysWhenAWriteFailed(): void
+    {
+        $payload          = ['nonce' => 'n', 'expires_at' => time() + 300];
+        $this->db->faults = ['insert_fails:_transient_timeout_' => true];
+        self::assertFalse(ChallengeRepository::store('k', $payload, 300));
+        self::assertSame([], $this->db->rows, 'no value row without its expiry row: nothing would ever clean it up');
+
+        $this->db->faults = ['insert_fails:_transient_k' => true];
+        self::assertFalse(ChallengeRepository::store('k', $payload, 300));
+        self::assertNull(ChallengeRepository::peek('k'));
+    }
+
+    /**
+     * A stop between the two writes leaves the new expiry row beside the old
+     * value row. Every reader asks the payload's own expires_at, so the old
+     * challenge stays expired.
+     */
+    public function testAStopBetweenTheTwoWritesDoesNotReviveAnExpiredChallenge(): void
+    {
+        $this->seed('k', -5);
+        $this->db->faults = ['insert_fails:_transient_k' => true];
+        self::assertFalse(ChallengeRepository::store('k', ['nonce' => 'new', 'expires_at' => time() + 300], 300));
+        self::assertGreaterThan(time(), (int) $this->db->rows['_transient_timeout_k'], 'the new expiry row landed');
+
+        self::assertNull(ChallengeRepository::peek('k'));
+        self::assertNull(ChallengeRepository::update('k', static fn (array $c): array => $c));
+        $this->db->query('START TRANSACTION');
+        self::assertNull(ChallengeRepository::consumeInTransaction('k'));
+        $this->db->query('ROLLBACK');
+        self::assertNull(ChallengeRepository::consume('k'));
+    }
+
+    /**
+     * The clean-up runs while a fresh challenge is being stored under the key
+     * of one that expired long ago, at each point between the writes.
+     */
+    public function testTheCleanUpNeverTakesAFreshChallengeStoredUnderAnOldKey(): void
+    {
+        foreach (['_transient_timeout_bcc_wc_k', '_transient_bcc_wc_k'] as $after) {
+            $this->db->rows = [];
+            $this->seed('bcc_wc_k', -7200);
+            $this->db->afterInsert = static function (string $name) use ($after): void {
+                if ($name === $after) {
+                    \BCC\Core\Repositories\OptionCleanupRepository::deleteExpiredTransientPairs('bcc_wc_', 3600);
+                }
+            };
+            self::assertTrue(ChallengeRepository::store('bcc_wc_k', ['nonce' => 'fresh', 'expires_at' => time() + 300], 300));
+
+            self::assertSame('fresh', ChallengeRepository::consume('bcc_wc_k')['nonce'] ?? null, 'clean-up after ' . $after);
+        }
+    }
+
+    public function testTheCleanUpTakesOnlyPairsLongExpiredWithAReadableExpiry(): void
+    {
+        $this->seed('bcc_wc_old', -3700);
+        $this->seed('bcc_wc_just', -60);
+        $this->seed('bcc_wc_live', 300);
+        $this->seed('someone_else', -3700);
+        foreach (['unreadable' => 'soon', 'empty' => '', 'zero' => '0'] as $key => $expiry) {
+            $this->seed('bcc_wc_' . $key, -3700);
+            $this->db->rows['_transient_timeout_bcc_wc_' . $key] = $expiry;
+        }
+        $this->seed('bcc_wc_missing', -3700);
+        unset($this->db->rows['_transient_timeout_bcc_wc_missing']);
+        $before = array_keys($this->db->rows);
+
+        self::assertSame(2, \BCC\Core\Repositories\OptionCleanupRepository::deleteExpiredTransientPairs('bcc_wc_', 3600));
+
+        self::assertSame(['_transient_bcc_wc_old', '_transient_timeout_bcc_wc_old'], array_values(array_diff($before, array_keys($this->db->rows))));
+    }
+
+    // ── a COMMIT that fails is not a success ────────────────────────────
+
+    public function testAChallengeWhoseDeleteDidNotCommitIsNotHandedOut(): void
+    {
+        $this->seed('k');
+        $this->db->faults = ['commit_fails' => true];
+
+        self::assertNull(ChallengeRepository::consume('k'));
+        self::assertArrayHasKey('_transient_k', $this->db->rows, 'it is still there, so it was not used up');
+    }
+
+    public function testAChangeThatDidNotCommitIsNotReportedAsMade(): void
+    {
+        $this->seed('k');
+        $this->db->faults = ['commit_fails' => true];
+
+        self::assertNull(ChallengeRepository::update('k', static fn (array $c): array => $c + ['tries' => 1]));
+        self::assertArrayNotHasKey('tries', unserialize($this->db->rows['_transient_k']));
     }
 
     // ── consume(): owns its transaction ─────────────────────────────────

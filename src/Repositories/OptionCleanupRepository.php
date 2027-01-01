@@ -62,6 +62,55 @@ final class OptionCleanupRepository
     }
 
     /**
+     * Delete up to $batchSize transients whose key starts with $keyPrefix
+     * (without `_transient_`) and that expired more than $graceSeconds ago:
+     * the expiry row and the value row go together, in one statement.
+     *
+     * - The rows are picked first, and the row that is then locked has to be
+     *   expired as well. A key that is stored again in between has a new
+     *   expiry row by then (its writer puts that one first) and is kept.
+     * - Only an expiry that reads as a time (ten digits) counts. A missing,
+     *   empty or unreadable one deletes nothing: never by guess.
+     * - The prefix is LIKE-escaped, as in deleteExpiredByPrefix().
+     *
+     * Returns the number of ROWS deleted (up to two per transient), or null
+     * on DB error.
+     */
+    public static function deleteExpiredTransientPairs(string $keyPrefix, int $graceSeconds, int $batchSize = 1000): ?int
+    {
+        global $wpdb;
+
+        if ($keyPrefix === '') {
+            return 0;
+        }
+
+        $batchSize    = $batchSize > 0 ? $batchSize : 1000;
+        $graceSeconds = max(0, $graceSeconds);
+
+        $result = $wpdb->query($wpdb->prepare(
+            "DELETE t, v
+               FROM {$wpdb->options} t
+              INNER JOIN (
+                    SELECT option_name FROM {$wpdb->options}
+                     WHERE option_name LIKE %s
+                       AND option_value REGEXP '^[1-9][0-9]{9}$'
+                       AND CAST(option_value AS UNSIGNED) < UNIX_TIMESTAMP() - %d
+                     LIMIT %d
+                    ) old ON old.option_name = t.option_name
+               LEFT JOIN {$wpdb->options} v
+                 ON v.option_name = CONCAT('_transient_', SUBSTRING(t.option_name, 20))
+              WHERE t.option_value REGEXP '^[1-9][0-9]{9}$'
+                AND CAST(t.option_value AS UNSIGNED) < UNIX_TIMESTAMP() - %d",
+            $wpdb->esc_like('_transient_timeout_' . $keyPrefix) . '%',
+            $graceSeconds,
+            $batchSize,
+            $graceSeconds
+        ));
+
+        return $result === false ? null : (int) $result;
+    }
+
+    /**
      * Delete every wp_options row whose option_name starts with $prefix.
      * Used by plugin-level migration scripts to purge legacy option keys
      * whose payload shape does not match the "count|expiry" format and
