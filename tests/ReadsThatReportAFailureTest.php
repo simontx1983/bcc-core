@@ -102,6 +102,11 @@ final class ReadsThatReportAFailureTest extends TestCase
                 static fn () => PeepSoGroupRepository::findHallBySlug('cosmos-hall'),
                 [$hall], $hall, [], null, false,
             ],
+            'one Hall by id' => [
+                static fn () => PeepSoGroupRepository::findHallByIdOrUnknown(42),
+                static fn () => PeepSoGroupRepository::findHallById(42),
+                [$hall], $hall, [], null, false,
+            ],
             'one group' => [
                 static fn () => PeepSoGroupRepository::findGroupBySlugOrUnknown('cosmos-hall'),
                 static fn () => PeepSoGroupRepository::findGroupBySlug('cosmos-hall'),
@@ -215,6 +220,7 @@ final class ReadsThatReportAFailureTest extends TestCase
 
         self::assertSame([], PeepSoGroupRepository::findManyByIdsOrUnknown([]));
         self::assertNull(PeepSoGroupRepository::findHallBySlugOrUnknown(''));
+        self::assertNull(PeepSoGroupRepository::findHallByIdOrUnknown(0, 7));
         self::assertNull(PeepSoGroupRepository::findGroupBySlugOrUnknown(''));
         self::assertSame([], PeepSoGroupRepository::getUserMemberGroupIdsOrUnknown(0));
         self::assertSame([], PeepSoGroupRepository::listGroupMembersOrUnknown(0, 0, 20));
