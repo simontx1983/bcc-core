@@ -90,6 +90,27 @@ final class ClosedFolderTest extends TestCase
         self::assertSame(ClosedFolder::MISSING, $this->folder()->putBack(self::NAME, $this->root, $this->root . '/7/photos/b.jpg'));
     }
 
+    /** The CI server has a second disk in memory; where there is none, nothing can be tried. */
+    public function testBetweenTwoDisksNothingMoves(): void
+    {
+        $memory = '/dev/shm';
+        if (!is_dir($memory) || !is_writable($memory) || stat($memory)['dev'] === stat($this->base)['dev']) {
+            self::markTestSkipped('only one disk here');
+        }
+        $far = $memory . '/bcc-closed-' . bin2hex(random_bytes(6));
+        mkdir($far, 0700);
+        try {
+            $folder = ClosedFolder::at($far, $this->base . '/web');
+            self::assertNotNull($folder);
+            self::assertSame(ClosedFolder::FAILED, $folder->takeIn($this->root, $this->root . '/7/photos/a.jpg', self::NAME));
+            self::assertFileExists($this->root . '/7/photos/a.jpg');
+            self::assertFalse($folder->holds(self::NAME));
+        } finally {
+            @rmdir($far . '/' . dirname(self::NAME));
+            rmdir($far);
+        }
+    }
+
     public function testAFileWhoseFolderIsGoneStaysClosed(): void
     {
         $place = $this->root . '/7/photos/a.jpg';

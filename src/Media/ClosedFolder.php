@@ -4,6 +4,7 @@
  *
  * The folder is named by the setting `BCC_CLOSED_FOLDER` in wp-config.php. It must
  * exist, be writable and lie outside the web folder: nothing in it has an address.
+ * It must be on the same disk as the files, or none of them moves.
  * Without such a folder {@see fromSettings()} answers null and no file is moved.
  *
  * A file is moved, never copied and never changed. It keeps its content and its
@@ -135,14 +136,24 @@ final class ClosedFolder
     /** @return self::MOVED|self::FAILED */
     private static function move(string $from, string $to): string
     {
-        if (@rename($from, $to)) {
-            return self::MOVED;
-        }
-        // Between two disks a move is a copy and a removal. When it stops halfway, the half copy goes.
-        if (is_file($from) && is_file($to)) {
-            @unlink($to);
+        // On one disk a move is one step. Between two it is a copy and a removal:
+        // the copy gets a new time, and the original can stay behind.
+        $here  = @stat(dirname($from));
+        $there = @stat(dirname($to));
+        if ($here === false || $there === false || $here['dev'] !== $there['dev']) {
+            return self::FAILED;
         }
 
-        return self::FAILED;
+        $moved = @rename($from, $to);
+        // The system can still have made a copy. Then the copy goes.
+        if (is_file($from)) {
+            if (is_file($to)) {
+                @unlink($to);
+            }
+
+            return self::FAILED;
+        }
+
+        return $moved ? self::MOVED : self::FAILED;
     }
 }
