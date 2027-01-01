@@ -163,12 +163,4 @@ final class PdoWpdb
 
         return $value === null ? null : (string) $value;
     }
-
-    /** @return list<object> */
-    public function get_results(string $sql): array
-    {
-        $this->query($sql);
-
-        return $this->last_result;
-    }
 }
