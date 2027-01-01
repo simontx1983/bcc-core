@@ -75,7 +75,7 @@ final class HallListVisibilitySqlTest extends TestCase
         $this->hall(5, 'Epsilon Hall', ['0', '2']); // any secret row counts
         $this->hall(6, 'Zeta Hall', ['0'], 'draft');
         $this->pdo->exec("INSERT INTO {$this->prefix}peepso_group_members VALUES (1, 51, 1, 'member'), (2, 52, 1, 'member_owner'), (3, 53, 1, 'banned'), (4, 51, 4, 'member')");
-        $this->pdo->exec("INSERT INTO {$this->prefix}peepso_group_members VALUES (5, 52, 4, 'member_owner'), (6, 54, 4, 'pending_user'), (7, 55, 4, 'pending_admin'), (8, 53, 4, 'member'), (9, 53, 4, 'banned'), (10, 0, 4, 'member'), (11, 56, 5, 'member')");
+        $this->pdo->exec("INSERT INTO {$this->prefix}peepso_group_members VALUES (5, 52, 4, 'member_owner'), (6, 54, 4, 'pending_user'), (7, 55, 4, 'pending_admin'), (8, 53, 4, 'member'), (9, 53, 4, 'banned'), (10, 0, 4, 'member'), (11, 56, 5, 'member'), (12, 56, 1, 'banned')");
     }
 
     protected function tearDown(): void
@@ -162,7 +162,7 @@ final class HallListVisibilitySqlTest extends TestCase
         yield 'invited to Delta'            => [54, [1, 2, 3, 4]];
         yield 'only asked to join Delta'    => [55, [1, 2, 3]];
         yield 'banned from Delta, with an old member row' => [53, [1, 2, 3]];
-        yield 'a member of Epsilon'         => [56, [1, 2, 3, 5]];
+        yield 'a member of Epsilon who is banned from Alpha' => [56, [1, 2, 3, 5]];
     }
 
     /** @param list<int> $found */
