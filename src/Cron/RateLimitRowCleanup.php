@@ -60,6 +60,21 @@ final class RateLimitRowCleanup
     /** A challenge is only taken this long after it expired. */
     public const CHALLENGE_GRACE_SECONDS = 3600;
 
+    /**
+     * bcc-trust's named counters, "count|expiry", one new row per window:
+     * votes per page and slow counts per window, and reports per member and
+     * day. Only a row whose VALUE is a counter goes. The option
+     * `bcc_trust_coord_stress_expires` starts the same way and holds a bare
+     * time: WordPress caches options, so a row deleted here would leave the
+     * cached value behind and the next update_option() would write nothing.
+     * Not in PREFIXES: these aren't rate-limit rows, and the health view
+     * counts PREFIXES.
+     */
+    private const COUNTER_PREFIXES = [
+        'bcc_trust_coord_',
+        '_transient_bcc_flag_daily_',
+    ];
+
     public const BATCH_SIZE = 1000;
 
     /** Wall-clock budget for one tick, across every prefix. */
@@ -87,6 +102,9 @@ final class RateLimitRowCleanup
         $families = [];
         foreach (self::PREFIXES as $prefix) {
             $families[$prefix] = static fn (): ?int => OptionCleanupRepository::deleteExpiredByPrefix($prefix, self::BATCH_SIZE);
+        }
+        foreach (self::COUNTER_PREFIXES as $prefix) {
+            $families[$prefix] = static fn (): ?int => OptionCleanupRepository::deleteExpiredByPrefix($prefix, self::BATCH_SIZE, true);
         }
         foreach (self::CHALLENGE_KEY_PREFIXES as $keyPrefix) {
             $families['_transient_timeout_' . $keyPrefix] = static fn (): ?int => OptionCleanupRepository::deleteExpiredTransientPairs($keyPrefix, self::CHALLENGE_GRACE_SECONDS, self::BATCH_SIZE);

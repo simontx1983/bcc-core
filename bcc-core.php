@@ -392,6 +392,10 @@ add_action('deleted_user_meta', $bccBustPeepSoMediaCache, 10, 3);
 // │ and a new key would be swept again by a guard that looked like it
 // │ prevented exactly this.
 // │
+// │ One exception: RateLimitRowCleanup takes bcc-trust's named counters
+// │ (`bcc_trust_coord_`) by prefix, because it also asks the VALUE to be
+// │ an expired counter. Nothing goes by its name alone.
+// │
 // │ The sentinel option is deliberately LEFT IN PLACE on existing
 // │ installs: with this code gone it is inert, and deleting it would be a
 // │ write for no benefit.
