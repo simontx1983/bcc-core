@@ -154,6 +154,8 @@ final class DegradationEventRegistrationTest extends TestCase
             'step_up_email_send_failed',
             'validator_log_mail_failed',
             'degradation_alert_mail',
+            'feedback_email_send_failed',
+            'removal_request_email_send_failed',
         ] as $event) {
             self::assertContains($event, $listed, "BccMailer failure event '{$event}' is not in the auth_mail list, so /system/health never shows it");
         }
