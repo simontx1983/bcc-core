@@ -782,10 +782,12 @@ final class PeepSoGroupWriter
             return 0;
         }
 
+        // wp_slash(): PeepSo hands both to wp_insert_post() / wp_update_post(),
+        // which take one level of backslashes off.
         $data = [
             'owner_id'    => $ownerId,
-            'name'        => $name,
-            'description' => $description,
+            'name'        => wp_slash($name),
+            'description' => wp_slash($description),
             'meta'        => [
                 // Mirrors PeepSoGroupPrivacy::PRIVACY_OPEN/CLOSED/SECRET.
                 'privacy' => $privacy,
