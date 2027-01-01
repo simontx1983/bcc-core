@@ -21,10 +21,10 @@ jobs:
 
       - uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # 2.40.0
         with:
-          # Matches production and staging (8.3.30). Was '8.2' with nothing
-          # depending on it — see docs/environment.md: a green check from the
-          # one environment that does not match production is false confidence.
-          php-version: '8.3'
+          # Production and staging run PHP 8.5, so CI does too: a green check from
+          # another version than theirs is false confidence. PHPStan's range of
+          # versions is set in phpstan.neon.
+          php-version: '8.5'
           # gmp is required by EthSignatureVerifier (secp256k1 ecrecover).
           # pdo_sqlite runs the §F-02 visibility clause for real in
           # PostVisibilityLevelSqlAgreementTest, which FAILS rather than
