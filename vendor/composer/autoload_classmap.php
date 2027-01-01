@@ -66,6 +66,7 @@ return array(
     'BCC\\Core\\Http\\SafeHttpClient' => $baseDir . '/src/Http/SafeHttpClient.php',
     'BCC\\Core\\Log\\Logger' => $baseDir . '/src/Log/Logger.php',
     'BCC\\Core\\Mail\\BccMailer' => $baseDir . '/src/Mail/BccMailer.php',
+    'BCC\\Core\\Media\\ClosedFolder' => $baseDir . '/src/Media/ClosedFolder.php',
     'BCC\\Core\\Media\\ImageNormaliser' => $baseDir . '/src/Media/ImageNormaliser.php',
     'BCC\\Core\\Media\\MemberFileRemover' => $baseDir . '/src/Media/MemberFileRemover.php',
     'BCC\\Core\\Media\\MemberFolders' => $baseDir . '/src/Media/MemberFolders.php',
