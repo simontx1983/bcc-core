@@ -1174,8 +1174,10 @@ final class PeepSoActivityRepository
     ): ?object {
         global $wpdb;
 
-        $where  = ['a.act_id = %d', '(' . self::pageClassSql() . ") <> 'invalid'"];
-        $params = [$actId];
+        $filters = self::byIdFilters($allowedModuleIds, $viewerFriendIds, $enforcePostVisibility, $viewerId, $topLevelOnly);
+        if ($filters === null) {
+            return null;
+        }
 
         // F-461: the group-visibility meta, as columns of the SAME statement.
         // Their placeholders sit in the SELECT list, before the WHERE, so
@@ -1218,6 +1220,136 @@ final class PeepSoActivityRepository
                 \BCC\Core\Feed\GroupSyndicationGate::NON_OPEN_PRIVACY[1],
             ];
         }
+
+        $prepared = $wpdb->prepare(
+            'SELECT ' . self::COLUMNS . ', ' . self::pageClassSql() . ' AS bcc_page_class' . $groupColumns . '
+               FROM ' . self::table() . ' a
+               INNER JOIN ' . $wpdb->posts . ' p ON p.ID = a.act_external_id
+               ' . $filters['join'] . '
+              WHERE a.act_id = %d AND ' . $filters['where'] . '
+              LIMIT 1',
+            ...array_merge($selectParams, [$actId], $filters['params'])
+        );
+
+        // F-275: see getActivities(). Same statement, read so that a
+        // failure throws; a genuine miss is still null.
+        if ($throwOnReadFailure) {
+            return self::trustedActivityRows($prepared, 'getById')[0] ?? null;
+        }
+
+        // F-461: the row decides visibility, so it must be THIS query's row.
+        // A failed (or pre-flush) read is a refusal, never a stale row.
+        if ($withGroupVisibility) {
+            $rows = self::trustedRows((string) $prepared);
+
+            /** @phpstan-var ActivityRow|null $row */
+            $row = $rows === null ? null : ($rows[0] ?? null);
+            return $row;
+        }
+
+        /** @phpstan-var ActivityRow|null $row */
+        $row = $wpdb->get_row($prepared);
+        return $row ?: null;
+    }
+
+    /**
+     * The most activities one {@see getByIds()} call reads. A longer list is
+     * refused (null), never cut.
+     */
+    public const BY_IDS_MAX = 100;
+
+    /**
+     * {@see getById()} for several activities, in ONE statement: the same
+     * columns, the same filters ({@see byIdFilters()}), the same row.
+     *
+     * Keyed by act id. An id that is not a key is what null is for getById():
+     * no such activity, or one these filters leave out. The ids are
+     * de-duplicated, and one that is not positive names nothing.
+     *
+     * FAILS CLOSED: null when the read did not run, when a row could not be
+     * matched to an id that was asked for, or for more than
+     * {@see self::BY_IDS_MAX} ids. Never a partial map.
+     *
+     * @param list<int> $actIds
+     * @param list<int>|null $allowedModuleIds as getById(): null = every module, [] = none
+     * @param list<int>|null $viewerFriendIds as getById()
+     * @param bool $enforcePostVisibility as getById()
+     * @param int $viewerId as getById()
+     * @param bool|null $topLevelOnly as getById(): null = no comments when a module list is given
+     * @return array<int, object>|null act id => row; null = could not be read
+     * @phpstan-return array<int, ActivityRow>|null
+     */
+    public static function getByIds(
+        array $actIds,
+        ?array $allowedModuleIds = null,
+        ?array $viewerFriendIds = null,
+        bool $enforcePostVisibility = false,
+        int $viewerId = 0,
+        ?bool $topLevelOnly = null
+    ): ?array {
+        $ids = array_values(array_unique(array_filter(
+            array_map('intval', $actIds),
+            static fn (int $id): bool => $id > 0
+        )));
+        if (count($ids) > self::BY_IDS_MAX) {
+            return null;
+        }
+        $filters = self::byIdFilters($allowedModuleIds, $viewerFriendIds, $enforcePostVisibility, $viewerId, $topLevelOnly);
+        if ($ids === [] || $filters === null) {
+            return [];
+        }
+
+        global $wpdb;
+
+        $rows = self::trustedRows((string) $wpdb->prepare(
+            'SELECT ' . self::COLUMNS . ', ' . self::pageClassSql() . ' AS bcc_page_class
+               FROM ' . self::table() . ' a
+               INNER JOIN ' . $wpdb->posts . ' p ON p.ID = a.act_external_id
+               ' . $filters['join'] . '
+              WHERE a.act_id IN (' . implode(',', array_fill(0, count($ids), '%d')) . ') AND ' . $filters['where'] . '
+              LIMIT %d',
+            ...array_merge($ids, $filters['params'], [count($ids)])
+        ));
+        if ($rows === null) {
+            return null;
+        }
+
+        $asked = array_flip($ids);
+        $out   = [];
+        foreach ($rows as $row) {
+            $id = (int) ($row->act_id ?? 0);
+            if (!isset($asked[$id])) {
+                return null;
+            }
+            /** @phpstan-var ActivityRow $row */
+            $out[$id] = $row;
+        }
+
+        return $out;
+    }
+
+    /**
+     * Which activities a read BY ID may return, for one id or several: the
+     * one home of these filters, so {@see getById()} and {@see getByIds()}
+     * cannot come to answer differently about the same post.
+     *
+     * `params` are in placeholder order. The caller binds its own id test
+     * BEFORE them, as it writes it before `where`.
+     *
+     * @param list<int>|null $allowedModuleIds
+     * @param list<int>|null $viewerFriendIds
+     * @return array{join: string, where: string, params: list<int>}|null null = an empty module list: nothing can match
+     */
+    private static function byIdFilters(
+        ?array $allowedModuleIds,
+        ?array $viewerFriendIds,
+        bool $enforcePostVisibility,
+        int $viewerId,
+        ?bool $topLevelOnly
+    ): ?array {
+        $where  = ['(' . self::pageClassSql() . ") <> 'invalid'"];
+        $params = [];
+
         if ($allowedModuleIds !== null) {
             if ($allowedModuleIds === []) {
                 return null;
@@ -1256,45 +1388,17 @@ final class PeepSoActivityRepository
             $where[] = '(a.act_comment_object_id = 0 OR a.act_comment_object_id IS NULL)';
         }
 
-        $authorAccJoin = '';
+        $join = '';
         if ($enforcePostVisibility) {
-            $f02           = self::f02PostVisibilityClause($viewerId, $viewerFriendIds);
-            $authorAccJoin = $f02['join'];
-            $where[]       = $f02['where'];
+            $f02     = self::f02PostVisibilityClause($viewerId, $viewerFriendIds);
+            $join    = $f02['join'];
+            $where[] = $f02['where'];
             foreach ($f02['params'] as $f02Param) {
                 $params[] = $f02Param;
             }
         }
 
-        $prepared = $wpdb->prepare(
-            'SELECT ' . self::COLUMNS . ', ' . self::pageClassSql() . ' AS bcc_page_class' . $groupColumns . '
-               FROM ' . self::table() . ' a
-               INNER JOIN ' . $wpdb->posts . ' p ON p.ID = a.act_external_id
-               ' . $authorAccJoin . '
-              WHERE ' . implode(' AND ', $where) . '
-              LIMIT 1',
-            ...array_merge($selectParams, $params)
-        );
-
-        // F-275: see getActivities(). Same statement, read so that a
-        // failure throws; a genuine miss is still null.
-        if ($throwOnReadFailure) {
-            return self::trustedActivityRows($prepared, 'getById')[0] ?? null;
-        }
-
-        // F-461: the row decides visibility, so it must be THIS query's row.
-        // A failed (or pre-flush) read is a refusal, never a stale row.
-        if ($withGroupVisibility) {
-            $rows = self::trustedRows((string) $prepared);
-
-            /** @phpstan-var ActivityRow|null $row */
-            $row = $rows === null ? null : ($rows[0] ?? null);
-            return $row;
-        }
-
-        /** @phpstan-var ActivityRow|null $row */
-        $row = $wpdb->get_row($prepared);
-        return $row ?: null;
+        return ['join' => $join, 'where' => implode(' AND ', $where), 'params' => $params];
     }
 
     /**
