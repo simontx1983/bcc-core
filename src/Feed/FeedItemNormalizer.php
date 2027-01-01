@@ -152,14 +152,24 @@ final class FeedItemNormalizer
      *         party's one public response to a review. Counting it would
      *         let a page owner farm streaks by answering reviews.
      *
+     *   209 = a post on another member's profile. Comments under one do not
+     *         count either (PeepSoActivityRepository::nonContributingExclusion()).
+     *
      * ⚠ Kept in lockstep with bcc-trust's module ids, like MODULE_TO_KIND.
-     * 206 is also deliberately ABSENT from MODULE_TO_KIND, which keeps it out
-     * of every feed (publicFeedModuleIds). Applied by
-     * PeepSoActivityRepository::aggregateByDay() / aggregateByModule().
+     * 206 and 209 are also deliberately ABSENT from MODULE_TO_KIND, which
+     * keeps them out of every feed (publicFeedModuleIds). Applied by
+     * PeepSoActivityRepository::aggregateByDay() / aggregateByModule() /
+     * getNetworkPercentile().
      *
      * @var list<int>
      */
-    public const NON_CONTRIBUTING_MODULE_IDS = [206, 207, 208];
+    public const NON_CONTRIBUTING_MODULE_IDS = [206, 207, 208, self::PROFILE_POST_MODULE_ID];
+
+    /**
+     * A post that a member wrote on another member's profile. `post_author` is
+     * the writer and `act_owner_id` the member whose profile it is on.
+     */
+    public const PROFILE_POST_MODULE_ID = 209;
 
     /** @var list<int> */
     public const PAGE_MODULE_IDS = [207, 208];

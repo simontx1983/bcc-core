@@ -104,8 +104,7 @@ final class PageFeedClassificationTest extends TestCase
             self::assertStringContainsString("AND NOT (a.act_module_id IN (207,208) OR p.post_type = 'bcc_page_post'", $prepared['sql']);
             self::assertStringContainsString("pa_pm.meta_value IN ('page_status','page_announcement')", $prepared['sql']);
         }
-        self::assertStringNotContainsString('NOT IN (206', $db->prepared[0]['sql'], 'legacy network treatment remains unchanged');
-        self::assertStringContainsString('NOT IN (206,207,208)', $db->prepared[4]['sql']);
+        self::assertStringContainsString('NOT IN (206,207,208,209)', $db->prepared[4]['sql']);
     }
 
     public function testClassificationQueryFailureDoesNotBecomeAMetadataMiss(): void
