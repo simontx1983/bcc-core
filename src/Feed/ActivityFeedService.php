@@ -22,7 +22,8 @@ if (!defined('ABSPATH')) {
  *
  * Scopes:
  *   for_you   — every non-system post (chronological in V1; ranked in V2).
- *   following — strict-time-ordered posts authored by users the viewer follows.
+ *   following — strict-time-ordered posts authored by users the viewer follows,
+ *               and the own posts of the pages the viewer watches.
  *   signals   — signal post-kinds only, chronological.
  *
  * Hydration: the service does the N+1-avoidant work — batch the rows, batch
@@ -66,6 +67,15 @@ final class ActivityFeedService
      * downstream `WHERE act_user_id IN (...)`. [audit M-B1]
      */
     private const FOLLOWING_AUTHOR_CAP = 5000;
+
+    /**
+     * How many watched pages one `following` read takes. Public, so that a
+     * caller can tell whether this bcc-core reads watched pages at all.
+     */
+    public const WATCHED_PAGES_MAX = 5000;
+
+    /** Rounds of decoding {@see comparableText()} takes; text typed by people settles in three or four. */
+    private const COMPARE_ROUNDS = 5;
 
     /** The two user-meta values an author's public name depends on. */
     private const HANDLE_META           = 'bcc_handle';
@@ -134,10 +144,11 @@ final class ActivityFeedService
      * @param list<int>|null $softExcludedAuthorIds Authors dropped except inside `$softExclusionExemptGroupIds` (the shadow-limit channel for "My Groups"; see the repository). Hard exclusions stay in `$excludedAuthorIds`.
      * @param list<int>|null $softExclusionExemptGroupIds Groups whose posts are exempt from `$softExcludedAuthorIds`.
      * @param list<int>|null $onlyModuleIds Module ALLOWLIST, for a feed of one kind (the Articles list passes the blog module). null (the default, and every pre-existing caller) = unchanged. `[]` = no rows, no query. It can only NARROW: it is intersected with the scope's own module filter, and the repository cuts every list down to the public feed's modules. Applied in the WHERE, so pages stay full and the cursor stays honest. bcc-core decides nothing about which kinds a surface shows. ⚠ Appended LAST: a caller must probe for it before passing it by name, because an older bcc-core would fatal on an unknown named parameter.
+     * @param list<int>|null $watchedPageIds The pages the viewer watches, newest watch first; read ONLY on {@see self::SCOPE_FOLLOWING}, for a signed-in viewer. Their announcements and the posts written for them join the posts of the people the viewer follows. null/[] (the default) = people only. At most {@see self::WATCHED_PAGES_MAX} are read. ⚠ The caller passes only pages the viewer may open: bcc-core does not check it. ⚠ Appended LAST, like `$onlyModuleIds`: probe for {@see self::WATCHED_PAGES_MAX} before passing it by name.
      * @return array{items: list<array<string, mixed>>, pagination: array{next_cursor: ?string, has_more: bool}}
      * @throws ActivityReadFailedException only when built with `$throwOnReadFailure`
      */
-    public function getFeed(int $viewerId, string $scope, ?string $cursor = null, int $limit = 20, ?array $excludedAuthorIds = null, ?array $excludedActIds = null, ?int $onlyForGroupId = null, ?array $excludedGroupIds = null, ?array $groupVisibilityIn = null, ?string $hashtag = null, ?string $hallFeed = null, ?array $viewerFriendIds = null, bool $enforcePostVisibility = false, ?array $onlyForGroupIds = null, ?array $softExcludedAuthorIds = null, ?array $softExclusionExemptGroupIds = null, ?array $onlyModuleIds = null): array
+    public function getFeed(int $viewerId, string $scope, ?string $cursor = null, int $limit = 20, ?array $excludedAuthorIds = null, ?array $excludedActIds = null, ?int $onlyForGroupId = null, ?array $excludedGroupIds = null, ?array $groupVisibilityIn = null, ?string $hashtag = null, ?string $hallFeed = null, ?array $viewerFriendIds = null, bool $enforcePostVisibility = false, ?array $onlyForGroupIds = null, ?array $softExcludedAuthorIds = null, ?array $softExclusionExemptGroupIds = null, ?array $onlyModuleIds = null, ?array $watchedPageIds = null): array
     {
         if (!in_array($scope, self::VALID_SCOPES, true)) {
             $scope = self::SCOPE_FOR_YOU;
@@ -192,7 +203,10 @@ final class ActivityFeedService
             throwOnReadFailure: $this->throwOnReadFailure,
             onlyForGroupIds: $onlyForGroupIds,
             softExcludedAuthorIds: $softExcludedAuthorIds,
-            softExclusionExemptGroupIds: $softExclusionExemptGroupIds
+            softExclusionExemptGroupIds: $softExclusionExemptGroupIds,
+            orWatchedPageIds: $scope === self::SCOPE_FOLLOWING && $viewerId > 0 && $watchedPageIds !== null
+                ? array_slice($watchedPageIds, 0, self::WATCHED_PAGES_MAX)
+                : null
         );
 
         $hasMore = count($rows) > $limit;
@@ -919,14 +933,14 @@ final class ActivityFeedService
     {
         $module = (string) $row->act_module_id;
 
-        // Status posts: body lives in wp_posts.post_content.
+        // Status posts: the text of the backing wp_posts row.
         if (self::isStatusModule($module)) {
             $postId = (int) $row->act_external_id;
             $text   = '';
             if ($postId > 0) {
                 $post = get_post($postId);
                 if ($post instanceof \WP_Post) {
-                    $text = self::plainTextFromStoredContent((string) $post->post_content);
+                    $text = self::plainTextOfPost($post);
                 }
             }
             return [
@@ -986,6 +1000,66 @@ final class ActivityFeedService
         $text = strip_tags($text);
 
         return html_entity_decode($text, ENT_QUOTES, 'UTF-8');
+    }
+
+    /**
+     * The text of a PeepSo post (or caption) as its author typed it.
+     *
+     * PeepSo saves a post twice: `post_content` with its filter applied, where
+     * something typed between "<" and ">" is taken for a tag and lost, and
+     * `post_excerpt` with every "<" kept as an entity. So the excerpt is read
+     * when somebody typed a "<", and `post_content` in every other case.
+     *
+     * `post_content` decides. The excerpt counts only while both say the same
+     * apart from tag-shaped words ({@see comparableText()}). A post whose
+     * content was emptied, shortened or changed shows its content, whatever
+     * its excerpt still holds.
+     *
+     * Like {@see plainTextFromStoredContent()} the result is text and may hold
+     * a literal "<": never print it as markup.
+     */
+    public static function plainTextOfPost(\WP_Post $post): string
+    {
+        $content = (string) $post->post_content;
+        $shown   = self::plainTextFromStoredContent($content);
+        $excerpt = (string) $post->post_excerpt;
+
+        // "&lt;", or "&amp;lt;" when the entity itself was typed.
+        if (!str_contains($excerpt, 'lt;')) {
+            return $shown;
+        }
+
+        $words = self::comparableText($content);
+        if ($words === null || $words === '' || $words !== self::comparableText($excerpt)) {
+            return $shown;
+        }
+
+        return self::plainTextFromStoredContent($excerpt);
+    }
+
+    /**
+     * A stored text without entities, tags and white space, to tell whether
+     * two columns hold the same words. Never shown to anybody.
+     *
+     * A tag is what PeepSo takes for one: "<", an optional "/", a letter, up
+     * to the next ">". Null when the text can't be read, or is still changing
+     * after a few rounds; then nothing can be said about it.
+     */
+    private static function comparableText(string $stored): ?string
+    {
+        $text = $stored;
+        for ($round = 0; $round < self::COMPARE_ROUNDS; $round++) {
+            $next = preg_replace('@</?[a-zA-Z][^<>]*>@', '', html_entity_decode($text, ENT_QUOTES | ENT_HTML5, 'UTF-8'));
+            if ($next === null) {
+                return null;
+            }
+            if ($next === $text) {
+                return preg_replace('/\s+/u', '', $text);
+            }
+            $text = $next;
+        }
+
+        return null;
     }
 
     /**

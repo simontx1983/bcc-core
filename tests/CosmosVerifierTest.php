@@ -33,7 +33,6 @@ final class CosmosVerifierTest extends TestCase
     private static function callPrivate(string $method, array $args): mixed
     {
         $ref = new ReflectionMethod(CosmosSignatureVerifier::class, $method);
-        $ref->setAccessible(true);
         return $ref->invokeArgs(null, $args);
     }
 
@@ -114,7 +113,6 @@ final class CosmosVerifierTest extends TestCase
     {
         // convertBits() moved to Bech32 with the rest of the bech32 code.
         $ref = new ReflectionMethod(\BCC\Core\Crypto\Bech32::class, 'convertBits');
-        $ref->setAccessible(true);
         $converted = $ref->invokeArgs(null, [array_values(unpack('C*', str_repeat("\xff", 20)) ?: []), 8, 5, true]);
         self::assertIsArray($converted);
         self::assertCount(32, $converted, '20 bytes (160 bits) → 32 five-bit groups');

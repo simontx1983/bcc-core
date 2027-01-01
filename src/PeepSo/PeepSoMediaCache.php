@@ -102,7 +102,7 @@ final class PeepSoMediaCache
      * avatarUrl() would have done. Cold entries still pay PeepSo's
      * per-user resolution — that cost is inherent to PeepSo's API. No
      * stampede guard (deliberate): a stale/missing avatar is cosmetic
-     * and each compute is one user's row, unlike get_page_owner.
+     * and each compute is one user's row.
      *
      * @param list<int> $userIds
      * @return array<int, string> userId => resolved URL ('' = none; render

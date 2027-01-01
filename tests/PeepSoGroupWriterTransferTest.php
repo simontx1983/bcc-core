@@ -93,6 +93,15 @@ final class PeepSoGroupWriterTransferTest extends TestCase
         self::assertFalse($this->transfer(), 'and not a second time');
     }
 
+    /** Only the staff doors stop at a secret community. A member's own handover doesn't look at the privacy. */
+    public function testASecretCommunityCanBeHandedOver(): void
+    {
+        $this->pdo->exec("INSERT INTO t_postmeta (post_id, meta_key, meta_value) VALUES (40, 'peepso_group_privacy', '2')");
+        self::assertTrue($this->transfer());
+        self::assertSame(self::RECEIVER, $this->pointer());
+        self::assertSame([], preg_grep('/peepso_group_privacy/', $this->db->log));
+    }
+
     /** The community first, then the two people, lowest number first, whoever gives and whoever receives. */
     public function testTheLocksHaveOneOrderInBothDirections(): void
     {

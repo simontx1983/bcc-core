@@ -2,7 +2,8 @@
 /**
  * F-30 stubs for PeepSoFollowWriter: the block read, PeepSo's follower
  * class and the uf_id read-back, all at their FQNs. Loaded only by
- * PeepSoFollowWriterBlockGateTest, which runs in separate processes.
+ * PeepSoFollowWriterBlockGateTest and PeepSoUndoFailureSignalTest, which run
+ * in separate processes.
  */
 
 declare(strict_types=1);
@@ -56,9 +57,34 @@ namespace {
             /** @var list<array{int, int, bool}> (passive, active, create) */
             public static array $constructed = [];
 
+            /** The stored uf_follow, or null when the pair has no row. */
+            public static ?int $stored = null;
+
+            /** What PeepSo's save() hands on from wpdb::update(). */
+            public static int|false $saveResult = 1;
+
+            public int $is_follower = 0;
+            public int|string $follow = 0;
+
             public function __construct(int $passiveUserId, int $activeUserId, bool $create = false)
             {
                 self::$constructed[] = [$passiveUserId, $activeUserId, $create];
+                if (self::$stored !== null) {
+                    $this->is_follower = 1;
+                    $this->follow      = (string) self::$stored; // as a database row has it
+                }
+            }
+
+            public function set(string $prop, int $value): int|false|null
+            {
+                if ($this->is_follower === 0 || $prop !== 'follow') {
+                    return null;
+                }
+                $this->follow = $value;
+                if (self::$saveResult !== false) {
+                    self::$stored = $value;
+                }
+                return self::$saveResult;
             }
         }
     }

@@ -99,7 +99,7 @@ final class Bech32
 
         $raw = '';
         foreach ($bytes as $b) {
-            $raw .= chr($b);
+            $raw .= chr($b & 0xFF);
         }
         return ['hrp' => $hrp, 'bytes' => $raw];
     }

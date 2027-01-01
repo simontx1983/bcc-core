@@ -60,7 +60,6 @@ final class SafeHttpClientNegativeDnsCacheTest extends TestCase
     private static function clearDnsCache(): void
     {
         $p = (new ReflectionClass(SafeHttpClient::class))->getProperty('dnsCache');
-        $p->setAccessible(true);
         $p->setValue(null, []);
     }
 
@@ -68,7 +67,6 @@ final class SafeHttpClientNegativeDnsCacheTest extends TestCase
     private static function validate(string $url)
     {
         $m = (new ReflectionClass(SafeHttpClient::class))->getMethod("validateAndPinUrl");
-        $m->setAccessible(true);
         return $m->invoke(null, $url);
     }
 

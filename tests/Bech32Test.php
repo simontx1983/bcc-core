@@ -91,8 +91,6 @@ final class Bech32Test extends TestCase
     {
         $ref = new \ReflectionMethod(Bech32::class, 'polymod');
         $exp = new \ReflectionMethod(Bech32::class, 'hrpExpand');
-        $ref->setAccessible(true);
-        $exp->setAccessible(true);
         /** @var list<int> $expanded */
         $expanded = $exp->invoke(null, $hrp);
         $polymod  = ((int) $ref->invoke(null, array_merge($expanded, $data, [0, 0, 0, 0, 0, 0]))) ^ 1;

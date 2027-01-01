@@ -99,7 +99,8 @@ final class PeepSoFollowWriter
      *
      * Returns:
      *   - true  when the relationship existed and was flipped (or was already 0)
-     *   - false when no row exists, or PeepSoUserFollower is missing
+     *   - false when no row exists, PeepSoUserFollower is missing, or the
+     *     write failed, so the follow may still stand
      */
     public static function unfollow(int $activeUserId, int $passiveUserId): bool
     {
@@ -126,7 +127,8 @@ final class PeepSoFollowWriter
             return true;
         }
 
-        $follower->set('follow', 0);
-        return true;
+        // PeepSo answers with wpdb::update()'s own result: how many rows
+        // changed, or false when the write failed.
+        return is_int($follower->set('follow', 0));
     }
 }
