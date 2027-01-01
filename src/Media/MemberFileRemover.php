@@ -139,7 +139,7 @@ final class MemberFileRemover
      * The real path of an allowed target, '' when it does not exist, null when it must be refused.
      * Never touches the disk beyond reading.
      */
-    private static function resolve(string $root, string $path): ?string
+    public static function resolve(string $root, string $path): ?string
     {
         if ($root === '' || $path === '' || str_contains($root, "\0") || str_contains($path, "\0")) {
             return null;

@@ -81,6 +81,7 @@ class ComposerStaticInitea7b703606a2e0006d221abf64e2ef6e
         'BCC\\Core\\Http\\SafeHttpClient' => __DIR__ . '/../..' . '/src/Http/SafeHttpClient.php',
         'BCC\\Core\\Log\\Logger' => __DIR__ . '/../..' . '/src/Log/Logger.php',
         'BCC\\Core\\Mail\\BccMailer' => __DIR__ . '/../..' . '/src/Mail/BccMailer.php',
+        'BCC\\Core\\Media\\ClosedFolder' => __DIR__ . '/../..' . '/src/Media/ClosedFolder.php',
         'BCC\\Core\\Media\\ImageNormaliser' => __DIR__ . '/../..' . '/src/Media/ImageNormaliser.php',
         'BCC\\Core\\Media\\MemberFileRemover' => __DIR__ . '/../..' . '/src/Media/MemberFileRemover.php',
         'BCC\\Core\\Media\\MemberFolders' => __DIR__ . '/../..' . '/src/Media/MemberFolders.php',
