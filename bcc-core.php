@@ -126,6 +126,8 @@ if (defined('WP_CLI') && WP_CLI) {
     \WP_CLI::add_command('bcc-core clean-images', \BCC\Core\CLI\CleanStoredImagesCommand::class);
     // The same for the picture folders of members who are already gone.
     \WP_CLI::add_command('bcc-core clean-orphans', \BCC\Core\CLI\CleanOrphanedFoldersCommand::class);
+    // Empties the network address column of posts, comments and messages.
+    \WP_CLI::add_command('bcc-core clear-post-addresses', \BCC\Core\CLI\ClearPostAddressesCommand::class);
 }
 
 // A member's picture folder goes with the member. WordPress has already removed the
