@@ -12,11 +12,12 @@ use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 
 /**
- * Halls, groups by id, group members and albums: "there are none" and "the read did not
+ * Halls, groups, group members, a member's groups and albums: "there are none" and "the read did not
  * run" are two answers.
  *
  * Each `...OrUnknown()` read answers null for a read that did not run, and
- * only then. Each older read keeps its answer: [] or 0 in both cases, the
+ * only then. The two that look up one row answer false, because null is "no
+ * such row" there. Each older read keeps its answer: [] or 0 in both cases, the
  * same rows and the same statement on success, so a caller that still uses
  * it sees no change.
  */
@@ -24,6 +25,14 @@ use PHPUnit\Framework\TestCase;
 #[CoversMethod(PeepSoGroupRepository::class, 'listHallsOrUnknown')]
 #[CoversMethod(PeepSoGroupRepository::class, 'countHalls')]
 #[CoversMethod(PeepSoGroupRepository::class, 'countHallsOrUnknown')]
+#[CoversMethod(PeepSoGroupRepository::class, 'findHallBySlug')]
+#[CoversMethod(PeepSoGroupRepository::class, 'findHallBySlugOrUnknown')]
+#[CoversMethod(PeepSoGroupRepository::class, 'findGroupBySlug')]
+#[CoversMethod(PeepSoGroupRepository::class, 'findGroupBySlugOrUnknown')]
+#[CoversMethod(PeepSoGroupRepository::class, 'listBrowsableGroupIds')]
+#[CoversMethod(PeepSoGroupRepository::class, 'listBrowsableGroupIdsOrUnknown')]
+#[CoversMethod(PeepSoGroupRepository::class, 'getUserMemberGroupIds')]
+#[CoversMethod(PeepSoGroupRepository::class, 'getUserMemberGroupIdsOrUnknown')]
 #[CoversMethod(PeepSoGroupRepository::class, 'findManyByIds')]
 #[CoversMethod(PeepSoGroupRepository::class, 'findManyByIdsOrUnknown')]
 #[CoversMethod(PeepSoGroupRepository::class, 'listGroupMembers')]
@@ -61,9 +70,10 @@ final class ReadsThatReportAFailureTest extends TestCase
 
     /**
      * The new read, the older read, the rows the database returns, the
-     * answer they become, and the older read's answer to "none".
+     * answer they become, the older read's answer to "none", and the new
+     * read's answer to a failure where that isn't null.
      *
-     * @return array<string, array{callable(): mixed, callable(): mixed, list<object>, mixed, list<object>, mixed}>
+     * @return array<string, array{0: callable(): mixed, 1: callable(): mixed, 2: list<object>, 3: mixed, 4: list<object>, 5: mixed, 6?: false}>
      */
     public static function reads(): array
     {
@@ -87,6 +97,26 @@ final class ReadsThatReportAFailureTest extends TestCase
                 static fn () => PeepSoGroupRepository::findManyByIds([42, 43]),
                 [$hall], [42 => $hall], [], [],
             ],
+            'one Hall' => [
+                static fn () => PeepSoGroupRepository::findHallBySlugOrUnknown('cosmos-hall'),
+                static fn () => PeepSoGroupRepository::findHallBySlug('cosmos-hall'),
+                [$hall], $hall, [], null, false,
+            ],
+            'one group' => [
+                static fn () => PeepSoGroupRepository::findGroupBySlugOrUnknown('cosmos-hall'),
+                static fn () => PeepSoGroupRepository::findGroupBySlug('cosmos-hall'),
+                [$hall], $hall, [], null, false,
+            ],
+            'groups to browse' => [
+                static fn () => PeepSoGroupRepository::listBrowsableGroupIdsOrUnknown(50, 'cos'),
+                static fn () => PeepSoGroupRepository::listBrowsableGroupIds(50, 'cos'),
+                [(object) ['ID' => '43'], (object) ['ID' => '42']], [43, 42], [], [],
+            ],
+            'groups of a member' => [
+                static fn () => PeepSoGroupRepository::getUserMemberGroupIdsOrUnknown(7, 50),
+                static fn () => PeepSoGroupRepository::getUserMemberGroupIds(7, 50),
+                [(object) ['gm_group_id' => '43'], (object) ['gm_group_id' => '42']], [43, 42], [], [],
+            ],
             'members' => [
                 static fn () => PeepSoGroupRepository::listGroupMembersOrUnknown(42, 40, 15),
                 static fn () => PeepSoGroupRepository::listGroupMembers(42, 40, 15),
@@ -107,11 +137,11 @@ final class ReadsThatReportAFailureTest extends TestCase
 
     /** @param list<object> $rows @param list<object> $noRows */
     #[DataProvider('reads')]
-    public function testAFailedReadIsNullAndTheOlderReadStillAnswersNone(callable $new, callable $old, array $rows, mixed $answer, array $noRows, mixed $none): void
+    public function testAFailedReadIsUnknownAndTheOlderReadStillAnswersNone(callable $new, callable $old, array $rows, mixed $answer, array $noRows, mixed $none, ?bool $unknown = null): void
     {
         $this->wpdb->errorOnQuery = 'Lost connection to MySQL server during query';
 
-        self::assertNull($new());
+        self::assertSame($unknown, $new());
         self::assertSame($none, $old());
     }
 
@@ -123,12 +153,12 @@ final class ReadsThatReportAFailureTest extends TestCase
      * @param list<object> $noRows
      */
     #[DataProvider('reads')]
-    public function testAReadThatNeverStartedIsNullAndServesNoOlderRows(callable $new, callable $old, array $rows, mixed $answer, array $noRows, mixed $none): void
+    public function testAReadThatNeverStartedIsUnknownAndServesNoOlderRows(callable $new, callable $old, array $rows, mixed $answer, array $noRows, mixed $none, ?bool $unknown = null): void
     {
         $this->wpdb->last_result     = $rows;
         $this->wpdb->bailBeforeFlush = true;
 
-        self::assertNull($new());
+        self::assertSame($unknown, $new());
         self::assertSame($none, $old());
     }
 
@@ -184,6 +214,9 @@ final class ReadsThatReportAFailureTest extends TestCase
         $this->wpdb->errorOnQuery = 'must not be reached';
 
         self::assertSame([], PeepSoGroupRepository::findManyByIdsOrUnknown([]));
+        self::assertNull(PeepSoGroupRepository::findHallBySlugOrUnknown(''));
+        self::assertNull(PeepSoGroupRepository::findGroupBySlugOrUnknown(''));
+        self::assertSame([], PeepSoGroupRepository::getUserMemberGroupIdsOrUnknown(0));
         self::assertSame([], PeepSoGroupRepository::listGroupMembersOrUnknown(0, 0, 20));
         self::assertSame([], PeepSoGroupRepository::listGroupMembersOrUnknown(42, 0, 0));
         self::assertSame(0, PeepSoGroupRepository::countGroupMembersOrUnknown(0));

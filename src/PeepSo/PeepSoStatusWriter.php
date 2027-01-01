@@ -152,7 +152,12 @@ final class PeepSoStatusWriter
         $postId = PeepSoAddPostGuard::around(
             [], // nothing kept: every listener on this hook is detached
             [], // a status post drives nothing through the request
-            static fn () => $activity->add_post($authorId, $authorId, $stripped, $extra),
+            static fn () => $activity->add_post(
+                $authorId,
+                $authorId,
+                PeepSoAddPostGuard::keepBackslashes($stripped),
+                $extra
+            ),
             $authorId
         );
 

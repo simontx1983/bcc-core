@@ -465,6 +465,6 @@ final class CosmosTxVerifier
             $out .= chr(($value & 0x7f) | 0x80);
             $value >>= 7;
         }
-        return $out . chr($value);
+        return $out . chr($value & 0xFF);
     }
 }

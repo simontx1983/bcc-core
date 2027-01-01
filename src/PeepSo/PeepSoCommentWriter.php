@@ -126,9 +126,11 @@ final class PeepSoCommentWriter
 
         // Media-only comment: substitute the placeholder so PeepSo's own
         // non-empty-content requirement is satisfied (see
-        // EMPTY_BODY_PLACEHOLDER doc). Otherwise pass $content through
-        // unchanged — PeepSo owns sanitizing real text.
-        $writeContent = $trimmedContent === '' ? self::EMPTY_BODY_PLACEHOLDER : $content;
+        // EMPTY_BODY_PLACEHOLDER doc). Otherwise the member's text
+        // goes in whole, backslashes too — PeepSo owns sanitizing it.
+        $writeContent = $trimmedContent === ''
+            ? self::EMPTY_BODY_PLACEHOLDER
+            : PeepSoAddPostGuard::keepBackslashes($content);
 
         // PeepSoActivity is a singleton with a get_instance() pattern.
         // The method returns the new comment's post.ID on success, or

@@ -58,7 +58,6 @@ final class ThrottleProxyDiagnosticsIpTest extends TestCase
         // "no primary target".
         foreach (['initialised' => true, 'log_file' => null] as $name => $value) {
             $p = new ReflectionProperty(Logger::class, $name);
-            $p->setAccessible(true);
             $p->setValue(null, $value);
         }
 
@@ -79,7 +78,6 @@ final class ThrottleProxyDiagnosticsIpTest extends TestCase
     private function callDiagnostic(string $method): string
     {
         $m = new ReflectionMethod(Throttle::class, $method);
-        $m->setAccessible(true);
         $m->invoke(null, 'unit-test reason');
 
         return (string) @file_get_contents($this->errorLogFile);
@@ -137,7 +135,6 @@ final class ThrottleProxyDiagnosticsIpTest extends TestCase
     public function testTheRemoteAddrKeyIsNotTreatedAsAWalletAndRenamingItWouldBe(): void
     {
         $redact = new ReflectionMethod(Logger::class, 'redactSensitive');
-        $redact->setAccessible(true);
 
         // As the diagnostics send it: already fingerprinted, left alone.
         /** @var array<string, mixed> $asSent */
