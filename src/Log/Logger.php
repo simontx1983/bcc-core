@@ -369,6 +369,47 @@ final class Logger
         error_log('[BCC Logger] ' . $message);
     }
 
+    /** The file this site logs to; null when nothing can be written there. */
+    public static function activeFile(): ?string
+    {
+        self::ensureInit();
+
+        return self::$log_file;
+    }
+
+    /** Put the log file aside now, whatever its size. An empty one stays. */
+    public static function putAside(): void
+    {
+        $file = self::activeFile();
+        if ($file !== null) {
+            clearstatcache(true, $file);
+            self::rotate($file, 0);
+        }
+    }
+
+    /**
+     * Put the log file aside when it is larger than $bytes: the next line
+     * starts a new one. {@see LogFileRetention} reads the time in the name.
+     *
+     * Use flock to prevent concurrent workers from both rotating at the same
+     * time (second rename would overwrite the first's backup).
+     */
+    private static function rotate(string $file, int $bytes): void
+    {
+        $lockFp = @fopen($file . '.lock', 'c');
+        if (!$lockFp) {
+            return;
+        }
+        if (flock($lockFp, LOCK_EX | LOCK_NB)) {
+            $rotated = $file . '.' . gmdate('Ymd_His') . '.old';
+            if (file_exists($file) && @filesize($file) > $bytes && !file_exists($rotated)) {
+                @rename($file, $rotated);
+            }
+            flock($lockFp, LOCK_UN);
+        }
+        fclose($lockFp);
+    }
+
     /**
      * @param array<string, mixed> $context
      */
@@ -403,24 +444,12 @@ final class Logger
 
         $entry .= PHP_EOL;
 
-        if (self::$log_file) {
+        $file = self::$log_file;
+        if ($file) {
             // Rotate log file if it exceeds 5 MB.
-            // Use flock to prevent concurrent workers from both rotating
-            // at the same time (second rename would overwrite the first's backup).
-            $lockFile = self::$log_file . '.lock';
-            $lockFp   = @fopen($lockFile, 'c');
-            if ($lockFp && flock($lockFp, LOCK_EX | LOCK_NB)) {
-                if (file_exists(self::$log_file) && @filesize(self::$log_file) > 5 * 1024 * 1024) {
-                    $rotated = self::$log_file . '.' . gmdate('Ymd_His') . '.old';
-                    @rename(self::$log_file, $rotated);
-                }
-                flock($lockFp, LOCK_UN);
-                fclose($lockFp);
-            } elseif ($lockFp) {
-                fclose($lockFp);
-            }
+            self::rotate($file, 5 * 1024 * 1024);
 
-            if (@file_put_contents(self::$log_file, $entry, FILE_APPEND | LOCK_EX) !== false) {
+            if (@file_put_contents($file, $entry, FILE_APPEND | LOCK_EX) !== false) {
                 return;
             }
 

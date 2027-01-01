@@ -128,6 +128,8 @@ if (defined('WP_CLI') && WP_CLI) {
     \WP_CLI::add_command('bcc-core clean-orphans', \BCC\Core\CLI\CleanOrphanedFoldersCommand::class);
     // Empties the network address column of posts, comments and messages.
     \WP_CLI::add_command('bcc-core clear-post-addresses', \BCC\Core\CLI\ClearPostAddressesCommand::class);
+    // Counts our own log files past their end date and switches their clean-up on.
+    \WP_CLI::add_command('bcc-core log-files', \BCC\Core\CLI\LogFilesCommand::class);
 }
 
 // A member's picture folder goes with the member. WordPress has already removed the
@@ -442,6 +444,12 @@ add_action('bcc_core_rl_cleanup', function () {
         \BCC\Core\DB\AdvisoryLock::release('bcc_core_rl_cleanup');
     }
 });
+
+// Our own log files past their end date, in the same run. Off until it is
+// switched on with `wp bcc-core log-files`.
+add_action('bcc_core_rl_cleanup', static function (): void {
+    \BCC\Core\Log\LogFileRetention::run();
+}, 20, 0);
 
 add_filter('cron_schedules', function (array $schedules): array {
     if (!isset($schedules['bcc_thirty_minutes'])) {
